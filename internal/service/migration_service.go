@@ -418,11 +418,21 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			result = errors.Join(result, err)
 			continue
 		}
-		if err := s.vkClient.EditComment(ctx, post.VKGroupID, comment.VKCommentID, text, attachment); err != nil {
+		// Use PrepareCommentVideos to get the correct attachment format for comments
+		attachments, _, err := s.vkClient.PrepareCommentVideos(ctx, []string{attachment})
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("prepare comment videos for VK comment %d: %w", comment.VKCommentID, err))
+			continue
+		}
+		if len(attachments) == 0 {
+			result = errors.Join(result, fmt.Errorf("no attachments returned from PrepareCommentVideos for VK comment %d", comment.VKCommentID))
+			continue
+		}
+		if err := s.vkClient.EditComment(ctx, post.VKGroupID, comment.VKCommentID, text, attachments[0]); err != nil {
 			result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", comment.VKCommentID, err))
 			continue
 		}
-		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, attachment))
+		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, attachments[0]))
 	}
 	return result
 }
