@@ -21,6 +21,22 @@ const (
 	commentCheckBatchSize = 25
 )
 
+// commentAttachmentFormat converts VK attachment ID to format suitable for comments.
+// VK requires different attachment formats for posts vs comments:
+// - Posts: video{owner}_{id}
+// - Comments: video-{owner}_{id} (with leading dash after type)
+func commentAttachmentFormat(attachment string) string {
+	if strings.HasPrefix(attachment, "video") {
+		trimmed := strings.TrimPrefix(attachment, "video")
+		// Only add dash if not already present (to avoid video--owner_id)
+		if !strings.HasPrefix(trimmed, "-") {
+			return "video-" + trimmed
+		}
+		return attachment
+	}
+	return attachment
+}
+
 type MigrationService struct {
 	tgClient    *telegram.Client
 	vkClient    *vk.Client
@@ -412,6 +428,8 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			result = errors.Join(result, fmt.Errorf("upload GIF for VK comment %d: %w", comment.VKCommentID, err))
 			continue
 		}
+		// Convert attachment format to comment-friendly format
+		attachment = commentAttachmentFormat(attachment)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 		text, _, err := s.rewritePostLinks(ctx, mapping, formatCommentText(reply.Author, reply.Text))
 		if err != nil {
@@ -916,7 +934,12 @@ func (s *MigrationService) commentAttachments(ctx context.Context, repo *reposit
 		return nil, nil
 	}
 	if comment.VKAttachment != "" {
-		return strings.Split(comment.VKAttachment, ","), nil
+		attachments := strings.Split(comment.VKAttachment, ",")
+		// Convert stored attachment format to comment-friendly format
+		for i, att := range attachments {
+			attachments[i] = commentAttachmentFormat(att)
+		}
+		return attachments, nil
 	}
 	ids := comment.TelegramAlbumIDs
 	if len(ids) == 0 {
@@ -936,6 +959,10 @@ func (s *MigrationService) commentAttachments(ctx context.Context, repo *reposit
 		if err != nil {
 			return nil, err
 		}
+	}
+	// Convert attachment format to comment-friendly format
+	for i, att := range attachments {
+		attachments[i] = commentAttachmentFormat(att)
 	}
 	value := strings.Join(attachments, ",")
 	if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {

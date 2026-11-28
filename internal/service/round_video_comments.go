@@ -18,12 +18,14 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	if !video || strings.ContainsRune(id, ',') {
 		return nil
 	}
+	// Convert to comment-friendly format
+	attachment := commentAttachmentFormat(comment.VKAttachment)
 	text, link, err := s.vkClient.CommentWithOnlyVideoLink(ctx, post.VKGroupID, comment.VKCommentID, id)
 	if err != nil || link == "" {
 		return err
 	}
 
-	attachments, fallback, err := s.vkClient.PrepareCommentVideos(ctx, []string{comment.VKAttachment})
+	attachments, fallback, err := s.vkClient.PrepareCommentVideos(ctx, []string{attachment})
 	if err != nil {
 		return err
 	}
