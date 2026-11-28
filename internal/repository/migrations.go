@@ -98,6 +98,7 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_album_ids JSONB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_attachment TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_video_recovery_checked BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE INDEX IF NOT EXISTS idx_comments_status ON comments(status)`,
 		`DO $$
 		BEGIN

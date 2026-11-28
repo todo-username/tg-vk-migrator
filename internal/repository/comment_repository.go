@@ -194,7 +194,8 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 	_, err = r.db.ExecContext(ctx, `
 		WITH published AS (
 			UPDATE comments
-			SET status = 'completed', vk_comment_id = $1, migrated_at = NOW(), error_message = NULL, retry_after = NULL
+			SET status = 'completed', vk_comment_id = $1, migrated_at = NOW(), error_message = NULL, retry_after = NULL,
+			    vk_video_recovery_checked = TRUE
 			WHERE id = $2 RETURNING post_id
 		)
 		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
@@ -223,6 +224,7 @@ func (r *CommentRepository) SaveRoundVideoRepair(ctx context.Context, comment *d
 		)
 		UPDATE post_link_edits e SET payload = payload || jsonb_build_object(
 			'Attachments', jsonb_build_array($2::text),
+			'VideoAttachments', NULL::jsonb,
 			'SentText', $3::text,
 			'OriginalText', CASE
 				WHEN right(payload->>'OriginalText', char_length($4)) = $4

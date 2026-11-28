@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -145,27 +146,37 @@ func (s *MigrationService) linkTarget(source domain.ChannelMapping, link telegra
 }
 
 func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.ChannelMapping) error {
+	result := s.checkLegacyCommentVideos(ctx, mapping)
 	edits, err := s.postRepo.PendingLinkEdits(ctx, mapping)
 	if err != nil {
-		return err
+		return errors.Join(result, err)
 	}
-	var result error
 	for _, edit := range edits {
 		text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
-		if err == nil && text != edit.SentText {
+		attachments := edit.Attachments
+		var videoLinks string
+		if err == nil && len(edit.VideoAttachments) > 0 {
+			attachments, videoLinks, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
+			text = commentTextWithVideoLinks(text, videoLinks)
+		}
+		if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
 			if edit.VKCommentID > 0 {
-				err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, edit.Attachments...)
+				err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
 			} else {
-				err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, edit.Attachments, edit.Carousel)
+				err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
 			}
 		}
 		if err != nil {
-			result = errors.Join(result, fmt.Errorf("rewrite links for VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
+			result = errors.Join(result, fmt.Errorf("update VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
 				s.postRepo.RecordLinkEdit(ctx, edit, true))
 			continue
 		}
 		edit.SentText = text
-		result = errors.Join(result, s.postRepo.RecordLinkEdit(ctx, edit, unresolved))
+		edit.Attachments = attachments
+		if videoLinks == "" {
+			edit.VideoAttachments = nil
+		}
+		result = errors.Join(result, s.postRepo.RecordLinkEdit(ctx, edit, unresolved || videoLinks != ""))
 	}
 	return result
 }

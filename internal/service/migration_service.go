@@ -869,19 +869,19 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			if err != nil {
 				return err
 			}
-			attachments, links, err := s.vkClient.PrepareCommentVideos(ctx, attachments)
+			ready, links, err := s.vkClient.PrepareCommentVideos(ctx, attachments)
 			if err != nil {
 				return err
 			}
-			message, originalText := text, comment.Text
-			if links != "" {
-				message = strings.TrimSpace(text + "\n" + links)
-				originalText = strings.TrimSpace(comment.Text + "\n" + links)
+			message := commentTextWithVideoLinks(text, links)
+			edit = nil
+			if unresolved || links != "" {
+				edit = &domain.PostLinkEdit{OriginalText: comment.Text, SentText: message, Attachments: ready}
+				if links != "" {
+					edit.VideoAttachments = attachments
+				}
 			}
-			if unresolved {
-				edit = &domain.PostLinkEdit{OriginalText: originalText, SentText: message, Attachments: attachments}
-			}
-			vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyToVKID, message, guid, attachments...)
+			vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyToVKID, message, guid, ready...)
 			return err
 		})
 		if err != nil {

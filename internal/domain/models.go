@@ -83,8 +83,9 @@ const (
 
 // PostLinkEdit carries a published message's source text and immutable attachment IDs.
 type PostLinkEdit struct {
-	OriginalText string
-	SentText     string
-	Attachments  []string
-	Carousel     bool
+	OriginalText     string
+	SentText         string
+	Attachments      []string
+	VideoAttachments []string // original ordered attachments while processing is pending
+	Carousel         bool
 }

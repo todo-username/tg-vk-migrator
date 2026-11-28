@@ -17,9 +17,19 @@ func (c *Client) PrepareCommentVideos(ctx context.Context, attachments []string)
 }
 
 func (c *Client) prepareCommentVideos(ctx context.Context, attachments []string, timeout time.Duration) ([]string, string, error) {
+	return c.resolveCommentVideos(ctx, attachments, nil, timeout)
+}
+
+// CheckCommentVideos checks just the pending uploads once, retaining attachments
+// VK has already displayed.
+func (c *Client) CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, string, error) {
+	return c.resolveCommentVideos(ctx, attachments, published, 0)
+}
+
+func (c *Client) resolveCommentVideos(ctx context.Context, attachments, published []string, timeout time.Duration) ([]string, string, error) {
 	pending := make(map[string]struct{})
 	for _, attachment := range attachments {
-		if id, ok := strings.CutPrefix(attachment, "video"); ok {
+		if id, ok := strings.CutPrefix(attachment, "video"); ok && !slices.Contains(published, attachment) {
 			pending[id] = struct{}{}
 		}
 	}
@@ -27,10 +37,16 @@ func (c *Client) prepareCommentVideos(ctx context.Context, attachments []string,
 		return attachments, "", nil
 	}
 
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	waitCtx := ctx
+	var tick <-chan time.Time
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 	for len(pending) > 0 && waitCtx.Err() == nil {
 		ids := make([]string, 0, len(pending))
 		for id := range pending {
@@ -50,10 +66,13 @@ func (c *Client) prepareCommentVideos(ctx context.Context, attachments []string,
 				delete(pending, id)
 			}
 		}
+		if tick == nil {
+			break
+		}
 		if len(pending) > 0 {
 			select {
 			case <-waitCtx.Done():
-			case <-ticker.C:
+			case <-tick:
 			}
 		}
 	}
