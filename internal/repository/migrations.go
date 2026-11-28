@@ -1,0 +1,154 @@
+package repository
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+func RunMigrations(db *sql.DB) error {
+	migrations := []string{
+		`CREATE TABLE IF NOT EXISTS posts (
+			id BIGSERIAL PRIMARY KEY,
+			telegram_channel_id BIGINT NOT NULL,
+			telegram_message_id INTEGER NOT NULL,
+			vk_group_id BIGINT NOT NULL,
+			vk_post_id BIGINT,
+			text TEXT,
+			media_type VARCHAR(50),
+			media_count INTEGER DEFAULT 0,
+			has_poll BOOLEAN DEFAULT FALSE,
+			created_at TIMESTAMPTZ NOT NULL,
+			migrated_at TIMESTAMP,
+			status VARCHAR(20) NOT NULL DEFAULT 'pending',
+			error_message TEXT,
+			retry_count INTEGER DEFAULT 0
+		)`,
+		// Добавляем отсутствующие колонки, если таблица уже существовала
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_channel_id BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_group_id BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_post_id BIGINT`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS text TEXT`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_type VARCHAR(50)`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_count INTEGER DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS has_poll BOOLEAN DEFAULT FALSE`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS migrated_at TIMESTAMP`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'pending'`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS error_message TEXT`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS retry_count INTEGER DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS grouped_id BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS carousel BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS poll_data TEXT`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_checked_at TIMESTAMPTZ`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_read_at TIMESTAMPTZ`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_reply_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_last_reply_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_replies_checked BOOLEAN NOT NULL DEFAULT FALSE`,
+		// Строки с нулевыми ID остались от старой схемы и не соответствуют ни одному посту.
+		`DELETE FROM posts WHERE telegram_channel_id = 0 OR telegram_message_id = 0`,
+		// Keep existing rows and scope future imports to a source and destination pair.
+		`DROP INDEX IF EXISTS unique_posts_channel_msg`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_channel_group_msg ON posts(telegram_channel_id, vk_group_id, telegram_message_id)`,
+		`ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_telegram_channel_id_telegram_message_id_key`,
+		`DROP INDEX IF EXISTS uq_posts_channel_msg`,
+		`CREATE INDEX IF NOT EXISTS idx_posts_status ON posts(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_posts_channel ON posts(telegram_channel_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_posts_created_at ON posts(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_posts_pair_comment_checks ON posts (telegram_channel_id, vk_group_id, comments_checked_at ASC NULLS FIRST, id DESC)
+			WHERE status = 'completed' AND vk_post_id > 0`,
+
+		`CREATE TABLE IF NOT EXISTS media (
+			id BIGSERIAL PRIMARY KEY,
+			post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+			telegram_file_id VARCHAR(255) NOT NULL,
+			telegram_file_type VARCHAR(50) NOT NULL,
+			vk_attachment_type VARCHAR(50),
+			vk_attachment_id VARCHAR(255),
+			uploaded_at TIMESTAMP,
+			status VARCHAR(20) NOT NULL DEFAULT 'pending',
+			error_message TEXT,
+			retry_count INTEGER DEFAULT 0
+		)`,
+		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_media_index INTEGER NOT NULL DEFAULT 0`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_media_post_file ON media(post_id, telegram_file_id)`,
+		`ALTER TABLE media DROP CONSTRAINT IF EXISTS media_telegram_file_id_key`,
+		`CREATE INDEX IF NOT EXISTS idx_media_post_id ON media(post_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_media_status ON media(status)`,
+
+		`CREATE TABLE IF NOT EXISTS comments (
+			id BIGSERIAL PRIMARY KEY,
+			post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+			telegram_message_id INTEGER NOT NULL,
+			vk_comment_id BIGINT,
+			text TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL,
+			migrated_at TIMESTAMP,
+			status VARCHAR(20) NOT NULL DEFAULT 'pending',
+			error_message TEXT,
+			retry_count INTEGER DEFAULT 0,
+			UNIQUE(post_id, telegram_message_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_comments_post_id ON comments(post_id)`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_photo_thread_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_media_thread_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_reply_to_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_album_ids JSONB NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_attachment TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
+		`CREATE INDEX IF NOT EXISTS idx_comments_status ON comments(status)`,
+		`DO $$
+		BEGIN
+			IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'posts'::regclass
+				AND attname = 'created_at' AND atttypid = 'timestamp without time zone'::regtype) THEN
+				ALTER TABLE posts ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+			END IF;
+			IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'comments'::regclass
+				AND attname = 'created_at' AND atttypid = 'timestamp without time zone'::regtype) THEN
+				ALTER TABLE comments ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+			END IF;
+		END $$`,
+		`CREATE INDEX IF NOT EXISTS idx_posts_pair_created ON posts(telegram_channel_id, vk_group_id, created_at, telegram_message_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_comments_post_created ON comments(post_id, created_at, telegram_message_id)`,
+
+		`CREATE TABLE IF NOT EXISTS post_import_pairs (
+			telegram_channel_id BIGINT NOT NULL,
+			vk_group_id BIGINT NOT NULL,
+			PRIMARY KEY (telegram_channel_id, vk_group_id)
+		)`,
+		`ALTER TABLE post_import_pairs ADD COLUMN IF NOT EXISTS text_format_version INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS post_link_edits (
+			post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+			vk_comment_id BIGINT NOT NULL,
+			payload JSONB NOT NULL,
+			next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (post_id, vk_comment_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS stories (
+			telegram_channel_id BIGINT NOT NULL,
+			vk_group_id BIGINT NOT NULL,
+			telegram_story_id INTEGER NOT NULL,
+			vk_story_id BIGINT,
+			upload_result TEXT NOT NULL DEFAULT '',
+			next_attempt_at TIMESTAMPTZ NOT NULL,
+			PRIMARY KEY (telegram_channel_id, vk_group_id, telegram_story_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS avatars (
+			target_kind TEXT NOT NULL,
+			target_id BIGINT NOT NULL,
+			source_id BIGINT NOT NULL,
+			source_photo_id BIGINT NOT NULL,
+			PRIMARY KEY (target_kind, target_id)
+		)`,
+	}
+
+	for i, migration := range migrations {
+		if _, err := db.Exec(migration); err != nil {
+			return fmt.Errorf("migration %d failed: %w", i, err)
+		}
+	}
+
+	return nil
+}

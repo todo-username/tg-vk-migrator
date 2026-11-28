@@ -1,0 +1,171 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+)
+
+var textURL = regexp.MustCompile("(?i)(?:https?://|tg://|(?:www\\.)?(?:t\\.me|telegram\\.me)/)[^\\s<>()\\[\\]{}\\x22«»“”]+")
+var postPath = regexp.MustCompile("(?i)^(?:s/)?([a-z0-9_]+)/([0-9]+)/?$")
+var privatePostPath = regexp.MustCompile("^c/([0-9]+)/([0-9]+)/?$")
+
+type telegramPostLink struct {
+	channelID int64
+	username  string
+	messageID int
+}
+
+func parseTelegramPostLink(raw string) telegramPostLink {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return telegramPostLink{}
+	}
+	host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
+	if parsed.Scheme == "tg" {
+		query := parsed.Query()
+		switch host {
+		case "privatepost":
+			return privateTelegramPostLink(query.Get("channel"), query.Get("post"))
+		case "resolve":
+			if query.Get("domain") != "" {
+				id, _ := strconv.Atoi(query.Get("post"))
+				return telegramPostLink{username: query.Get("domain"), messageID: id}
+			}
+		}
+		return telegramPostLink{}
+	}
+	if host != "t.me" && host != "telegram.me" {
+		return telegramPostLink{}
+	}
+	path := strings.TrimPrefix(parsed.Path, "/")
+	if parts := privatePostPath.FindStringSubmatch(path); parts != nil {
+		return privateTelegramPostLink(parts[1], parts[2])
+	}
+	if parts := postPath.FindStringSubmatch(path); parts != nil && !strings.EqualFold(parts[1], "c") {
+		id, _ := strconv.Atoi(parts[2])
+		return telegramPostLink{username: parts[1], messageID: id}
+	}
+	return telegramPostLink{}
+}
+
+func privateTelegramPostLink(channel, message string) telegramPostLink {
+	channelID, _ := strconv.ParseInt(channel, 10, 64)
+	messageID, _ := strconv.Atoi(message)
+	return telegramPostLink{channelID: channelID, messageID: messageID}
+}
+
+func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.ChannelMapping, text string) (string, bool, error) {
+	return replaceTelegramPostLinks(text, func(ref telegramPostLink) (string, bool, error) {
+		target, ok := s.linkTarget(source, ref)
+		if !ok {
+			return "", false, nil
+		}
+		id, err := s.postRepo.FindPublishedVKPost(ctx, target, ref.messageID)
+		if err != nil {
+			return "", false, err
+		}
+		if id == 0 {
+			return "", true, nil
+		}
+		return fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id), false, nil
+	})
+}
+
+// lookup reports whether an unchanged link is waiting for publication.
+func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replacement string, wait bool, err error)) (string, bool, error) {
+	unresolved := false
+	last := 0
+	var result strings.Builder
+	for _, span := range textURL.FindAllStringIndex(text, -1) {
+		start, end := span[0], span[1]
+		if start > 0 && isURLContinuation(text[start-1]) {
+			continue
+		}
+		raw := text[start:end]
+		trimmed := strings.TrimRight(raw, ".,!?;:'…*_~`|")
+		ref := parseTelegramPostLink(trimmed)
+		if ref.messageID <= 0 {
+			continue
+		}
+		replacement, wait, err := lookup(ref)
+		if err != nil {
+			return "", false, err
+		}
+		unresolved = unresolved || wait
+		if replacement == "" {
+			continue
+		}
+		result.WriteString(text[last:start])
+		// Keep literal text-formatting markers outside VK's autolink.
+		if suffix := raw[len(trimmed):]; strings.ContainsAny(suffix, "*_~`|") {
+			result.WriteByte('(')
+			result.WriteString(replacement)
+			result.WriteByte(')')
+		} else {
+			result.WriteString(replacement)
+		}
+		last = start + len(trimmed)
+	}
+	if last == 0 {
+		return text, unresolved, nil
+	}
+	result.WriteString(text[last:])
+	return result.String(), unresolved, nil
+}
+
+func isURLContinuation(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' ||
+		strings.ContainsRune("@./-", rune(b))
+}
+
+func (s *MigrationService) linkTarget(source domain.ChannelMapping, link telegramPostLink) (domain.ChannelMapping, bool) {
+	if link.channelID == telegram.RawChannelID(source.TelegramChannelID) ||
+		link.username != "" && s.tgClient.ChannelHasUsername(source.TelegramChannelID, link.username) {
+		return source, true
+	}
+	for channelID, groupID := range s.cfg.ChannelMappings {
+		if link.channelID != telegram.RawChannelID(channelID) &&
+			(link.username == "" || !s.tgClient.ChannelHasUsername(channelID, link.username)) {
+			continue
+		}
+		return domain.ChannelMapping{TelegramChannelID: channelID, VKGroupID: groupID}, true
+	}
+	return domain.ChannelMapping{}, false
+}
+
+func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.ChannelMapping) error {
+	edits, err := s.postRepo.PendingLinkEdits(ctx, mapping)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, edit := range edits {
+		text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
+		if err == nil && text != edit.SentText {
+			if edit.VKCommentID > 0 {
+				err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, edit.Attachments...)
+			} else {
+				err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, edit.Attachments, edit.Carousel)
+			}
+		}
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("rewrite links for VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
+				s.postRepo.RecordLinkEdit(ctx, edit, true))
+			continue
+		}
+		edit.SentText = text
+		result = errors.Join(result, s.postRepo.RecordLinkEdit(ctx, edit, unresolved))
+	}
+	return result
+}

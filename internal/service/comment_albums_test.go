@@ -1,0 +1,62 @@
+package service
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/telegram-vk-migrator/pkg/telegram"
+)
+
+func TestCommentAlbumsKeepOrderAndReplyAliases(t *testing.T) {
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 80, Text: "parent"}},
+		{Message: telegram.Message{MessageID: 83, GroupedID: 200, Media: []telegram.Media{{Type: "video"}}}, ReplyToID: 82},
+		{Message: telegram.Message{MessageID: 81, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}, ReplyToID: 80},
+		{Message: telegram.Message{MessageID: 85, Text: "reply to last album item"}, ReplyToID: 83},
+		{Message: telegram.Message{MessageID: 82, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}},
+		{Message: telegram.Message{MessageID: 86, Text: "nested reply"}, ReplyToID: 85},
+	}
+	albums := groupCommentAlbums(replies)
+	if len(albums) != 4 || albums[1].canonicalID != 81 || !slices.Equal(albums[1].IDs(), []int{81, 82, 83}) {
+		t.Fatalf("unexpected grouping: %+v", albums)
+	}
+	if albums[1].items[0].Media[0].Type != "photo" || albums[1].items[2].Media[0].Type != "video" {
+		t.Fatal("mixed media not in Telegram order")
+	}
+	parents := albumCommentParents(albums, telegramCommentParents(replies))
+	for child, want := range map[int]int{81: 80, 85: 81, 86: 85} {
+		if got := parents[child]; got != want {
+			t.Errorf("parent of %d = %d, want %d", child, got, want)
+		}
+	}
+}
+
+func TestCommentReplyUsesPublishedAlbumCanonicalID(t *testing.T) {
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 82, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}},
+		{Message: telegram.Message{MessageID: 86, Text: "reply"}, ReplyToID: 82},
+	}
+	albums := groupCommentAlbums(replies)
+	albums[0].canonicalID = 81
+	if got := albumCommentParents(albums, telegramCommentParents(replies))[86]; got != 81 {
+		t.Fatalf("parent of 86 = %d, want stored album 81", got)
+	}
+}
+
+func TestCommentAlbumFromPost4921(t *testing.T) {
+	// Metadata read from the Telegram discussion of @todo_channelname/4921.
+	var replies []telegram.Comment
+	for id := 5582; id <= 5588; id++ {
+		replies = append(replies, telegram.Comment{
+			Message:   telegram.Message{MessageID: id, GroupedID: 14265714048577466, Media: []telegram.Media{{Type: "photo"}}},
+			ReplyToID: 5572, // discussion's automatic post copy
+		})
+	}
+	albums := groupCommentAlbums(replies)
+	if len(albums) != 1 || !slices.Equal(albums[0].IDs(), []int{5582, 5583, 5584, 5585, 5586, 5587, 5588}) {
+		t.Fatalf("expected the seven original photos in one comment: %+v", albums)
+	}
+	if got := albumCommentParents(albums, telegramCommentParents(replies))[5582]; got != 0 {
+		t.Fatalf("album should be a top-level VK comment, got parent %d", got)
+	}
+}

@@ -1,0 +1,536 @@
+package vk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strings"
+	"time"
+
+	"github.com/SevereCloud/vksdk/v3/api"
+	"github.com/SevereCloud/vksdk/v3/api/params"
+	"github.com/telegram-vk-migrator/pkg/logger"
+	"github.com/telegram-vk-migrator/pkg/ratelimiter"
+)
+
+type Client struct {
+	api         *api.VK
+	tokens      TokenProvider
+	rateLimiter *ratelimiter.RateLimiter
+	log         logger.Logger
+	httpClient  *http.Client
+}
+
+var ErrDocumentUploadDenied = errors.New("VK denied access to the document upload server")
+
+func IsDocumentFormatRejected(err error) bool {
+	var uploadErr *api.UploadError
+	return errors.As(err, &uploadErr) && uploadErr.Err != "" && uploadErr.Err != "no_file_no_tmp_dir"
+}
+
+// TokenProvider выдаёт актуальный access token VK.
+type TokenProvider interface {
+	AccessToken(ctx context.Context) (string, error)
+	// ForceRefresh обновляет токен, отвергнутый VK. Для статического токена возвращает ошибку.
+	ForceRefresh(ctx context.Context, failedToken string) (string, error)
+}
+
+// StaticToken — неизменяемый токен (VK_ACCESS_TOKEN).
+type StaticToken string
+
+func (t StaticToken) AccessToken(context.Context) (string, error) { return string(t), nil }
+
+func (t StaticToken) ForceRefresh(context.Context, string) (string, error) {
+	return "", errors.New("VK_ACCESS_TOKEN is invalid or expired")
+}
+
+func NewClient(tokens TokenProvider, rateLimiter *ratelimiter.RateLimiter, log logger.Logger) *Client {
+	vkAPI := api.NewVK("")
+	vkAPI.Limit = 0 // Один общий лимитер для вызовов и повторов.
+	vkAPI.Client = &http.Client{Transport: rateLimitTransport{http.DefaultTransport}, Timeout: time.Minute}
+	client := &Client{
+		api:         vkAPI,
+		tokens:      tokens,
+		rateLimiter: rateLimiter,
+		log:         log,
+		// Загрузка больших видео/документов может занимать минуты.
+		httpClient: &http.Client{Timeout: 30 * time.Minute},
+	}
+	vkAPI.Handler = client.request
+	return client
+}
+
+func (c *Client) request(method string, params ...api.Params) (api.Response, error) {
+	ctx := context.Background()
+	for _, param := range params {
+		if requestCtx, ok := param[":context"].(context.Context); ok {
+			ctx = requestCtx
+		}
+	}
+	token, err := c.tokens.AccessToken(ctx)
+	if err != nil {
+		return api.Response{}, fmt.Errorf("vk token: %w", err)
+	}
+	last := params[len(params)-1]
+	var resp api.Response
+	refreshed := false
+	for attempt := 0; ; attempt++ {
+		if err := c.rateLimiter.Wait(ctx); err != nil {
+			return resp, err
+		}
+		last["access_token"] = token
+		resp, err = c.api.DefaultHandler(method, params...)
+		if errors.Is(err, api.ErrAuth) && !refreshed {
+			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
+			if refreshErr != nil {
+				return resp, fmt.Errorf("%w (token refresh failed: %v)", err, refreshErr)
+			}
+			token, refreshed = updated, true
+			c.log.Info("VK token refreshed after authorization error")
+			continue
+		}
+		var httpLimit *httpRateLimitError
+		isHTTPRateLimit := errors.As(err, &httpLimit)
+		if !isHTTPRateLimit && !errors.Is(err, api.ErrTooMany) && !errors.Is(err, api.ErrFlood) {
+			return resp, err
+		}
+		delay := time.Second << min(attempt, 4)
+		if isHTTPRateLimit {
+			delay = max(delay, httpLimit.retryAfter)
+		}
+		c.rateLimiter.Pause(delay)
+		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
+		if attempt >= 4 {
+			return resp, err
+		}
+	}
+}
+
+// CreatePost публикует пост на стене сообщества. guid защищает от повторной
+// публикации одной и той же записи (VK хранит его около часа).
+func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error) {
+	builder := params.NewWallPostBuilder()
+	builder.OwnerID(int(-groupID)) // Отрицательный ID для групп
+	builder.Message(text)
+	builder.FromGroup(true)
+	if guid != "" {
+		builder.GUID(guid)
+	}
+
+	if len(attachments) > 0 {
+		builder.Attachments(attachments)
+	}
+
+	if mode := postAttachmentMode(attachments, carousel); mode != "" {
+		builder.Params["primary_attachments_mode"] = mode
+	}
+
+	response, err := c.api.WallPost(builder.Params.WithContext(ctx))
+	if err != nil {
+		return 0, fmt.Errorf("failed to create post: %w", err)
+	}
+	if response.PostID <= 0 {
+		return 0, errors.New("VK returned no published post ID")
+	}
+
+	c.log.Info("VK post created",
+		"group_id", groupID,
+		"post_id", response.PostID)
+
+	return int64(response.PostID), nil
+}
+
+func postAttachmentMode(attachments []string, carousel bool) string {
+	visual := 0
+	for _, attachment := range attachments {
+		if strings.HasPrefix(attachment, "photo") || strings.HasPrefix(attachment, "video") {
+			visual++
+		}
+	}
+	if visual < 2 {
+		return ""
+	}
+	if carousel {
+		return "carousel"
+	}
+	return "grid"
+}
+
+func (c *Client) EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error {
+	request := api.Params{"owner_id": -groupID, "post_id": postID, "message": text}
+	if len(attachments) > 0 {
+		request["attachments"] = strings.Join(attachments, ",")
+	}
+	if mode := postAttachmentMode(attachments, carousel); mode != "" {
+		request["primary_attachments_mode"] = mode
+	}
+	result, err := c.api.WallEdit(request.WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	if int64(result.PostID) != postID {
+		return fmt.Errorf("VK did not confirm editing post %d", postID)
+	}
+	return nil
+}
+
+func (c *Client) EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+	request := api.Params{"owner_id": -groupID, "comment_id": commentID, "message": text}
+	if len(attachments) > 0 {
+		request["attachments"] = strings.Join(attachments, ",")
+	}
+	result, err := c.api.WallEditComment(request.WithContext(ctx))
+	if err != nil {
+		return err
+	}
+	if result != 1 {
+		return fmt.Errorf("VK did not confirm editing comment %d", commentID)
+	}
+	return nil
+}
+
+func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	// Получаем URL для загрузки
+	builder := params.NewPhotosGetWallUploadServerBuilder()
+	builder.GroupID(int(groupID))
+
+	uploadServer, err := c.api.PhotosGetWallUploadServer(builder.Params.WithContext(ctx))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to get upload server: %w", err)
+	}
+
+	// Загружаем файл
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("photo", fileName)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create form file: %w", err)
+	}
+
+	if _, err := part.Write(fileBytes); err != nil {
+		return "", "", fmt.Errorf("failed to copy file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", "", fmt.Errorf("finish multipart upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to upload: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("upload failed with status: %d", resp.StatusCode)
+	}
+
+	// Читаем ответ
+	uploadResp := struct {
+		Server int    `json:"server"`
+		Photo  string `json:"photo"`
+		Hash   string `json:"hash"`
+	}{}
+
+	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
+		return "", "", fmt.Errorf("failed to decode response: %w", err)
+	}
+	if uploadResp.Photo == "" || uploadResp.Photo == "[]" {
+		return "", "", errors.New("VK rejected photo upload (empty photo field)")
+	}
+
+	// Сохраняем фото
+	saveBuilder := params.NewPhotosSaveWallPhotoBuilder()
+	saveBuilder.GroupID(int(groupID))
+	saveBuilder.Photo(uploadResp.Photo)
+	saveBuilder.Server(uploadResp.Server)
+	saveBuilder.Hash(uploadResp.Hash)
+
+	photos, err := c.api.PhotosSaveWallPhoto(saveBuilder.Params.WithContext(ctx))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to save photo: %w", err)
+	}
+
+	if len(photos) == 0 {
+		return "", "", errors.New("no photo saved")
+	}
+
+	attachmentType := "photo"
+	attachmentID := fmt.Sprintf("%d_%d", photos[0].OwnerID, photos[0].ID)
+
+	c.log.Info("Photo uploaded to VK",
+		"attachment", attachmentID)
+
+	return attachmentType, attachmentID, nil
+}
+
+func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	// Создаем видео
+	builder := params.NewVideoSaveBuilder()
+	builder.GroupID(int(groupID))
+	builder.Name(fileName)
+
+	videoSave, err := c.api.VideoSave(builder.Params.WithContext(ctx))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to save video: %w", err)
+	}
+
+	// Загружаем файл
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("video_file", fileName)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create form file: %w", err)
+	}
+
+	if _, err := part.Write(fileBytes); err != nil {
+		return "", "", fmt.Errorf("failed to copy file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", "", fmt.Errorf("finish multipart upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoSave.UploadURL, body)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to upload video: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("video upload failed with status: %d", resp.StatusCode)
+	}
+	var uploadErr api.UploadError
+	if err := json.NewDecoder(resp.Body).Decode(&uploadErr); err != nil {
+		return "", "", fmt.Errorf("decode VK video upload response: %w", err)
+	}
+	if uploadErr.Code != 0 || uploadErr.Err != "" {
+		return "", "", fmt.Errorf("VK rejected video upload: %w", &uploadErr)
+	}
+
+	// Ждем обработки видео
+	time.Sleep(5 * time.Second)
+
+	attachmentType := "video"
+	attachmentID := fmt.Sprintf("%d_%d", videoSave.OwnerID, videoSave.VideoID)
+
+	c.log.Info("Video uploaded to VK",
+		"attachment", attachmentID)
+
+	return attachmentType, attachmentID, nil
+}
+
+func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	// Получаем URL для загрузки документа
+	builder := params.NewDocsGetWallUploadServerBuilder()
+	builder.GroupID(int(groupID))
+
+	uploadServer, err := c.api.DocsGetWallUploadServer(builder.Params.WithContext(ctx))
+	if err != nil {
+		if errors.Is(err, api.ErrAccess) {
+			return "", "", fmt.Errorf("%w: %w", ErrDocumentUploadDenied, err)
+		}
+		return "", "", fmt.Errorf("failed to get upload server: %w", err)
+	}
+
+	// Загружаем файл
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", multipart.FileContentDisposition("file", fileName))
+	contentType := "application/octet-stream"
+	if strings.HasSuffix(strings.ToLower(fileName), ".mp3") {
+		contentType = "audio/mpeg"
+	} else if strings.HasSuffix(strings.ToLower(fileName), ".m4a") {
+		contentType = "audio/mp4"
+	} else if strings.HasSuffix(strings.ToLower(fileName), ".gif") {
+		contentType = "image/gif"
+	}
+	header.Set("Content-Type", contentType)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create form file: %w", err)
+	}
+
+	if _, err := part.Write(fileBytes); err != nil {
+		return "", "", fmt.Errorf("failed to copy file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return "", "", fmt.Errorf("finish multipart upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to upload: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("upload failed with status: %d", resp.StatusCode)
+	}
+
+	// Читаем ответ
+	uploadResp := struct {
+		File string `json:"file"`
+		api.UploadError
+	}{}
+
+	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
+		return "", "", fmt.Errorf("failed to decode response: %w", err)
+	}
+	if uploadResp.File == "" {
+		if uploadResp.Err != "" || uploadResp.Code != 0 {
+			return "", "", fmt.Errorf("VK rejected document upload: %w", &uploadResp.UploadError)
+		}
+		return "", "", errors.New("VK returned no uploaded document")
+	}
+
+	// Сохраняем документ
+	saveBuilder := params.NewDocsSaveBuilder()
+	saveBuilder.File(uploadResp.File)
+	saveBuilder.Title(fileName)
+
+	docs, err := c.api.DocsSave(saveBuilder.Params.WithContext(ctx))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to save document: %w", err)
+	}
+
+	if docs.Doc.ID == 0 {
+		return "", "", errors.New("no document saved")
+	}
+
+	attachmentType := "doc"
+	attachmentID := fmt.Sprintf("%d_%d", docs.Doc.OwnerID, docs.Doc.ID)
+
+	c.log.Info("Document uploaded to VK",
+		"attachment", attachmentID)
+
+	return attachmentType, attachmentID, nil
+}
+
+func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+	builder := params.NewWallCreateCommentBuilder()
+	builder.OwnerID(int(-groupID))
+	builder.PostID(int(postID))
+	builder.Message(text)
+	builder.FromGroup(int(groupID))
+	if replyToCommentID > 0 {
+		builder.ReplyToComment(int(replyToCommentID))
+	}
+	if len(attachments) > 0 {
+		builder.Attachments(attachments)
+	}
+	if guid != "" {
+		builder.GUID(guid)
+	}
+
+	response, err := c.api.WallCreateComment(builder.Params.WithContext(ctx))
+	if err != nil {
+		return 0, fmt.Errorf("failed to create comment: %w", err)
+	}
+	if response.CommentID <= 0 {
+		return 0, errors.New("VK returned no published comment ID")
+	}
+
+	c.log.Info("VK comment created",
+		"group_id", groupID,
+		"post_id", postID,
+		"comment_id", response.CommentID)
+
+	return int64(response.CommentID), nil
+}
+
+// CreatePoll создаёт опрос в сообществе и возвращает вложение вида poll{owner}_{id}.
+func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error) {
+	answers, err := json.Marshal(options)
+	if err != nil {
+		return "", fmt.Errorf("failed to encode poll answers: %w", err)
+	}
+
+	builder := params.NewPollsCreateBuilder()
+	builder.OwnerID(int(-groupID))
+	builder.Question(question)
+	builder.AddAnswers(string(answers))
+	builder.IsMultiple(multiple)
+	builder.IsAnonymous(anonymous)
+
+	poll, err := c.api.PollsCreate(builder.Params.WithContext(ctx))
+	if err != nil {
+		return "", fmt.Errorf("failed to create poll: %w", err)
+	}
+
+	attachment := fmt.Sprintf("poll%d_%d", poll.OwnerID, poll.ID)
+	c.log.Info("Poll created in VK", "attachment", attachment)
+	return attachment, nil
+}
+
+// CheckWallUpload проверяет, что токен позволяет загружать фото на стену сообщества.
+// Токен сообщества для этого не подходит — нужен пользовательский токен администратора.
+func (c *Client) CheckWallUpload(ctx context.Context, groupID int64) error {
+	builder := params.NewPhotosGetWallUploadServerBuilder()
+	builder.GroupID(int(groupID))
+
+	if _, err := c.api.PhotosGetWallUploadServer(builder.Params.WithContext(ctx)); err != nil {
+		if errors.Is(err, api.ErrGroupAuth) {
+			return fmt.Errorf("VK token is a community token, but a user token of a community admin is required (run ./vk_auth): %w", err)
+		}
+		return fmt.Errorf("VK token cannot upload photos to group %d wall: %w", groupID, err)
+	}
+	return nil
+}
+
+func (c *Client) GetGroupInfo(ctx context.Context, groupID int64) error {
+	builder := params.NewGroupsGetByIDBuilder()
+	builder.GroupID(fmt.Sprintf("%d", groupID))
+
+	groups, err := c.api.GroupsGetByID(builder.Params.WithContext(ctx))
+	if err != nil {
+		return fmt.Errorf("failed to get group info: %w", err)
+	}
+
+	if len(groups.Groups) == 0 {
+		return errors.New("group not found")
+	}
+
+	c.log.Info("VK group info",
+		"group_id", groupID,
+		"name", groups.Groups[0].Name)
+
+	return nil
+}
+
+// CheckWallPost verifies that the post belongs to the intended community wall.
+func (c *Client) CheckWallPost(ctx context.Context, groupID, postID int64) error {
+	ref := fmt.Sprintf("-%d_%d", groupID, postID)
+	response, err := c.api.WallGetByID(api.Params{"posts": ref}.WithContext(ctx))
+	if err != nil {
+		return fmt.Errorf("get VK wall post %s: %w", ref, err)
+	}
+	for _, post := range response.Items {
+		if int64(post.OwnerID) == -groupID && int64(post.ID) == postID {
+			return nil
+		}
+	}
+	return fmt.Errorf("VK wall post %s was not found", ref)
+}

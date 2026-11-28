@@ -1,0 +1,936 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/logger"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
+)
+
+const (
+	vkMaxAttachments      = 10
+	commentCheckBatchSize = 25
+)
+
+type MigrationService struct {
+	tgClient    *telegram.Client
+	vkClient    *vk.Client
+	postRepo    *repository.PostRepository
+	mediaRepo   *repository.MediaRepository
+	commentRepo *repository.CommentRepository
+	storyRepo   *repository.StoryRepository
+	avatarRepo  *repository.AvatarRepository
+	cfg         *config.Config
+	log         logger.Logger
+}
+
+func NewMigrationService(
+	tgClient *telegram.Client,
+	vkClient *vk.Client,
+	postRepo *repository.PostRepository,
+	mediaRepo *repository.MediaRepository,
+	commentRepo *repository.CommentRepository,
+	storyRepo *repository.StoryRepository,
+	avatarRepo *repository.AvatarRepository,
+	cfg *config.Config,
+	log logger.Logger,
+) *MigrationService {
+	return &MigrationService{
+		tgClient:    tgClient,
+		vkClient:    vkClient,
+		postRepo:    postRepo,
+		mediaRepo:   mediaRepo,
+		commentRepo: commentRepo,
+		storyRepo:   storyRepo,
+		avatarRepo:  avatarRepo,
+		cfg:         cfg,
+		log:         log,
+	}
+}
+
+// PostError означает, что пост не удалось перенести в этом цикле.
+// Обработка канала останавливается, чтобы сохранить хронологический порядок.
+type PostError struct {
+	PostID int64
+	Err    error
+}
+
+func (e *PostError) Error() string {
+	return fmt.Sprintf("post %d failed: %v", e.PostID, e.Err)
+}
+
+func (e *PostError) Unwrap() error { return e.Err }
+
+func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.ChannelMapping) error {
+	s.log.Info("Starting channel migration",
+		"telegram_channel_id", mapping.TelegramChannelID,
+		"vk_group_id", mapping.VKGroupID)
+
+	// Каждый цикл догружаем новые сообщения (при первом запуске — всю историю).
+	if err := s.fetchAndStorePosts(ctx, mapping); err != nil {
+		return fmt.Errorf("failed to fetch posts: %w", err)
+	}
+
+	if err := s.linkExistingPosts(ctx, mapping); err != nil {
+		return err
+	}
+
+	stats, err := s.postRepo.GetStats(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+	if err != nil {
+		return fmt.Errorf("failed to get stats: %w", err)
+	}
+	s.log.Info("Channel stats",
+		"telegram_channel_id", mapping.TelegramChannelID,
+		"pending", stats[domain.StatusPending],
+		"completed", stats[domain.StatusCompleted],
+		"failed", stats[domain.StatusFailed],
+		"skipped", stats[domain.StatusSkipped])
+
+	for i := 0; i < s.cfg.BatchSize; i++ {
+		post, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+		if err != nil || post == nil {
+			return err
+		}
+		if post.Status == domain.StatusProcessing {
+			return &PostError{PostID: post.ID, Err: errors.New("post is already processing")}
+		}
+		if post.RetryAfter != nil && time.Now().Before(*post.RetryAfter) {
+			return &PostError{PostID: post.ID, Err: fmt.Errorf("post retry scheduled for %s: %s", post.RetryAfter.Format(time.RFC3339), post.ErrorMessage)}
+		}
+		if err := s.migratePost(ctx, post); err != nil {
+			return &PostError{PostID: post.ID, Err: err}
+		}
+	}
+	return nil
+}
+
+// groupMessages объединяет сообщения альбомов (одинаковый GroupedID) в один пост.
+// На вход — сообщения в хронологическом порядке.
+func groupMessages(messages []telegram.Message) [][]telegram.Message {
+	var groups [][]telegram.Message
+	for _, msg := range messages {
+		n := len(groups)
+		if msg.GroupedID != 0 && n > 0 && groups[n-1][0].GroupedID == msg.GroupedID {
+			groups[n-1] = append(groups[n-1], msg)
+			continue
+		}
+		groups = append(groups, []telegram.Message{msg})
+	}
+	return groups
+}
+
+func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domain.ChannelMapping) error {
+	minID, err := s.postRepo.MaxMessageID(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+	if err != nil {
+		return fmt.Errorf("failed to get last message id: %w", err)
+	}
+
+	messages, err := s.tgClient.GetChannelHistory(ctx, mapping.TelegramChannelID, minID)
+	if err != nil {
+		return fmt.Errorf("failed to get channel history: %w", err)
+	}
+	if len(messages) > 0 {
+		s.log.Info("Fetched new messages from Telegram",
+			"telegram_channel_id", mapping.TelegramChannelID,
+			"vk_group_id", mapping.VKGroupID,
+			"count", len(messages),
+			"min_id", minID)
+	}
+
+	stored := 0
+	for _, group := range groupMessages(messages) {
+		first := group[0]
+		post := &domain.Post{
+			TelegramChannelID: mapping.TelegramChannelID,
+			TelegramMessageID: first.MessageID,
+			GroupedID:         first.GroupedID,
+			VKGroupID:         mapping.VKGroupID,
+			CreatedAt:         first.Date,
+			Status:            domain.StatusPending,
+		}
+
+		var media []telegram.Media
+		var captions []string
+		for _, msg := range group {
+			if msg.Date.Before(post.CreatedAt) {
+				post.CreatedAt = msg.Date
+			}
+			if msg.Text != "" {
+				captions = append(captions, msg.Text)
+			}
+			post.Carousel = post.Carousel || msg.Carousel
+			media = append(media, msg.Media...)
+			if msg.Poll != nil {
+				post.HasPoll = true
+				post.Poll = &domain.Poll{
+					Question:      msg.Poll.Question,
+					Options:       msg.Poll.Options,
+					AllowMultiple: msg.Poll.AllowMultiple,
+					Anonymous:     msg.Poll.Anonymous,
+				}
+			}
+		}
+		post.Text = strings.Join(captions, "\n\n")
+		post.MediaCount = len(media)
+		if len(media) > 0 {
+			post.MediaType = media[0].Type
+		}
+
+		if post.Text == "" && len(media) == 0 && post.Poll == nil {
+			// Например, геолокация, контакт или игра требуют ручного решения.
+			post.Status = domain.StatusFailed
+		}
+
+		items := make([]*domain.Media, 0, len(media))
+		for _, m := range media {
+			key := fmt.Sprintf("%d:%d", mapping.TelegramChannelID, m.MessageID)
+			if m.Index > 0 {
+				key += fmt.Sprintf(":%d", m.Index)
+			}
+			items = append(items, &domain.Media{
+				TelegramFileID:     key,
+				TelegramMessageID:  m.MessageID,
+				TelegramMediaIndex: m.Index,
+				TelegramFileType:   m.Type,
+				Status:             domain.StatusPending,
+			})
+		}
+		if err := s.postRepo.CreateWithMedia(ctx, post, items); err != nil {
+			return fmt.Errorf("failed to store post and media (message %d): %w", first.MessageID, err)
+		}
+		stored++
+	}
+
+	if stored > 0 {
+		s.log.Info("Posts stored",
+			"telegram_channel_id", mapping.TelegramChannelID,
+			"vk_group_id", mapping.VKGroupID,
+			"posts", stored)
+	}
+	if minID == 0 {
+		return s.postRepo.MarkHistoryScanned(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+	}
+	return nil
+}
+
+// BackfillComments copies comments to the existing VK post using its saved mapping.
+func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64, messageID int) error {
+	groupID, ok := s.cfg.ChannelMappings[channelID]
+	if !ok {
+		return fmt.Errorf("Telegram channel %d has no VK mapping", channelID)
+	}
+	post, err := s.postRepo.GetByTelegramMessage(ctx, channelID, groupID, messageID)
+	if err != nil {
+		return fmt.Errorf("find imported Telegram post %d in channel %d: %w", messageID, channelID, err)
+	}
+	if post.VKPostID <= 0 {
+		return fmt.Errorf("Telegram post %d has no completed VK publication", messageID)
+	}
+
+	messageIDs, err := s.commentMessageIDs(ctx, post)
+	if err != nil {
+		return err
+	}
+	threads, err := s.tgClient.GetCommentThreads(ctx, channelID, messageIDs)
+	if err != nil {
+		return err
+	}
+	var repairErr error
+	if thread := firstCommentThread(messageIDs, threads); thread.MessageID != 0 {
+		replies, err := s.tgClient.GetComments(ctx, channelID, thread.MessageID)
+		if err != nil {
+			return err
+		}
+		if err := s.storeCommentReplies(ctx, post.ID, thread.MessageID, replies); err != nil {
+			return err
+		}
+		repairErr = s.repairCommentAnimations(ctx, post, thread.MessageID, replies)
+	}
+	return errors.Join(repairErr, s.migrateComments(ctx, post, post.VKPostID, false))
+}
+
+func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.ChannelMapping) error {
+	channelID := mapping.TelegramChannelID
+	posts, err := s.postRepo.GetPostsForCommentCheck(ctx, channelID, mapping.VKGroupID, commentCheckBatchSize)
+	if err != nil || len(posts) == 0 {
+		return err
+	}
+	postMessageIDs := make([][]int, len(posts))
+	var allMessageIDs []int
+	var result error
+	for i, post := range posts {
+		ids, err := s.commentMessageIDs(ctx, &post.Post)
+		if err != nil {
+			result = errors.Join(result, err, s.postRepo.RecordCommentCheck(ctx, post.ID, post.ReplyCount, post.LastReplyID, post.RepliesChecked, false))
+			continue
+		}
+		postMessageIDs[i] = ids
+		allMessageIDs = append(allMessageIDs, ids...)
+	}
+	threads, err := s.tgClient.GetCommentThreads(ctx, channelID, allMessageIDs)
+	if err != nil {
+		return errors.Join(result, err)
+	}
+	for i, ids := range postMessageIDs {
+		if len(ids) == 0 {
+			continue
+		}
+		result = errors.Join(result, s.syncPostComments(ctx, &posts[i], firstCommentThread(ids, threads)))
+	}
+	return result
+}
+
+func (s *MigrationService) syncPostComments(ctx context.Context, post *repository.PostCommentCheck, thread telegram.CommentThread) error {
+	needsRead := thread.MessageID != 0 && (post.NeedsFullRead || !post.RepliesChecked ||
+		thread.ReplyCount != post.ReplyCount || thread.LastReplyID != post.LastReplyID)
+
+	var readErr error
+	if needsRead {
+		readErr = s.storeComments(ctx, post.TelegramChannelID, post.ID, thread.MessageID)
+	}
+	read := needsRead && readErr == nil
+	checked := true
+	if readErr != nil {
+		thread.ReplyCount, thread.LastReplyID = post.ReplyCount, post.LastReplyID
+		checked = post.RepliesChecked
+	}
+
+	var migrationErr error
+	if post.HasPending || read {
+		migrationErr = s.migrateComments(ctx, &post.Post, post.VKPostID, true)
+	}
+	checkErr := s.postRepo.RecordCommentCheck(ctx, post.ID, thread.ReplyCount, thread.LastReplyID, checked, read)
+	return errors.Join(readErr, migrationErr, checkErr)
+}
+
+func (s *MigrationService) commentMessageIDs(ctx context.Context, post *domain.Post) ([]int, error) {
+	ids := []int{post.TelegramMessageID}
+	if post.GroupedID == 0 {
+		return ids, nil
+	}
+	media, err := s.mediaRepo.GetByPostID(ctx, post.ID)
+	if err != nil {
+		return nil, fmt.Errorf("get album members for post %d: %w", post.ID, err)
+	}
+	for _, item := range media {
+		if item.TelegramMessageID > post.TelegramMessageID {
+			ids = append(ids, item.TelegramMessageID)
+		}
+	}
+	return ids, nil
+}
+
+func firstCommentThread(messageIDs []int, threads map[int]telegram.CommentThread) telegram.CommentThread {
+	var first telegram.CommentThread
+	for _, id := range messageIDs {
+		thread, ok := threads[id]
+		if !ok {
+			continue
+		}
+		if thread.ReplyCount > 0 {
+			return thread
+		}
+		if first.MessageID == 0 {
+			first = thread
+		}
+	}
+	return first
+}
+
+func (s *MigrationService) storeComments(ctx context.Context, channelID, postID int64, messageID int) error {
+	replies, err := s.tgClient.GetComments(ctx, channelID, messageID)
+	if err != nil {
+		return fmt.Errorf("fetch comments for Telegram message %d: %w", messageID, err)
+	}
+	return s.storeCommentReplies(ctx, postID, messageID, replies)
+}
+
+func (s *MigrationService) storeCommentReplies(ctx context.Context, postID int64, messageID int, replies []telegram.Comment) error {
+	if err := s.storeCommentAlbums(ctx, postID, messageID, replies); err != nil {
+		return err
+	}
+	s.log.Info("Telegram comments found", "post_id", postID, "count", len(replies))
+	return nil
+}
+
+func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *domain.Post, threadID int, replies []telegram.Comment) error {
+	repo, unlock, err := s.commentRepo.LockPost(ctx, post.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	var result error
+	for _, reply := range replies {
+		if len(reply.Media) != 1 || reply.Media[0].Index != 0 {
+			continue
+		}
+		var previousType string
+		switch reply.Media[0].Type {
+		case domain.MediaTypeAnimation:
+			previousType = "video"
+		case domain.MediaTypeVideo:
+			result = errors.Join(result, s.repairRoundVideoComment(ctx, repo, post, reply.MessageID))
+			continue
+		case domain.MediaTypeTGS:
+			previousType = "photo"
+		default:
+			continue
+		}
+		comment, err := repo.GetPublishedCommentWithAttachment(ctx, post.ID, reply.MessageID, previousType)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if comment == nil {
+			continue
+		}
+		file, err := s.tgClient.DownloadCommentMedia(ctx, post.TelegramChannelID, threadID, reply.MessageID, s.cfg.MaxFileSizeBytes())
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		var attachment string
+		err = s.retryOperation(ctx, func() error {
+			kind, id, err := s.uploadMedia(ctx, post.VKGroupID, file)
+			if err != nil {
+				return err
+			}
+			attachment = kind + id
+			return nil
+		})
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("upload GIF for VK comment %d: %w", comment.VKCommentID, err))
+			continue
+		}
+		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
+		text, _, err := s.rewritePostLinks(ctx, mapping, formatCommentText(reply.Author, reply.Text))
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if err := s.vkClient.EditComment(ctx, post.VKGroupID, comment.VKCommentID, text, attachment); err != nil {
+			result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", comment.VKCommentID, err))
+			continue
+		}
+		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, attachment))
+	}
+	return result
+}
+
+func telegramCommentParents(comments []telegram.Comment) map[int]int {
+	messageIDs := make(map[int]struct{}, len(comments))
+	for _, comment := range comments {
+		messageIDs[comment.MessageID] = struct{}{}
+	}
+	parents := make(map[int]int)
+	for _, comment := range comments {
+		// Ответы на автофорвард поста и на недоступные сообщения остаются верхнеуровневыми.
+		if _, ok := messageIDs[comment.ReplyToID]; ok && comment.ReplyToID != comment.MessageID {
+			parents[comment.MessageID] = comment.ReplyToID
+		}
+	}
+	return parents
+}
+
+// The input is in Telegram date order. A parent takes priority over its reply.
+func orderCommentsByParent(comments []*domain.Comment) ([]*domain.Comment, error) {
+	pending := make(map[int]*domain.Comment, len(comments))
+	for _, comment := range comments {
+		pending[comment.TelegramMessageID] = comment
+	}
+	ordered := make([]*domain.Comment, 0, len(comments))
+	visiting := make(map[int]bool)
+	var appendComment func(*domain.Comment) error
+	appendComment = func(comment *domain.Comment) error {
+		if comment == nil {
+			return nil
+		}
+		id := comment.TelegramMessageID
+		if pending[id] == nil {
+			return nil
+		}
+		if visiting[id] {
+			return fmt.Errorf("cyclic Telegram reply relationship at comment %d", id)
+		}
+		visiting[id] = true
+		if err := appendComment(pending[comment.TelegramReplyToID]); err != nil {
+			return err
+		}
+		delete(visiting, id)
+		delete(pending, id)
+		ordered = append(ordered, comment)
+		return nil
+	}
+	for _, comment := range comments {
+		if err := appendComment(comment); err != nil {
+			return nil, err
+		}
+	}
+	return ordered, nil
+}
+
+func formatCommentText(author telegram.CommentAuthor, text string) string {
+	if author.Name == "" {
+		return text
+	}
+	header := author.Name
+	if author.Username != "" {
+		header += " (@" + author.Username + ")"
+	}
+	if text == "" {
+		return header
+	}
+	return header + ": «" + text + "»"
+}
+
+func commentPollText(text string, poll *telegram.Poll) string {
+	var body strings.Builder
+	if text != "" {
+		body.WriteString(text)
+		body.WriteString("\n\n")
+	}
+	fmt.Fprintf(&body, "Опрос: %s", poll.Question)
+	for i, option := range poll.Options {
+		fmt.Fprintf(&body, "\n%d. %s", i+1, option)
+	}
+	return body.String()
+}
+
+func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) error {
+	if err := s.postRepo.MarkProcessing(ctx, post.ID); err != nil {
+		return fmt.Errorf("failed to update status: %w", err)
+	}
+
+	fail := func(err error) error {
+		// Используем отдельный контекст: при shutdown статус всё равно нужно записать.
+		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if dbErr := s.postRepo.MarkFailed(saveCtx, post.ID, err.Error(), s.retryAfter(post.RetryCount+1)); dbErr != nil {
+			s.log.Error("Failed to mark post failed", "post_id", post.ID, "error", dbErr)
+		}
+		s.log.Error("Failed to migrate post",
+			"post_id", post.ID,
+			"telegram_message_id", post.TelegramMessageID,
+			"attempt", post.RetryCount+1,
+			"max_attempts", s.cfg.RetryMaxAttempts,
+			"error", err)
+		return err
+	}
+
+	if post.VKPostID == 0 {
+		id, edit, err := s.publishPost(ctx, post)
+		if err != nil {
+			return fail(err)
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := s.retryOperation(saveCtx, func() error {
+			return s.postRepo.MarkPublished(saveCtx, post.ID, id, edit)
+		}); err != nil {
+			return fmt.Errorf("VK post %d was published but its ID could not be saved: %w", id, err)
+		}
+		post.VKPostID = id
+	}
+
+	ids, err := s.commentMessageIDs(ctx, post)
+	if err != nil {
+		return fail(err)
+	}
+	threads, err := s.tgClient.GetCommentThreads(ctx, post.TelegramChannelID, ids)
+	if err != nil {
+		return fail(fmt.Errorf("read discussion for post %d: %w", post.TelegramMessageID, err))
+	}
+	if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
+		if err := s.storeComments(ctx, post.TelegramChannelID, post.ID, thread.MessageID); err != nil {
+			return fail(err)
+		}
+	}
+	if err := s.migrateComments(ctx, post, post.VKPostID, true); err != nil {
+		return fail(fmt.Errorf("post comments are incomplete: %w", err))
+	}
+
+	if err := s.postRepo.MarkCompleted(ctx, post.ID, post.VKPostID); err != nil {
+		return fail(fmt.Errorf("complete post: %w", err))
+	}
+	s.log.Info("Post migrated successfully", "post_id", post.ID,
+		"telegram_message_id", post.TelegramMessageID, "vk_post_id", post.VKPostID)
+	return nil
+}
+
+func (s *MigrationService) retryAfter(attempts int) *time.Time {
+	if attempts < s.cfg.RetryMaxAttempts {
+		return nil
+	}
+	next := time.Now().Add(5 * time.Minute)
+	return &next
+}
+
+func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (int64, *domain.PostLinkEdit, error) {
+	if post.Text == "" && post.MediaCount == 0 && post.Poll == nil {
+		return 0, nil, errors.New("unsupported Telegram post content")
+	}
+	var attachments []string
+	err := s.retryOperation(ctx, func() error {
+		var err error
+		attachments, err = s.processMedia(ctx, post)
+		return err
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to process media: %w", err)
+	}
+
+	if post.Poll != nil {
+		var pollAttachment string
+		err := s.retryOperation(ctx, func() error {
+			var err error
+			pollAttachment, err = s.vkClient.CreatePoll(ctx, post.VKGroupID,
+				post.Poll.Question, post.Poll.Options, post.Poll.AllowMultiple, post.Poll.Anonymous)
+			return err
+		})
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to create poll: %w", err)
+		}
+		attachments = append(attachments, pollAttachment)
+	}
+
+	if len(attachments) > vkMaxAttachments {
+		return 0, nil, fmt.Errorf("post has %d attachments; VK allows %d", len(attachments), vkMaxAttachments)
+	}
+
+	if post.Text == "" && len(attachments) == 0 {
+		return 0, nil, errors.New("nothing to publish: empty text and no attachments")
+	}
+
+	mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
+	text, unresolved, err := s.rewritePostLinks(ctx, mapping, post.Text)
+	if err != nil {
+		return 0, nil, err
+	}
+	guid := fmt.Sprintf("tg%x_%x", post.ID, post.VKGroupID)
+	var vkPostID int64
+	err = s.retryOperation(ctx, func() error {
+		var err error
+		vkPostID, err = s.vkClient.CreatePost(ctx, post.VKGroupID, text, attachments, guid, post.Carousel)
+		return err
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to create VK post: %w", err)
+	}
+
+	var edit *domain.PostLinkEdit
+	if unresolved {
+		edit = &domain.PostLinkEdit{OriginalText: post.Text, SentText: text, Attachments: attachments, Carousel: post.Carousel}
+	}
+	return vkPostID, edit, nil
+}
+
+func (s *MigrationService) retryOperation(ctx context.Context, operation func() error) error {
+	maxAttempts := s.cfg.RetryMaxAttempts
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	delay := time.Duration(s.cfg.RetryInitialDelay) * time.Second
+
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err = operation(); err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt == maxAttempts {
+			break
+		}
+
+		s.log.Warn("Operation failed, retrying",
+			"attempt", attempt,
+			"max_attempts", maxAttempts,
+			"delay", delay.String(),
+			"error", err)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay *= 2 // Exponential backoff
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+	}
+
+	return fmt.Errorf("max retry attempts reached: %w", err)
+}
+
+// processMedia загружает все медиа поста в VK. Уже загруженные медиа переиспользуются.
+// Если хотя бы одно медиа не загрузилось — возвращается ошибка, чтобы пост не ушёл без вложений.
+func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) ([]string, error) {
+	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get media: %w", err)
+	}
+	if post.MediaCount > len(mediaList) {
+		return nil, fmt.Errorf("post has %d of %d Telegram attachments in the database", len(mediaList), post.MediaCount)
+	}
+
+	var attachments []string
+
+	for _, media := range mediaList {
+		animationAsWallVideo := strings.TrimSpace(post.Text) == "" &&
+			(media.TelegramFileType == domain.MediaTypeAnimation || media.TelegramFileType == domain.MediaTypeTGS)
+		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" &&
+			(!animationAsWallVideo || media.VKAttachmentType == domain.MediaTypeVideo) {
+			attachments = append(attachments, media.VKAttachmentType+media.VKAttachmentID)
+			continue
+		}
+
+		file, err := s.tgClient.DownloadMedia(ctx, post.TelegramChannelID, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
+		if err != nil {
+			s.mediaRepo.UpdateStatus(ctx, media.ID, domain.StatusFailed, err.Error())
+			return nil, fmt.Errorf("download media %d (message %d): %w", media.ID, media.TelegramMessageID, err)
+		}
+
+		if animationAsWallVideo {
+			if file.Type == domain.MediaTypeTGS {
+				file.Data, err = tgsAsGIF(ctx, file.Data)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if http.DetectContentType(file.Data) != "video/mp4" {
+				file.Data, err = animationAsMP4(ctx, file.Data)
+				if err != nil {
+					return nil, fmt.Errorf("convert animation %d to MP4: %w", media.ID, err)
+				}
+			}
+			file.Type = domain.MediaTypeVideo
+			file.FileName = mediaFileName(file.FileName, ".mp4")
+		}
+		vkAttachmentType, vkAttachmentID, err := s.uploadMedia(ctx, post.VKGroupID, file)
+		if err != nil {
+			s.mediaRepo.UpdateStatus(ctx, media.ID, domain.StatusFailed, err.Error())
+			return nil, fmt.Errorf("upload media %d (%s) to VK: %w", media.ID, media.TelegramFileType, err)
+		}
+
+		if err := s.mediaRepo.MarkUploaded(ctx, media.ID, vkAttachmentType, vkAttachmentID); err != nil {
+			s.log.Error("Failed to mark media uploaded",
+				"media_id", media.ID,
+				"error", err)
+		}
+
+		attachments = append(attachments, vkAttachmentType+vkAttachmentID)
+
+		s.log.Info("Media uploaded",
+			"media_id", media.ID,
+			"vk_attachment", vkAttachmentType+vkAttachmentID)
+	}
+
+	return attachments, nil
+}
+
+func (s *MigrationService) uploadMedia(ctx context.Context, groupID int64, file *telegram.DownloadedFile) (string, string, error) {
+	switch vkUploadMediaType(file.Type, file.Data) {
+	case domain.MediaTypePhoto:
+		return s.vkClient.UploadPhoto(ctx, groupID, file.Data, file.FileName)
+	case "webp":
+		data, err := webPAsPNG(ctx, file.Data)
+		if err != nil {
+			return "", "", fmt.Errorf("convert WebP image: %w", err)
+		}
+		return s.vkClient.UploadPhoto(ctx, groupID, data, mediaFileName(file.FileName, ".png"))
+	case domain.MediaTypeVideo:
+		return s.vkClient.UploadVideo(ctx, groupID, file.Data, file.FileName)
+	case domain.MediaTypeTGS:
+		gif, err := tgsAsGIF(ctx, file.Data)
+		if err != nil {
+			return "", "", err
+		}
+		return s.vkClient.UploadDocument(ctx, groupID, gif, mediaFileName(file.FileName, ".gif"))
+	case domain.MediaTypeAnimation:
+		gif := file.Data
+		if http.DetectContentType(gif) != "image/gif" {
+			var err error
+			gif, err = animationAsGIF(ctx, file.Data, file.MimeType == "video/webm")
+			if err != nil {
+				return "", "", fmt.Errorf("convert Telegram animation to GIF: %w", err)
+			}
+		}
+		return s.vkClient.UploadDocument(ctx, groupID, gif, mediaFileName(file.FileName, ".gif"))
+	case domain.MediaTypeDocument:
+		return s.vkClient.UploadDocument(ctx, groupID, file.Data, file.FileName)
+	case domain.MediaTypeAudio:
+		mp3 := file.Data
+		if http.DetectContentType(mp3) != "audio/mpeg" {
+			var err error
+			mp3, err = audioAsMP3(ctx, file.Data)
+			if err != nil {
+				return "", "", fmt.Errorf("convert audio to MP3: %w", err)
+			}
+		}
+		kind, id, err := s.uploadAudioDocument(ctx, groupID, mp3, mediaFileName(file.FileName, ".mp3"))
+		if vk.IsDocumentFormatRejected(err) {
+			m4a, convertErr := audioAsM4A(ctx, file.Data)
+			if convertErr != nil {
+				return "", "", errors.Join(err, fmt.Errorf("convert audio to M4A: %w", convertErr))
+			}
+			kind, id, err = s.uploadAudioDocument(ctx, groupID, m4a, mediaFileName(file.FileName, ".m4a"))
+		}
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
+			return kind, id, err
+		}
+		data, convertErr := audioAsVideo(ctx, file.Data)
+		if convertErr != nil {
+			return "", "", errors.Join(err, fmt.Errorf("convert audio to MP4: %w", convertErr))
+		}
+		return s.vkClient.UploadVideo(ctx, groupID, data, mediaFileName(file.FileName, ".mp4"))
+	default:
+		return "", "", fmt.Errorf("unsupported media type: %s", file.Type)
+	}
+}
+
+func (s *MigrationService) uploadAudioDocument(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {
+	uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return s.vkClient.UploadDocument(uploadCtx, groupID, data, name)
+}
+
+func vkUploadMediaType(mediaType string, data []byte) string {
+	if mediaType == domain.MediaTypeDocument || mediaType == domain.MediaTypePhoto {
+		switch http.DetectContentType(data) {
+		case "image/jpeg", "image/png":
+			return domain.MediaTypePhoto
+		case "image/webp":
+			return "webp"
+		}
+	}
+	return mediaType
+}
+
+func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Post, vkPostID int64, respectCooldown bool) error {
+	repo, unlock, err := s.commentRepo.LockPost(ctx, post.ID)
+	if err != nil {
+		return fmt.Errorf("lock comments for post %d: %w", post.ID, err)
+	}
+	defer unlock()
+	comments, err := repo.GetPendingByPostID(ctx, post.ID)
+	if err != nil {
+		return fmt.Errorf("failed to get comments: %w", err)
+	}
+
+	comments, err = orderCommentsByParent(comments)
+	if err != nil {
+		return err
+	}
+	for _, comment := range comments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if respectCooldown && comment.RetryAfter != nil && time.Now().Before(*comment.RetryAfter) {
+			return fmt.Errorf("Telegram comment %d retry scheduled for %s: %s",
+				comment.TelegramMessageID, comment.RetryAfter.Format(time.RFC3339), comment.ErrorMessage)
+		}
+		guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
+
+		var replyToVKID int64
+		if comment.TelegramReplyToID > 0 {
+			var known bool
+			replyToVKID, known, err = repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
+			if err != nil {
+				return fmt.Errorf("find parent of Telegram comment %d: %w", comment.TelegramMessageID, err)
+			}
+			if !known {
+				return fmt.Errorf("Telegram comment %d is waiting for parent %d", comment.TelegramMessageID, comment.TelegramReplyToID)
+			}
+		}
+
+		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
+		text, unresolved, err := s.rewritePostLinks(ctx, mapping, comment.Text)
+		if err != nil {
+			return err
+		}
+		var vkCommentID int64
+		var edit *domain.PostLinkEdit
+		err = s.retryOperation(ctx, func() error {
+			attachments, err := s.commentAttachments(ctx, repo, post, comment)
+			if err != nil {
+				return err
+			}
+			attachments, links, err := s.vkClient.PrepareCommentVideos(ctx, attachments)
+			if err != nil {
+				return err
+			}
+			message, originalText := text, comment.Text
+			if links != "" {
+				message = strings.TrimSpace(text + "\n" + links)
+				originalText = strings.TrimSpace(comment.Text + "\n" + links)
+			}
+			if unresolved {
+				edit = &domain.PostLinkEdit{OriginalText: originalText, SentText: message, Attachments: attachments}
+			}
+			vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyToVKID, message, guid, attachments...)
+			return err
+		})
+		if err != nil {
+			return errors.Join(fmt.Errorf("migrate comment %d: %w", comment.ID, err),
+				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
+		}
+
+		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentID, edit); err != nil {
+			return fmt.Errorf("save published VK comment %d: %w", vkCommentID, err)
+		}
+
+		s.log.Info("Comment migrated",
+			"comment_id", comment.ID,
+			"vk_comment_id", vkCommentID)
+	}
+
+	return nil
+}
+
+func (s *MigrationService) commentAttachments(ctx context.Context, repo *repository.CommentRepository, post *domain.Post, comment *domain.Comment) ([]string, error) {
+	if comment.TelegramMediaThreadID == 0 {
+		return nil, nil
+	}
+	if comment.VKAttachment != "" {
+		return strings.Split(comment.VKAttachment, ","), nil
+	}
+	ids := comment.TelegramAlbumIDs
+	if len(ids) == 0 {
+		ids = []int{comment.TelegramMessageID}
+	}
+	var attachments []string
+	for _, id := range ids {
+		err := s.tgClient.DownloadCommentAttachments(ctx, post.TelegramChannelID, comment.TelegramMediaThreadID,
+			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(file *telegram.DownloadedFile) error {
+				kind, id, err := s.uploadMedia(ctx, post.VKGroupID, file)
+				if err != nil {
+					return fmt.Errorf("upload comment media (%s): %w", file.Type, err)
+				}
+				attachments = append(attachments, kind+id)
+				return nil
+			})
+		if err != nil {
+			return nil, err
+		}
+	}
+	value := strings.Join(attachments, ",")
+	if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {
+		return nil, fmt.Errorf("save comment attachments: %w", err)
+	}
+	comment.VKAttachment = value
+	return attachments, nil
+}

@@ -1,0 +1,52 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/migrator
+/create_session
+/vk_auth
+
+# Test binary
+*.test
+
+# Output of the go coverage tool
+*.out
+
+# Dependency directories
+vendor/
+
+# Go workspace file
+go.work
+
+# Environment variables
+.env
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+backups/
+
+# Temporary files
+tmp/
+temp/
+
+# Telegram session (содержит ключ авторизации аккаунта!)
+session/
+session.json
+
+# Database
+*.db
+*.sqlite

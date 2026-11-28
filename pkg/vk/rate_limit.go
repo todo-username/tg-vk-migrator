@@ -1,0 +1,34 @@
+package vk
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+)
+
+type rateLimitTransport struct {
+	next http.RoundTripper
+}
+
+type httpRateLimitError struct {
+	retryAfter time.Duration
+}
+
+func (e *httpRateLimitError) Error() string { return "VK returned HTTP 429" }
+
+func (t rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
+		return resp, err
+	}
+
+	resp.Body.Close()
+	var delay time.Duration
+	retryAfter := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+		delay = time.Duration(min(seconds, 86400)) * time.Second
+	} else if until, err := http.ParseTime(retryAfter); err == nil {
+		delay = time.Until(until)
+	}
+	return nil, &httpRateLimitError{retryAfter: delay}
+}
