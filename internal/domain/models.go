@@ -48,7 +48,8 @@ type Comment struct {
 	TelegramAlbumIDs      []int
 	TelegramMediaThreadID int // ID поста в канале, если в комментарии есть файл
 	VKAttachment          string
-	VKCommentID           int64
+	VKCommentID           int64   // Первый VK comment ID (для обратной совместимости)
+	VKCommentIDs          []int64 // Все VK comment IDs (для разбитых комментариев)
 	Text                  string
 	CreatedAt             time.Time
 	Status                string

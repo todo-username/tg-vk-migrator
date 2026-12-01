@@ -103,7 +103,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
-			   telegram_reply_to_id, retry_after, telegram_album_ids, created_at
+			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at
 		FROM comments
 		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
@@ -118,7 +118,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	var comments []*domain.Comment
 	for rows.Next() {
 		comment := &domain.Comment{}
-		var album []byte
+		var album, vkCommentIDs []byte
 		err := rows.Scan(
 			&comment.ID,
 			&comment.PostID,
@@ -133,6 +133,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			&comment.TelegramReplyToID,
 			&comment.RetryAfter,
 			&album,
+			&vkCommentIDs,
 			&comment.CreatedAt,
 		)
 		if err != nil {
@@ -140,6 +141,9 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		}
 		if err := json.Unmarshal(album, &comment.TelegramAlbumIDs); err != nil {
 			return nil, fmt.Errorf("read album for comment %d: %w", comment.ID, err)
+		}
+		if err := json.Unmarshal(vkCommentIDs, &comment.VKCommentIDs); err != nil {
+			return nil, fmt.Errorf("read vk_comment_ids for comment %d: %w", comment.ID, err)
 		}
 		comments = append(comments, comment)
 	}
@@ -171,14 +175,18 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
 	var comment domain.Comment
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, vk_comment_id, text, vk_attachment FROM comments
+		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids FROM comments
 		WHERE post_id = $1 AND telegram_message_id = $2 AND status = 'completed'
 		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, attachmentType+"%").
-		Scan(&comment.ID, &comment.VKCommentID, &comment.Text, &comment.VKAttachment)
+		Scan(&comment.ID, &comment.VKCommentID, &comment.Text, &comment.VKAttachment, &comment.VKCommentIDs)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return &comment, err
+	if err != nil {
+		return nil, err
+	}
+	// vk_comment_ids already unmarshaled by Scan if JSONB
+	return &comment, nil
 }
 
 // LockPost serializes comment publishing for a post across workers and backfill commands.
@@ -206,9 +214,39 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (*Commen
 	return &CommentRepository{db: conn, pool: r.pool}, unlock, nil
 }
 
-func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit) error {
+// SaveVKCommentIDs stores all VK comment IDs for a batched comment.
+func (r *CommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
+	ids, err := json.Marshal(vkCommentIDs)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_comment_ids = $1 WHERE id = $2`,
+		string(ids), commentID)
+	return err
+}
+
+func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error {
 	data, err := linkEditJSON(edit)
 	if err != nil {
+		return err
+	}
+	// Store all VK comment IDs if provided
+	if len(vkCommentIDs) > 0 {
+		ids, err := json.Marshal(vkCommentIDs)
+		if err != nil {
+			return err
+		}
+		_, err = r.db.ExecContext(ctx, `
+			WITH published AS (
+				UPDATE comments
+				SET status = 'completed', vk_comment_id = $1, migrated_at = NOW(), error_message = NULL, retry_after = NULL,
+				    vk_video_recovery_checked = TRUE, vk_comment_ids = $2::jsonb
+				WHERE id = $3 RETURNING post_id
+			)
+			INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
+			SELECT post_id, $1, $4::jsonb FROM published WHERE $4::jsonb IS NOT NULL
+			ON CONFLICT (post_id, vk_comment_id) DO NOTHING`, vkCommentID, string(ids), commentID, data)
 		return err
 	}
 	_, err = r.db.ExecContext(ctx, `

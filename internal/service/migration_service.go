@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	vkMaxAttachments       = 10
+	vkMaxAttachments           = 10
 	vkMaxAttachmentsPerComment = 2
-	commentCheckBatchSize  = 25
+	commentCheckBatchSize      = 25
 )
 
 // commentAttachmentFormat converts VK video attachment ID to format suitable for comments.
@@ -932,6 +932,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			return err
 		}
 		var vkCommentID int64
+		var vkCommentIDs []int64
 		var edit *domain.PostLinkEdit
 		err = s.retryOperation(ctx, func() error {
 			attachments, err := s.commentAttachments(ctx, repo, post, comment)
@@ -950,9 +951,8 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 					edit.VideoAttachments = attachments
 				}
 			}
-			
+
 			// VK API allows max 2 attachments per comment, so we need to batch them
-			vkCommentID = replyToVKID // Start with replyToVKID, will be updated for each batch
 			numBatches := (len(ready) + vkMaxAttachmentsPerComment - 1) / vkMaxAttachmentsPerComment
 			if numBatches > 1 {
 				s.log.Info("Batching comment attachments due to VK limit",
@@ -960,6 +960,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 					"total_attachments", len(ready),
 					"batches", numBatches)
 			}
+
 			for i := 0; i < len(ready); i += vkMaxAttachmentsPerComment {
 				end := i + vkMaxAttachmentsPerComment
 				if end > len(ready) {
@@ -972,19 +973,35 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				if i == 0 {
 					replyTo = replyToVKID
 				} else {
-					replyTo = vkCommentID
+					replyTo = vkCommentIDs[len(vkCommentIDs)-1]
 				}
 
-				vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyTo, message, guid, batch...)
+				// Text only in first part, empty string for subsequent parts
+				msg := message
+				if i > 0 {
+					msg = ""
+				}
+
+				vkCommentID, err := s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyTo, msg, guid, batch...)
 				if err != nil {
 					return err
 				}
+				vkCommentIDs = append(vkCommentIDs, vkCommentID)
+
 				if numBatches > 1 {
 					s.log.Info("Created additional VK comment batch",
 						"telegram_comment_id", comment.ID,
 						"vk_comment_id", vkCommentID,
 						"attachments_count", len(batch))
 				}
+			}
+			// Save progress after each comment
+			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
+				return fmt.Errorf("save VK comment IDs for comment %d: %w", comment.ID, err)
+			}
+			// Use first VK comment ID for backward compatibility
+			if len(vkCommentIDs) > 0 {
+				vkCommentID = vkCommentIDs[0]
 			}
 			return nil
 		})
@@ -993,13 +1010,13 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
 		}
 
-		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentID, edit); err != nil {
+		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentID, edit, vkCommentIDs); err != nil {
 			return fmt.Errorf("save published VK comment %d: %w", vkCommentID, err)
 		}
 
 		s.log.Info("Comment migrated",
 			"comment_id", comment.ID,
-			"vk_comment_id", vkCommentID)
+			"vk_comment_ids", vkCommentIDs)
 	}
 
 	return nil
