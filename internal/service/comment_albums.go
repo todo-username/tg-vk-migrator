@@ -47,7 +47,7 @@ func (album commentAlbum) IDs() []int {
 	return ids
 }
 
-func resolveCommentAlbums(ctx context.Context, repo *repository.CommentRepository, postID int64, replies []telegram.Comment) ([]commentAlbum, error) {
+func resolveCommentAlbums(ctx context.Context, repo *repository.CommentRepository, postID int64, replies []telegram.Comment, force bool) ([]commentAlbum, error) {
 	albums := groupCommentAlbums(replies)
 	resolved := make([]commentAlbum, 0, len(albums))
 	for _, album := range albums {
@@ -65,7 +65,7 @@ func resolveCommentAlbums(ctx context.Context, repo *repository.CommentRepositor
 			}
 			continue
 		}
-		if canonical != 0 {
+		if canonical != 0 && !force {
 			album.canonicalID = canonical
 			album.alreadySent = true
 		}
@@ -94,14 +94,20 @@ func albumCommentParents(albums []commentAlbum, rawParents map[int]int) map[int]
 	return parents
 }
 
-func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64, threadID int, replies []telegram.Comment) error {
+func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64, threadID int, replies []telegram.Comment, force bool) error {
 	repo, unlock, err := s.commentRepo.LockPost(ctx, postID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	albums, err := resolveCommentAlbums(ctx, repo, postID, replies)
+	if force {
+		if _, err := s.commentRepo.DB().ExecContext(ctx, `DELETE FROM comments WHERE post_id = $1 AND status = 'completed'`, postID); err != nil {
+			return fmt.Errorf("delete completed comments for backfill: %w", err)
+		}
+	}
+
+	albums, err := resolveCommentAlbums(ctx, repo, postID, replies, force)
 	if err != nil {
 		return err
 	}

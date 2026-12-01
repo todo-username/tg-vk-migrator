@@ -121,8 +121,8 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 	}, nil
 }
 
-func (a *App) BackfillComments(ctx context.Context, channelID int64, messageID int) error {
-	return a.migrationService.BackfillComments(ctx, channelID, messageID)
+func (a *App) BackfillComments(ctx context.Context, channelID int64, messageID int, force bool) error {
+	return a.migrationService.BackfillComments(ctx, channelID, messageID, force)
 }
 
 func (a *App) MigrateStory(ctx context.Context, channelID int64, storyID int) (int64, error) {

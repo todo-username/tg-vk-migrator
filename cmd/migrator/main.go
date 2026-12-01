@@ -73,16 +73,33 @@ func main() {
 }
 
 func runCommand(ctx context.Context, log logger.Logger, command string, args []string) error {
-	if len(args) != 2 {
-		return fmt.Errorf("usage: migrator %s <telegram_channel_id> <telegram_message_or_story_id>", command)
+	var channelID int64
+	var messageID int
+	var force bool
+
+	// Parse arguments: support --force flag before or after positional args
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--force" {
+			force = true
+		} else {
+			if channelID == 0 {
+				var err error
+				channelID, err = strconv.ParseInt(args[i], 10, 64)
+				if err != nil || channelID == 0 {
+					return fmt.Errorf("invalid Telegram channel ID %q", args[i])
+				}
+			} else if messageID == 0 {
+				var err error
+				messageID, err = strconv.Atoi(args[i])
+				if err != nil || messageID <= 0 {
+					return fmt.Errorf("invalid Telegram message ID %q", args[i])
+				}
+			}
+		}
 	}
-	channelID, err := strconv.ParseInt(args[0], 10, 64)
-	if err != nil || channelID == 0 {
-		return fmt.Errorf("invalid Telegram channel ID %q", args[0])
-	}
-	messageID, err := strconv.ParseInt(args[1], 10, 32)
-	if err != nil || messageID <= 0 {
-		return fmt.Errorf("invalid Telegram message ID %q", args[1])
+
+	if channelID == 0 || messageID == 0 {
+		return fmt.Errorf("usage: migrator %s [--force] <telegram_channel_id> <telegram_message_or_story_id>", command)
 	}
 
 	cfg, err := config.Load()
@@ -96,7 +113,7 @@ func runCommand(ctx context.Context, log logger.Logger, command string, args []s
 	defer application.Close()
 
 	if command == "migrate-story" {
-		id, err := application.MigrateStory(ctx, channelID, int(messageID))
+		id, err := application.MigrateStory(ctx, channelID, messageID)
 		if err != nil {
 			return err
 		}
@@ -106,7 +123,7 @@ func runCommand(ctx context.Context, log logger.Logger, command string, args []s
 		log.Info("Story available in VK", "telegram_story_id", messageID, "vk_story_id", id)
 		return nil
 	}
-	if err := application.BackfillComments(ctx, channelID, int(messageID)); err != nil {
+	if err := application.BackfillComments(ctx, channelID, messageID, force); err != nil {
 		return err
 	}
 	log.Info("Comment backfill finished", "telegram_channel_id", channelID, "telegram_message_id", messageID)

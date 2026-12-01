@@ -23,7 +23,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: telegram-vk-migrator
-    network_mode: host
+    networks:
+      - migrator-network
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,7 +45,7 @@ services:
       VK_SCOPE: ${VK_SCOPE:-}
 
       # Database
-      DATABASE_URL: postgres://migrator:migrator@127.0.0.1:5432/migrator?sslmode=disable
+      DATABASE_URL: postgres://migrator:migrator@postgres:5432/migrator?sslmode=disable
 
       # Channel Mappings (JSON format)
       CHANNEL_MAPPINGS: ${CHANNEL_MAPPINGS}

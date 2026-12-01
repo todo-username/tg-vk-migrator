@@ -15,6 +15,10 @@ type CommentRepository struct {
 	pool *sql.DB
 }
 
+func (r *CommentRepository) DB() *sql.DB {
+	return r.pool
+}
+
 type commentQueries interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -71,7 +75,7 @@ func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int
 		FROM comments
 		WHERE post_id = $1 AND status = 'completed'
 		  AND ($2::jsonb @> jsonb_build_array(telegram_message_id) OR EXISTS (
-		        SELECT 1 FROM jsonb_array_elements_text($2::jsonb) member(id)
+		        SELECT 1 FROM jsonb_array_elements_text($2::jsonb) AS member(id)
 		        WHERE telegram_album_ids @> jsonb_build_array(member.id::int)
 		  ))
 		ORDER BY (telegram_album_ids = '[]'::jsonb) DESC, telegram_message_id
@@ -83,13 +87,24 @@ func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int
 }
 
 func (r *CommentRepository) GetPendingByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+	return r.getCommentsByPostID(ctx, postID, true)
+}
+
+func (r *CommentRepository) GetAllByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+	return r.getCommentsByPostID(ctx, postID, false)
+}
+
+func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int64, excludeCompleted bool) ([]*domain.Comment, error) {
+	statusFilter := "WHERE post_id = $1"
+	if excludeCompleted {
+		statusFilter += " AND status <> 'completed'"
+	}
 	query := `
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
-			   telegram_reply_to_id, retry_after, telegram_album_ids
-		FROM comments
-		WHERE post_id = $1 AND status <> 'completed'
+			   telegram_reply_to_id, retry_after, telegram_album_ids, created_at
+		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
 	`
 
@@ -117,6 +132,7 @@ func (r *CommentRepository) GetPendingByPostID(ctx context.Context, postID int64
 			&comment.TelegramReplyToID,
 			&comment.RetryAfter,
 			&album,
+			&comment.CreatedAt,
 		)
 		if err != nil {
 			return nil, err

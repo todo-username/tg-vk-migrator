@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	vkMaxAttachments      = 10
-	commentCheckBatchSize = 25
+	vkMaxAttachments       = 10
+	vkMaxAttachmentsPerComment = 2
+	commentCheckBatchSize  = 25
 )
 
 // commentAttachmentFormat converts VK video attachment ID to format suitable for comments.
@@ -272,7 +273,7 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 }
 
 // BackfillComments copies comments to the existing VK post using its saved mapping.
-func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64, messageID int) error {
+func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64, messageID int, force bool) error {
 	groupID, ok := s.cfg.ChannelMappings[channelID]
 	if !ok {
 		return fmt.Errorf("Telegram channel %d has no VK mapping", channelID)
@@ -299,12 +300,12 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 		if err != nil {
 			return err
 		}
-		if err := s.storeCommentReplies(ctx, post.ID, thread.MessageID, replies); err != nil {
+		if err := s.storeCommentReplies(ctx, post.ID, thread.MessageID, replies, force); err != nil {
 			return err
 		}
 		repairErr = s.repairCommentAnimations(ctx, post, thread.MessageID, replies)
 	}
-	return errors.Join(repairErr, s.migrateComments(ctx, post, post.VKPostID, false))
+	return errors.Join(repairErr, s.migrateComments(ctx, post, post.VKPostID, force, true))
 }
 
 func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.ChannelMapping) error {
@@ -355,7 +356,7 @@ func (s *MigrationService) syncPostComments(ctx context.Context, post *repositor
 
 	var migrationErr error
 	if post.HasPending || read {
-		migrationErr = s.migrateComments(ctx, &post.Post, post.VKPostID, true)
+		migrationErr = s.migrateComments(ctx, &post.Post, post.VKPostID, true, false)
 	}
 	checkErr := s.postRepo.RecordCommentCheck(ctx, post.ID, thread.ReplyCount, thread.LastReplyID, checked, read)
 	return errors.Join(readErr, migrationErr, checkErr)
@@ -400,11 +401,11 @@ func (s *MigrationService) storeComments(ctx context.Context, channelID, postID 
 	if err != nil {
 		return fmt.Errorf("fetch comments for Telegram message %d: %w", messageID, err)
 	}
-	return s.storeCommentReplies(ctx, postID, messageID, replies)
+	return s.storeCommentReplies(ctx, postID, messageID, replies, false)
 }
 
-func (s *MigrationService) storeCommentReplies(ctx context.Context, postID int64, messageID int, replies []telegram.Comment) error {
-	if err := s.storeCommentAlbums(ctx, postID, messageID, replies); err != nil {
+func (s *MigrationService) storeCommentReplies(ctx context.Context, postID int64, messageID int, replies []telegram.Comment, force bool) error {
+	if err := s.storeCommentAlbums(ctx, postID, messageID, replies, force); err != nil {
 		return err
 	}
 	s.log.Info("Telegram comments found", "post_id", postID, "count", len(replies))
@@ -618,7 +619,7 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 			return fail(err)
 		}
 	}
-	if err := s.migrateComments(ctx, post, post.VKPostID, true); err != nil {
+	if err := s.migrateComments(ctx, post, post.VKPostID, true, false); err != nil {
 		return fail(fmt.Errorf("post comments are incomplete: %w", err))
 	}
 
@@ -883,13 +884,18 @@ func vkUploadMediaType(mediaType string, data []byte) string {
 	return mediaType
 }
 
-func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Post, vkPostID int64, respectCooldown bool) error {
+func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Post, vkPostID int64, respectCooldown bool, includeCompleted bool) error {
 	repo, unlock, err := s.commentRepo.LockPost(ctx, post.ID)
 	if err != nil {
 		return fmt.Errorf("lock comments for post %d: %w", post.ID, err)
 	}
 	defer unlock()
-	comments, err := repo.GetPendingByPostID(ctx, post.ID)
+	var comments []*domain.Comment
+	if includeCompleted {
+		comments, err = repo.GetAllByPostID(ctx, post.ID)
+	} else {
+		comments, err = repo.GetPendingByPostID(ctx, post.ID)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to get comments: %w", err)
 	}
@@ -944,8 +950,43 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 					edit.VideoAttachments = attachments
 				}
 			}
-			vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyToVKID, message, guid, ready...)
-			return err
+			
+			// VK API allows max 2 attachments per comment, so we need to batch them
+			vkCommentID = replyToVKID // Start with replyToVKID, will be updated for each batch
+			numBatches := (len(ready) + vkMaxAttachmentsPerComment - 1) / vkMaxAttachmentsPerComment
+			if numBatches > 1 {
+				s.log.Info("Batching comment attachments due to VK limit",
+					"telegram_comment_id", comment.ID,
+					"total_attachments", len(ready),
+					"batches", numBatches)
+			}
+			for i := 0; i < len(ready); i += vkMaxAttachmentsPerComment {
+				end := i + vkMaxAttachmentsPerComment
+				if end > len(ready) {
+					end = len(ready)
+				}
+				batch := ready[i:end]
+
+				// For subsequent batches (after first), reply to the previous VK comment
+				var replyTo int64
+				if i == 0 {
+					replyTo = replyToVKID
+				} else {
+					replyTo = vkCommentID
+				}
+
+				vkCommentID, err = s.vkClient.CreateComment(ctx, post.VKGroupID, vkPostID, replyTo, message, guid, batch...)
+				if err != nil {
+					return err
+				}
+				if numBatches > 1 {
+					s.log.Info("Created additional VK comment batch",
+						"telegram_comment_id", comment.ID,
+						"vk_comment_id", vkCommentID,
+						"attachments_count", len(batch))
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return errors.Join(fmt.Errorf("migrate comment %d: %w", comment.ID, err),

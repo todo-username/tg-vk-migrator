@@ -46,6 +46,13 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_reply_count INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_last_reply_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_replies_checked BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS id BIGSERIAL`,
+		`DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'posts'::regclass AND contype = 'p') THEN
+				ALTER TABLE posts ADD CONSTRAINT posts_pkey PRIMARY KEY (id);
+			END IF;
+		END $$`,
 		// Строки с нулевыми ID остались от старой схемы и не соответствуют ни одному посту.
 		`DELETE FROM posts WHERE telegram_channel_id = 0 OR telegram_message_id = 0`,
 		// Keep existing rows and scope future imports to a source and destination pair.
@@ -73,6 +80,13 @@ func RunMigrations(db *sql.DB) error {
 		)`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_media_index INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media ADD COLUMN IF NOT EXISTS id BIGSERIAL`,
+		`DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'media'::regclass AND contype = 'p') THEN
+				ALTER TABLE media ADD CONSTRAINT media_pkey PRIMARY KEY (id);
+			END IF;
+		END $$`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_media_post_file ON media(post_id, telegram_file_id)`,
 		`ALTER TABLE media DROP CONSTRAINT IF EXISTS media_telegram_file_id_key`,
 		`CREATE INDEX IF NOT EXISTS idx_media_post_id ON media(post_id)`,
@@ -97,6 +111,13 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_reply_to_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_album_ids JSONB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_attachment TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS id BIGSERIAL`,
+		`DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'comments'::regclass AND contype = 'p') THEN
+				ALTER TABLE comments ADD CONSTRAINT comments_pkey PRIMARY KEY (id);
+			END IF;
+		END $$`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_video_recovery_checked BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE INDEX IF NOT EXISTS idx_comments_status ON comments(status)`,
