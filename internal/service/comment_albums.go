@@ -102,7 +102,8 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 	defer unlock()
 
 	if force {
-		// Only reset pending/failed comments, keep completed ones to preserve reply chains and progress
+		// Reset only pending/failed comments; preserve completed ones with their IDs and progress
+		// Completed comments that were incorrectly marked as such will be restored by migrating missing parts
 		if _, err := s.commentRepo.DB().ExecContext(ctx, `DELETE FROM comments WHERE post_id = $1 AND status != 'completed'`, postID); err != nil {
 			return fmt.Errorf("delete pending/failed comments for backfill: %w", err)
 		}

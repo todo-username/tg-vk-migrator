@@ -173,20 +173,42 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 }
 
 func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
-	var comment domain.Comment
+	var id int64
+	var vkCommentID int64
+	var text string
+	var vkAttachment string
+	var vkCommentIDsJSON []byte
+
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids FROM comments
+		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids::bytea FROM comments
 		WHERE post_id = $1 AND telegram_message_id = $2 AND status = 'completed'
-		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, attachmentType+"%").
-		Scan(&comment.ID, &comment.VKCommentID, &comment.Text, &comment.VKAttachment, &comment.VKCommentIDs)
+		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, "%"+attachmentType+"%").
+		Scan(&id, &vkCommentID, &text, &vkAttachment, &vkCommentIDsJSON)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	// vk_comment_ids already unmarshaled by Scan if JSONB
-	return &comment, nil
+
+	var vkCommentIDs []int64
+	if len(vkCommentIDsJSON) > 0 {
+		if err := json.Unmarshal(vkCommentIDsJSON, &vkCommentIDs); err != nil {
+			return nil, fmt.Errorf("unmarshal vk_comment_ids: %w", err)
+		}
+	}
+	// Backward compatibility: if vk_comment_ids is empty, use vk_comment_id
+	if len(vkCommentIDs) == 0 && vkCommentID > 0 {
+		vkCommentIDs = []int64{vkCommentID}
+	}
+
+	return &domain.Comment{
+		ID:           id,
+		VKCommentID:  vkCommentID,
+		Text:         text,
+		VKAttachment: vkAttachment,
+		VKCommentIDs: vkCommentIDs,
+	}, nil
 }
 
 // LockPost serializes comment publishing for a post across workers and backfill commands.
