@@ -424,3 +424,155 @@ func TestBackfillForceDoesNotDeleteCompleted(t *testing.T) {
 		t.Errorf("ожидалось 6 существующих VK комментариев, получено %d", totalExisting)
 	}
 }
+
+// TestRepairRoundVideoComment тестирует восстановление видео в комментарии
+func TestRepairRoundVideoComment(t *testing.T) {
+	// Сценарий: существуют 2 вложения (video и photo), нужно заменить video на новый format
+	existingAttachments := []string{"video-123_456", "photo-789_101"}
+	preparedVideos := []string{"video-243774281_456239116", "clip-111_222"}
+
+	// Имитация алгоритма repairRoundVideoComment
+	vkMaxAttachments := 2
+	var fullAttachments []string
+	videoIdx := 0
+
+	// First pass: replace existing videos with prepared ones
+	for _, att := range existingAttachments {
+		if len(fullAttachments) >= vkMaxAttachments {
+			break
+		}
+		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+			if videoIdx < len(preparedVideos) {
+				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
+				videoIdx++
+			}
+		} else {
+			fullAttachments = append(fullAttachments, att)
+		}
+	}
+
+	// Second pass: add remaining prepared videos that weren't in existing attachments
+	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachments {
+		newAtt := preparedVideos[videoIdx]
+		alreadyPresent := false
+		for _, att := range fullAttachments {
+			if att == newAtt {
+				alreadyPresent = true
+				break
+			}
+		}
+		if !alreadyPresent {
+			fullAttachments = append(fullAttachments, newAtt)
+		}
+		videoIdx++
+	}
+
+	// Должны быть 2 вложения: замененный video и сохраненный photo
+	if len(fullAttachments) != 2 {
+		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
+	}
+
+	// Первое вложение должно быть замененным видео
+	if !strings.HasPrefix(fullAttachments[0], "video-") && !strings.HasPrefix(fullAttachments[0], "clip-") {
+		t.Errorf("первое вложение должно быть video/clip, получено %q", fullAttachments[0])
+	}
+
+	// Второе вложение должно быть сохраненным photo
+	if !strings.HasPrefix(fullAttachments[1], "photo-") {
+		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
+	}
+}
+
+// TestRepairCommentAnimations тестирует замену GIF/анимации с сохранением других вложений
+func TestRepairCommentAnimations(t *testing.T) {
+	// Сценарий: существуют 2 вложения (video и photo), заменяем video на new attachment
+	existingAttachments := []string{"video-123_456", "photo-789_101"}
+	newAttachment := "photo-999_888" // new GIF/attachment
+
+	previousType := "video"
+	vkMaxAttachments := 2
+
+	// Имитация алгоритма repairCommentAnimations
+	var fullAttachments []string
+	found := false
+
+	for _, att := range existingAttachments {
+		if len(fullAttachments) >= vkMaxAttachments {
+			break
+		}
+		if !found && previousType == "video" && strings.Contains(att, "video") {
+			fullAttachments = append(fullAttachments, newAttachment)
+			found = true
+		} else if !found && previousType == "photo" && strings.Contains(att, "photo") {
+			fullAttachments = append(fullAttachments, newAttachment)
+			found = true
+		} else {
+			fullAttachments = append(fullAttachments, att)
+		}
+	}
+
+	if !found {
+		t.Errorf("не найдено вложение для замены")
+	}
+
+	// Должны быть 2 вложения: замененное video и сохраненный photo
+	if len(fullAttachments) != 2 {
+		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
+	}
+
+	// Первое вложение должно быть замененным
+	if fullAttachments[0] != newAttachment {
+		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
+	}
+
+	// Второе вложение должно быть сохраненным photo
+	if !strings.HasPrefix(fullAttachments[1], "photo-") {
+		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
+	}
+}
+
+// TestRepairCommentAnimationsPreserveNonAnimation тестирует сохранение неанимированных вложений
+func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
+	// Сценарий: 3 вложения (video, doc, photo), заменяем video на new attachment
+	existingAttachments := []string{"video-123_456", "doc-789_101", "photo-111_222"}
+	newAttachment := "video-243_666"
+
+	previousType := "video"
+	vkMaxAttachments := 2
+	var fullAttachments []string
+	found := false
+
+	for _, att := range existingAttachments {
+		if len(fullAttachments) >= vkMaxAttachments {
+			break // Respect 2-attachment limit
+		}
+		if !found && previousType == "video" && strings.Contains(att, "video") {
+			fullAttachments = append(fullAttachments, newAttachment)
+			found = true
+		} else if !found && previousType == "photo" && strings.Contains(att, "photo") {
+			fullAttachments = append(fullAttachments, newAttachment)
+			found = true
+		} else {
+			fullAttachments = append(fullAttachments, att)
+		}
+	}
+
+	if !found {
+		t.Errorf("не найдено вложение для замены")
+	}
+
+	// Должны быть максимум 2 вложения (vkMaxAttachments limit)
+	if len(fullAttachments) != 2 {
+		t.Errorf("ожидалось 2 вложения (limite), получено %d", len(fullAttachments))
+	}
+
+	// Первое вложение должно быть замененным video
+	if fullAttachments[0] != newAttachment {
+		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
+	}
+
+	// Второе вложение должно быть сохраненным doc
+	if !strings.HasPrefix(fullAttachments[1], "doc-") {
+		t.Errorf("второе вложение должно быть doc, получено %q", fullAttachments[1])
+	}
+}

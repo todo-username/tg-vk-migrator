@@ -59,13 +59,16 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	// while preserving non-video attachments and respecting 2-attachment limit
 	var fullAttachments []string
 	videoIdx := 0
+	processedVideoIndices := make(map[int]bool)
+
 	for _, att := range existingAttachments {
-		if len(fullAttachments) >= vkMaxAttachments {
+		if len(fullAttachments) >= vkMaxAttachmentsPerComment {
 			break // Respect 2-attachment limit per comment
 		}
 		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
 			if videoIdx < len(preparedVideos) {
 				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
+				processedVideoIndices[videoIdx] = true
 				videoIdx++
 			}
 		} else {
@@ -73,9 +76,8 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 		}
 	}
 
-	// If we couldn't fit all prepared videos, add them while respecting limit
-	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachments {
-		// Check if video already exists in attachments
+	// Add any remaining prepared videos that weren't in existing attachments
+	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachmentsPerComment {
 		newAtt := preparedVideos[videoIdx]
 		alreadyPresent := false
 		for _, att := range fullAttachments {

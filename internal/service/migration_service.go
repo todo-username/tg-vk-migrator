@@ -477,8 +477,12 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		var fullAttachments []string
 		found := false
 		for _, att := range existingAttachments {
-			if !found && strings.Contains(att, "gif") {
+			if !found && previousType == "video" && strings.Contains(att, "video") {
 				// Replace old animated attachment with new one
+				fullAttachments = append(fullAttachments, newAttachment)
+				found = true
+			} else if !found && previousType == "photo" && strings.Contains(att, "photo") {
+				// Replace old photo attachment with new gif
 				fullAttachments = append(fullAttachments, newAttachment)
 				found = true
 			} else {
@@ -486,7 +490,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 		if !found && len(existingAttachments) > 0 {
-			// If no gif found but we have attachments, append (shouldn't happen normally)
+			// If no matching attachment found but we have attachments, append (shouldn't happen normally)
 			fullAttachments = append(fullAttachments, newAttachment)
 		} else if len(fullAttachments) == 0 {
 			// Fallback: just use the new attachment
@@ -498,6 +502,9 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		if len(vkCommentIDs) == 0 {
 			vkCommentIDs = []int64{comment.VKCommentID}
 		}
+
+		// Generate GUID for idempotent comment creation
+		guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
 
 		// Use PrepareCommentVideos to get the correct attachment format for comments
 		attachments, _, err := s.vkClient.PrepareCommentVideos(ctx, fullAttachments)
@@ -517,23 +524,76 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
-		// Edit each VK comment with the full attachment list
+		// Calculate how many batches we need and how many we have
+		totalNeededBatches := (len(attachments) + vkMaxAttachmentsPerComment - 1) / vkMaxAttachmentsPerComment
+
+		// If we have more batches than needed, we need to create new VK comment parts
+		if len(vkCommentIDs) < totalNeededBatches {
+			// Create new VK comment parts for the additional batches
+			startIndex := len(vkCommentIDs) * vkMaxAttachmentsPerComment
+			for i := startIndex; i < len(attachments); i += vkMaxAttachmentsPerComment {
+				end := i + vkMaxAttachmentsPerComment
+				if end > len(attachments) {
+					end = len(attachments)
+				}
+				batch := attachments[i:end]
+
+				// Only the first part should reply to parent; subsequent parts don't reply
+				var replyTo int64
+				if i == 0 {
+					replyTo = 0 // Reply to parent if first batch
+				}
+
+				// Text only in first part, empty string for subsequent parts
+				msg := text
+				if i > 0 {
+					msg = ""
+				}
+
+				vkCommentID, err := s.vkClient.CreateComment(ctx, post.VKGroupID, post.VKPostID, replyTo, msg, guid, batch...)
+				if err != nil {
+					result = errors.Join(result, fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err))
+					continue
+				}
+				vkCommentIDs = append(vkCommentIDs, vkCommentID)
+
+				s.log.Info("Created additional VK comment batch after repair",
+					"telegram_comment_id", comment.TelegramMessageID,
+					"vk_comment_id", vkCommentID,
+					"attachments_count", len(batch))
+			}
+			// Save updated vkCommentIDs
+			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
+				result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
+				continue
+			}
+		}
+
+		// Edit existing VK comments with the appropriate attachment batches
 		for i, vkID := range vkCommentIDs {
+			startIndex := i * vkMaxAttachmentsPerComment
+			endIndex := startIndex + vkMaxAttachmentsPerComment
+			if endIndex > len(attachments) {
+				endIndex = len(attachments)
+			}
+			batch := attachments[startIndex:endIndex]
+
 			msg := text
 			if i > 0 {
 				msg = "" // Subsequent comments in batch have empty text
 			}
-			if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, msg, attachments...); err != nil {
+			if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, msg, batch...); err != nil {
 				result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", vkID, err))
 				continue
 			}
 		}
 
-		// Save the updated attachments back to DB (respecting 2-attachment limit)
-		if len(attachments) > vkMaxAttachments {
-			attachments = attachments[:vkMaxAttachments]
+		// Save the updated attachments back to DB (respecting 2-attachment limit per comment part)
+		attachmentsForDB := attachments
+		if len(attachments) > vkMaxAttachmentsPerComment {
+			attachmentsForDB = attachments[:vkMaxAttachmentsPerComment]
 		}
-		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, strings.Join(attachments, ",")))
+		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, strings.Join(attachmentsForDB, ",")))
 	}
 	return result
 }
@@ -1028,10 +1088,16 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 					s.log.Info("Text-only comment migrated",
 						"telegram_comment_id", comment.ID,
 						"vk_comment_id", vkCommentID)
+
+					// Save VK comment ID for text-only comment
+					if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
+						return fmt.Errorf("save VK comment ID for text-only comment %d: %w", comment.ID, err)
+					}
 				}
 			} else {
 				// Publish only missing batches (skip already published ones)
-				for i := len(vkCommentIDs); i < totalAttachments; i += vkMaxAttachmentsPerComment {
+				startIndex := len(vkCommentIDs) * vkMaxAttachmentsPerComment
+				for i := startIndex; i < totalAttachments; i += vkMaxAttachmentsPerComment {
 					end := i + vkMaxAttachmentsPerComment
 					if end > totalAttachments {
 						end = totalAttachments
