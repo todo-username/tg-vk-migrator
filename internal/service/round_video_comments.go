@@ -57,18 +57,18 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 
 	// Reconstruct full attachment list: replace video attachments with prepared ones
 	// while preserving non-video attachments and respecting 2-attachment limit
+	// Use index-based matching for correct correspondence between Telegram and VK attachments
 	var fullAttachments []string
 	videoIdx := 0
-	processedVideoIndices := make(map[int]bool)
 
 	for _, att := range existingAttachments {
 		if len(fullAttachments) >= vkMaxAttachmentsPerComment {
 			break // Respect 2-attachment limit per comment
 		}
 		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+			// Replace video/clip at this index with prepared video at the same index
 			if videoIdx < len(preparedVideos) {
 				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
-				processedVideoIndices[videoIdx] = true
 				videoIdx++
 			}
 		} else {
@@ -77,6 +77,7 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	}
 
 	// Add any remaining prepared videos that weren't in existing attachments
+	// but only if we have space and they weren't already added
 	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachmentsPerComment {
 		newAtt := preparedVideos[videoIdx]
 		alreadyPresent := false
