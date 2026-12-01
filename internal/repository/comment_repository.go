@@ -104,6 +104,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			   text, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
 			   telegram_reply_to_id, retry_after, telegram_album_ids, created_at
+		FROM comments
 		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
 	`
