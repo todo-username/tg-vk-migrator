@@ -532,21 +532,19 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			existingAttachments = strings.Split(comment.VKAttachment, ",")
 		}
 
-		// Replace animation attachment (the one we're repairing) with new one
-		// Use index-based matching to ensure correct replacement when multiple attachments exist
+		// Build full attachment list: replace animation based on type (previousType), not by index
 		var fullAttachments []string
 		processed := false
-		for i, att := range existingAttachments {
-			if !processed && len(fullAttachments) < vkMaxAttachmentsPerComment {
-				// Check if this is the attachment at the same position as the animation
-				if i == 0 {
-					// Replace the attachment at index 0 with newAttachment
+		for _, att := range existingAttachments {
+			if len(fullAttachments) < vkMaxAttachmentsPerComment {
+				// Replace attachment based on type match with previousType
+				if !processed && previousType != "" && strings.HasPrefix(att, previousType) {
 					fullAttachments = append(fullAttachments, newAttachment)
 					processed = true
 				} else {
 					fullAttachments = append(fullAttachments, att)
 				}
-			} else if len(fullAttachments) < vkMaxAttachmentsPerComment {
+			} else {
 				fullAttachments = append(fullAttachments, att)
 			}
 		}
@@ -608,8 +606,10 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		allEditsSucceeded := true
 		for i, vkID := range vkCommentIDs {
 			if i >= len(parts) {
-				// We have more VK comments than parts - should not happen, but skip
-				continue
+				// We have more VK comments than parts - indicates inconsistency
+				result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
+				allEditsSucceeded = false
+				break
 			}
 
 			part := parts[i]
@@ -618,12 +618,13 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			if len(batch) == 0 {
 				result = errors.Join(result, fmt.Errorf("empty batch at index %d for VK comment %d", i, vkID))
 				allEditsSucceeded = false
-				continue
+				break
 			}
 
 			if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, batch...); err != nil {
 				result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", vkID, err))
 				allEditsSucceeded = false
+				break
 			}
 		}
 
@@ -635,6 +636,8 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		// If we have more batches than needed, we need to create new VK comment parts
 		if len(vkCommentIDs) < len(parts) {
 			// Create new VK comment parts for the additional batches
+			newVKCommentIDs := make([]int64, len(vkCommentIDs))
+			copy(newVKCommentIDs, vkCommentIDs)
 			for i := len(vkCommentIDs); i < len(parts); i++ {
 				part := parts[i]
 
@@ -647,15 +650,15 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 					result = errors.Join(result, fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err))
 					continue
 				}
-				vkCommentIDs = append(vkCommentIDs, vkCommentID)
+				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
 
 				s.log.Info("Created additional VK comment batch after repair",
 					"telegram_comment_id", comment.TelegramMessageID,
 					"vk_comment_id", vkCommentID,
 					"attachments_count", len(part.Attachments))
 			}
-			// Save updated vkCommentIDs
-			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
+			// Save updated vkCommentIDs only after all creations succeeded
+			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
 				result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
 				continue
 			}

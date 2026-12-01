@@ -57,16 +57,16 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 
 	// Reconstruct full attachment list: replace video attachments with prepared ones
 	// while preserving non-video attachments and respecting 2-attachment limit
-	// Use index-based matching for correct correspondence between Telegram and VK attachments
+	// Use type-based matching (not index-based) for correct correspondence
 	var fullAttachments []string
 	videoIdx := 0
 
 	for _, att := range existingAttachments {
 		if len(fullAttachments) >= vkMaxAttachmentsPerComment {
-			break // Respect 2-attachment limit per comment
+			break
 		}
 		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
-			// Replace video/clip at this index with prepared video at the same index
+			// Replace video/clip with prepared video at same index in preparedVideos
 			if videoIdx < len(preparedVideos) {
 				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
 				videoIdx++

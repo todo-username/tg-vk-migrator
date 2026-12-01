@@ -576,3 +576,75 @@ func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
 		t.Errorf("второе вложение должно быть doc, получено %q", fullAttachments[1])
 	}
 }
+
+// TestPlanCommentAttachmentBatches тестирует планирование разбиения вложений на части
+func TestPlanCommentAttachmentBatches(t *testing.T) {
+	tests := []struct {
+		name              string
+		text              string
+		attachments       []string
+		replyToID         int64
+		baseGUID          string
+		expectedParts     int
+		expectedFirstText string
+	}{
+		{
+			name:              "Empty attachments - text only",
+			text:              "Hello",
+			attachments:       []string{},
+			replyToID:         0,
+			baseGUID:          "test_123",
+			expectedParts:     1,
+			expectedFirstText: "Hello",
+		},
+		{
+			name:              "Attachments within limit",
+			text:              "Test comment",
+			attachments:       []string{"video-1_1", "photo-2_2"},
+			replyToID:         0,
+			baseGUID:          "test_456",
+			expectedParts:     1,
+			expectedFirstText: "Test comment",
+		},
+		{
+			name:              "Attachments exceed limit",
+			text:              "Long comment",
+			attachments:       []string{"video-1_1", "video-2_2", "video-3_3", "photo-4_4"},
+			replyToID:         100,
+			baseGUID:          "test_789",
+			expectedParts:     2,
+			expectedFirstText: "Long comment",
+		},
+		{
+			name:              "Single attachment",
+			text:              "Single",
+			attachments:       []string{"photo-1_1"},
+			replyToID:         0,
+			baseGUID:          "test_abc",
+			expectedParts:     1,
+			expectedFirstText: "Single",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parts := PlanCommentAttachmentBatches(tt.text, tt.attachments, tt.replyToID, tt.baseGUID)
+
+			if len(parts) != tt.expectedParts {
+				t.Errorf("ожидалось %d частей, получено %d", tt.expectedParts, len(parts))
+			}
+
+			if len(parts) > 0 && parts[0].Text != tt.expectedFirstText {
+				t.Errorf("ожидался текст %q в первой части, получено %q", tt.expectedFirstText, parts[0].Text)
+			}
+
+			// Проверить GUID части
+			for i, part := range parts {
+				expectedGUID := fmt.Sprintf("%s_%d", tt.baseGUID, i)
+				if part.GUID != expectedGUID {
+					t.Errorf("часть %d: ожидаемый GUID %q, получено %q", i, expectedGUID, part.GUID)
+				}
+			}
+		})
+	}
+}
