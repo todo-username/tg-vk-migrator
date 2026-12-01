@@ -180,7 +180,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	var vkCommentIDsJSON []byte
 
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids::bytea FROM comments
+		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids FROM comments
 		WHERE post_id = $1 AND telegram_message_id = $2 AND status = 'completed'
 		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, "%"+attachmentType+"%").
 		Scan(&id, &vkCommentID, &text, &vkAttachment, &vkCommentIDsJSON)

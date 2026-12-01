@@ -15,25 +15,27 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 		return err
 	}
 
-	// Parse all video attachments from VKAttachment
-	var attachments []string
-	var videoIDs []string
+	// Parse existing attachments from vk_attachment field
+	var existingAttachments []string
 	if comment.VKAttachment != "" {
-		parts := strings.Split(comment.VKAttachment, ",")
-		for _, part := range parts {
-			id, video := strings.CutPrefix(part, "video")
-			if video && !strings.ContainsRune(id, ',') {
-				videoIDs = append(videoIDs, id)
-			}
+		existingAttachments = strings.Split(comment.VKAttachment, ",")
+	}
+
+	// Extract video attachments from existing ones
+	var videoAttachments []string
+	for _, att := range existingAttachments {
+		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+			videoAttachments = append(videoAttachments, att)
 		}
 	}
 
-	// Convert video{owner}_{id} to video-{owner}_{id} for comments
-	for _, id := range videoIDs {
-		attachments = append(attachments, commentAttachmentFormat("video"+id))
+	// Convert video attachments to comment-friendly format (video-{owner}_{id})
+	var formattedVideos []string
+	for _, att := range videoAttachments {
+		formattedVideos = append(formattedVideos, commentAttachmentFormat(att))
 	}
 
-	if len(attachments) == 0 {
+	if len(formattedVideos) == 0 {
 		return nil
 	}
 
@@ -43,32 +45,66 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 		vkCommentIDs = []int64{comment.VKCommentID}
 	}
 
-	// Prepare all video attachments
-	preparedAttachments, fallback, err := s.vkClient.PrepareCommentVideos(ctx, attachments)
+	// Prepare video attachments (handle conversion, fallback detection)
+	preparedVideos, fallback, err := s.vkClient.PrepareCommentVideos(ctx, formattedVideos)
 	if err != nil {
 		return err
 	}
-	if fallback != "" || len(preparedAttachments) != len(attachments) {
+	if fallback != "" || len(preparedVideos) != len(formattedVideos) {
 		return fmt.Errorf("VK did not return all attachable videos for comment %d (expected %d, got %d)",
-			vkCommentIDs[0], len(attachments), len(preparedAttachments))
+			vkCommentIDs[0], len(formattedVideos), len(preparedVideos))
+	}
+
+	// Reconstruct full attachment list: replace video attachments with prepared ones
+	// while preserving non-video attachments and respecting 2-attachment limit
+	var fullAttachments []string
+	videoIdx := 0
+	for _, att := range existingAttachments {
+		if len(fullAttachments) >= vkMaxAttachments {
+			break // Respect 2-attachment limit per comment
+		}
+		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+			if videoIdx < len(preparedVideos) {
+				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
+				videoIdx++
+			}
+		} else {
+			fullAttachments = append(fullAttachments, att)
+		}
+	}
+
+	// If we couldn't fit all prepared videos, add them while respecting limit
+	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachments {
+		// Check if video already exists in attachments
+		newAtt := preparedVideos[videoIdx]
+		alreadyPresent := false
+		for _, att := range fullAttachments {
+			if att == newAtt {
+				alreadyPresent = true
+				break
+			}
+		}
+		if !alreadyPresent {
+			fullAttachments = append(fullAttachments, newAtt)
+		}
+		videoIdx++
 	}
 
 	// Edit each VK comment with full attachments list
 	for i, vkID := range vkCommentIDs {
-		// For subsequent comments in a batch, we need to preserve the original text
-		// For now, use empty text for subsequent comments (they're replies)
+		// For subsequent comments in a batch, text is empty (they're replies to first part)
 		msg := ""
 		if i == 0 && comment.Text != "" {
 			msg = comment.Text
 		}
 
-		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, msg, preparedAttachments...); err != nil {
+		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, msg, fullAttachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)
 		}
 	}
 
 	// Save the repaired attachments back to DB
-	updatedAttachment := strings.Join(attachments, ",")
+	updatedAttachment := strings.Join(fullAttachments, ",")
 	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, comment.Text, ""); err != nil {
 		return err
 	}

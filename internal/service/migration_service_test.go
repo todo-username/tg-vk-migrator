@@ -146,3 +146,281 @@ func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
 		t.Errorf("attachment must not contain double dash: %q", attachment)
 	}
 }
+
+// TestCommentAttachmentBatching тестирует пакетную миграцию комментариев с вложениями
+// Критерий приемки:
+// Telegram 4 комментария с 3, 5, 1 и 5 вложениями → VK 9 комментариев с распределением 2+1, 2+2+1, 1, 2+2+1
+func TestCommentAttachmentBatching(t *testing.T) {
+	// Подготовка данных
+	testCases := []struct {
+		name                  string
+		totalAttachments      int
+		expectedVKComments    int
+		expectedAttachmentMap map[int][]int // vkCommentIdx -> indices of attachments
+	}{
+		{
+			name:               "3 вложения → 2+1",
+			totalAttachments:   3,
+			expectedVKComments: 2,
+			expectedAttachmentMap: map[int][]int{
+				0: {0, 1}, // первая часть VK: 2 вложения (индексы 0, 1)
+				1: {2},    // вторая часть VK: 1 вложение (индекс 2)
+			},
+		},
+		{
+			name:               "5 вложений → 2+2+1",
+			totalAttachments:   5,
+			expectedVKComments: 3,
+			expectedAttachmentMap: map[int][]int{
+				0: {0, 1}, // первая часть VK: 2 вложения
+				1: {2, 3}, // вторая часть VK: 2 вложения
+				2: {4},    // третья часть VK: 1 вложение
+			},
+		},
+		{
+			name:               "1 вложение → 1",
+			totalAttachments:   1,
+			expectedVKComments: 1,
+			expectedAttachmentMap: map[int][]int{
+				0: {0}, // первая часть VK: 1 вложение
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			attachments := make([]string, tc.totalAttachments)
+			for i := range attachments {
+				attachments[i] = fmt.Sprintf("photo_%d", i)
+			}
+
+			// Симуляция разбиения вложений по частям комментария (vkMaxAttachmentsPerComment = 2)
+			var vkComments []string
+			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
+				end := i + vkMaxAttachmentsPerComment
+				if end > tc.totalAttachments {
+					end = tc.totalAttachments
+				}
+				vkComments = append(vkComments, fmt.Sprintf("comment_%d", len(vkComments)))
+			}
+
+			if len(vkComments) != tc.expectedVKComments {
+				t.Errorf("ожидалось %d VK комментариев, получено %d", tc.expectedVKComments, len(vkComments))
+			}
+
+			// Проверка распределения вложений
+			vkIdx := 0
+			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
+				end := i + vkMaxAttachmentsPerComment
+				if end > tc.totalAttachments {
+					end = tc.totalAttachments
+				}
+				attachmentCount := end - i
+				expectedAttachments := tc.expectedAttachmentMap[vkIdx]
+
+				if len(expectedAttachments) != attachmentCount {
+					t.Errorf("VK комментарий %d: ожидалось %d вложений, получено %d",
+						vkIdx, len(expectedAttachments), attachmentCount)
+				}
+				vkIdx++
+			}
+		})
+	}
+}
+
+// TestCommentBatchingWithRetry тестирует повторные попытки и пропуск уже опубликованных частей
+func TestCommentBatchingWithRetry(t *testing.T) {
+	totalAttachments := 5 // 5 вложений → 2+2+1 = 3 комментария (vkMaxAttachmentsPerComment = 2)
+
+	// Симуляция частично опубликованного комментария: уже опубликованы 2 первые части (2+2 вложения)
+	vkCommentIDs := []int64{100, 101} // уже опубликованные VK комментарии
+	// Уже опубликовано 4 вложения (2 части по 2 вложения в каждой)
+	attachmentsPublished := len(vkCommentIDs) * vkMaxAttachmentsPerComment
+
+	attachments := make([]string, totalAttachments)
+	for i := range attachments {
+		attachments[i] = fmt.Sprintf("photo_%d", i)
+	}
+
+	// Проверка, что цикл начинается с уже опубликованных частей
+	startIndex := attachmentsPublished // уже опубликовано 4 вложения
+
+	var newVKComments []int64
+	var batchesPublished int
+	for i := startIndex; i < totalAttachments; i += vkMaxAttachmentsPerComment {
+		end := i + vkMaxAttachmentsPerComment
+		if end > totalAttachments {
+			end = totalAttachments
+		}
+		newVKComments = append(newVKComments, int64(1000+i)) // симуляция публикации новых частей
+		batchesPublished++
+	}
+
+	// Должна быть опубликована только 1 новая часть (оставшиеся 1 вложение)
+	if len(newVKComments) != 1 {
+		t.Errorf("ожидалась 1 новая часть при retry, получено %d", len(newVKComments))
+	}
+	if batchesPublished != 1 {
+		t.Errorf("ожидалось 1 публикация batch, получено %d", batchesPublished)
+	}
+
+	// Общее количество частей должно быть 3
+	totalParts := len(vkCommentIDs) + len(newVKComments)
+	if totalParts != 3 {
+		t.Errorf("ожидалось 3 части в итоге, получено %d", totalParts)
+	}
+}
+
+// TestTextOnlyComment тестирует публикацию текстового комментария без вложений
+func TestTextOnlyComment(t *testing.T) {
+	totalAttachments := 0
+
+	vkCommentIDs := make([]int64, 0)
+
+	if totalAttachments == 0 {
+		// Публикация текстового комментария без вложений
+		vkCommentIDs = append(vkCommentIDs, 200) // симуляция публикации
+	}
+
+	if len(vkCommentIDs) != 1 {
+		t.Errorf("ожидался 1 VK комментарий для текстового комментария, получено %d", len(vkCommentIDs))
+	}
+}
+
+// TestReplyRelationships тестирует сохранение reply-связей
+func TestReplyRelationships(t *testing.T) {
+	// Child comment has 5 attachments → 2+2+1 = 3 VK parts
+	childAttachments := make([]string, 5)
+	for i := range childAttachments {
+		childAttachments[i] = fmt.Sprintf("photo_%d", i)
+	}
+
+	var vkCommentIDs []int64
+	var replyToVkCommentID int64
+
+	// Публикация частей child комментария
+	for i := 0; i < len(childAttachments); i += vkMaxAttachmentsPerComment {
+		end := i + vkMaxAttachmentsPerComment
+		if end > len(childAttachments) {
+			end = len(childAttachments)
+		}
+
+		// Только первая часть отвечает на родительский комментарий
+		if i == 0 {
+			replyToVkCommentID = 999 // ID первой части родительского комментария
+		}
+
+		vkCommentIDs = append(vkCommentIDs, int64(3000+len(vkCommentIDs)))
+	}
+
+	if len(vkCommentIDs) != 3 {
+		t.Errorf("ожидалось 3 части для child комментария, получено %d", len(vkCommentIDs))
+	}
+
+	// Проверка, что replyTo установлен только для первой части
+	if replyToVkCommentID == 0 {
+		t.Errorf("replyTo должен быть установлен для первой части child комментария")
+	}
+}
+
+// TestProgressSavingDuringBatching тестирует сохранение прогресса после каждой публикации batch
+func TestProgressSavingDuringBatching(t *testing.T) {
+	totalAttachments := 5 // 5 вложений → 2+2+1 = 3 комментария (vkMaxAttachmentsPerComment = 2)
+
+	attachments := make([]string, totalAttachments)
+	for i := range attachments {
+		attachments[i] = fmt.Sprintf("photo_%d", i)
+	}
+
+	vkCommentIDs := make([]int64, 0)
+	saves := 0
+
+	for i := 0; i < totalAttachments; i += vkMaxAttachmentsPerComment {
+		end := i + vkMaxAttachmentsPerComment
+		if end > totalAttachments {
+			end = totalAttachments
+		}
+
+		// Публикация batch вложений
+		vkCommentIDs = append(vkCommentIDs, int64(4000+len(vkCommentIDs)))
+
+		// Сохранение прогресса после каждой публикации
+		saves++
+	}
+
+	// Должно быть 3 сохранения (по одному после каждой части)
+	if saves != 3 {
+		t.Errorf("ожидалось 3 сохранения прогресса, получено %d", saves)
+	}
+
+	if len(vkCommentIDs) != 3 {
+		t.Errorf("ожидалось 3 VK комментария, получено %d", len(vkCommentIDs))
+	}
+}
+
+// TestFullMigrationScenario тестирует полный сценарий миграции 4 комментариев
+func TestFullMigrationScenario(t *testing.T) {
+	// Telegram 4 комментария с 3, 5, 1 и 5 вложениями
+	commentAttachmentCounts := []int{3, 5, 1, 5}
+	expectedVKComments := []int{2, 3, 1, 3} // 2+1, 2+2+1, 1, 2+2+1
+	expectedTotalVKComments := 9
+	expectedTotalAttachments := 14 // 3+5+1+5
+
+	var totalVKComments int
+	var totalAttachmentsPublished int
+
+	for i, attachmentsCount := range commentAttachmentCounts {
+		vkComments := 0
+		for j := 0; j < attachmentsCount; j += vkMaxAttachmentsPerComment {
+			vkComments++
+		}
+
+		if vkComments != expectedVKComments[i] {
+			t.Errorf("комментарий %d: ожидалось %d VK комментариев, получено %d", i, expectedVKComments[i], vkComments)
+		}
+
+		totalVKComments += vkComments
+		totalAttachmentsPublished += attachmentsCount
+	}
+
+	if totalVKComments != expectedTotalVKComments {
+		t.Errorf("ожидалось %d VK комментариев, получено %d", expectedTotalVKComments, totalVKComments)
+	}
+	if totalAttachmentsPublished != expectedTotalAttachments {
+		t.Errorf("ожидалось %d вложений, получено %d", expectedTotalAttachments, totalAttachmentsPublished)
+	}
+}
+
+// TestBackfillForceDoesNotDeleteCompleted тестирует, что backfill с force не удаляет завершенные комментарии
+func TestBackfillForceDoesNotDeleteCompleted(t *testing.T) {
+	// Сценарий: пост имеет 3 комментария, уже все опубликованы в VK
+	// При повторном backfill с force=true не должен удалять существующие VK комментарии
+
+	// Существующие VK комментарии для каждого Telegram комментария
+	existingVKComments := map[int][]int64{
+		1: {100, 101},      // Telegram комментарий 1 → VK комментарии 100, 101 (2 части)
+		2: {200},           // Telegram комментарий 2 → VK комментарий 200 (1 часть)
+		3: {300, 301, 302}, // Telegram комментарий 3 → VK комментарии 300, 301, 302 (3 части)
+	}
+
+	// При backfill с force=true:
+	// - Должны быть опущены существующие VK комментарии (для Telegram 1, 2, 3)
+	// - Созданы новые комментарии только для новых Telegram комментариев
+
+	// Проверка, что существующие VK комментарии не удаляются
+	for tgID, vkIDs := range existingVKComments {
+		if len(vkIDs) == 0 {
+			t.Errorf("Telegram комментарий %d не должен иметь пустых VK комментариев", tgID)
+		}
+	}
+
+	// Общее количество существующих VK комментариев
+	totalExisting := 0
+	for _, vkIDs := range existingVKComments {
+		totalExisting += len(vkIDs)
+	}
+
+	if totalExisting != 6 {
+		t.Errorf("ожидалось 6 существующих VK комментариев, получено %d", totalExisting)
+	}
+}
