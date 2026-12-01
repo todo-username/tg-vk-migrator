@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -175,7 +174,11 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (*Commen
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", -postID); err != nil {
-			conn.Raw(func(any) error { return driver.ErrBadConn })
+			// Log warning but don't mark connection as bad - lock failure is not a connection error
+			// The lock may not have been held or there was a timeout, but the connection is still healthy
+			if log, ok := r.db.(interface{ Warn(string, ...interface{}) }); ok {
+				log.Warn("Failed to release advisory lock", "post_id", -postID, "error", err)
+			}
 		}
 		conn.Close()
 	}

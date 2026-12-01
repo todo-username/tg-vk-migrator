@@ -21,18 +21,51 @@ const (
 	commentCheckBatchSize = 25
 )
 
-// commentAttachmentFormat converts VK attachment ID to format suitable for comments.
+// commentAttachmentFormat converts VK video attachment ID to format suitable for comments.
 // VK requires different attachment formats for posts vs comments:
 // - Posts: video{owner}_{id}
-// - Comments: video-{owner}_{id} (with leading dash after type)
+// - Comments: video-{owner}_{id}
+// Input can be "video{owner}_{id}", "video-{owner}_{id}", or "{owner}_{id}" (from uploadMedia).
+// Only processes video attachments; returns other types unchanged.
 func commentAttachmentFormat(attachment string) string {
+	// If not a video attachment, return as is
+	if !strings.HasPrefix(attachment, "video") && !strings.Contains(attachment, "_") {
+		return attachment
+	}
+
+	// If already has video- prefix, return as is
+	if strings.HasPrefix(attachment, "video-") {
+		return attachment
+	}
+
+	// Has video prefix without dash (posts format)
 	if strings.HasPrefix(attachment, "video") {
 		trimmed := strings.TrimPrefix(attachment, "video")
-		// Only add dash if not already present (to avoid video--owner_id)
-		if !strings.HasPrefix(trimmed, "-") {
+		trimmed = strings.TrimPrefix(trimmed, "-")
+		return "video-" + trimmed
+	}
+
+	// From uploadMedia format: "{owner}_{id}" -> "video-{owner}_{id}"
+	// Only process if it looks like an owner_id (starts with digit or negative sign followed by digit)
+	// and contains underscore
+	if strings.HasPrefix(attachment, "-") || (len(attachment) > 0 && attachment[0] >= '0' && attachment[0] <= '9') {
+		if idx := strings.Index(attachment, "_"); idx > 0 {
+			trimmed := strings.TrimPrefix(attachment, "-")
 			return "video-" + trimmed
 		}
-		return attachment
+	}
+
+	return attachment
+}
+
+// commentAttachmentFormatForShortVideo converts VK attachment ID to clip- format for short videos.
+// Converts video{owner}_{id} or video-{owner}_{id} to clip-{owner}_{id}
+func commentAttachmentFormatForShortVideo(attachment string) string {
+	if strings.HasPrefix(attachment, "video") {
+		trimmed := strings.TrimPrefix(attachment, "video")
+		// Remove leading dash if present
+		trimmed = strings.TrimPrefix(trimmed, "-")
+		return "clip-" + trimmed
 	}
 	return attachment
 }
@@ -421,15 +454,17 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			if err != nil {
 				return err
 			}
+			// Convert to comment-friendly format using commentAttachmentFormat
 			attachment = kind + id
+			if kind == "video" {
+				attachment = commentAttachmentFormat(attachment)
+			}
 			return nil
 		})
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("upload GIF for VK comment %d: %w", comment.VKCommentID, err))
 			continue
 		}
-		// Convert attachment format to comment-friendly format
-		attachment = commentAttachmentFormat(attachment)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 		text, _, err := s.rewritePostLinks(ctx, mapping, formatCommentText(reply.Author, reply.Text))
 		if err != nil {
@@ -953,16 +988,22 @@ func (s *MigrationService) commentAttachments(ctx context.Context, repo *reposit
 				if err != nil {
 					return fmt.Errorf("upload comment media (%s): %w", file.Type, err)
 				}
-				attachments = append(attachments, kind+id)
+				// id from uploadMedia is "{owner}_{id}" format. For comments, video attachments need "video-{owner}_{id}"
+				// Use commentAttachmentFormat to properly convert the attachment format
+				attachment := kind + id
+				if kind == "video" {
+					attachment = commentAttachmentFormat(attachment)
+				}
+				attachments = append(attachments, attachment)
 				return nil
 			})
 		if err != nil {
+			// If comment has no downloadable media, skip it (return empty attachments)
+			if strings.Contains(err.Error(), "has 0 downloadable attachments") {
+				return nil, nil
+			}
 			return nil, err
 		}
-	}
-	// Convert attachment format to comment-friendly format
-	for i, att := range attachments {
-		attachments[i] = commentAttachmentFormat(att)
 	}
 	value := strings.Join(attachments, ",")
 	if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {

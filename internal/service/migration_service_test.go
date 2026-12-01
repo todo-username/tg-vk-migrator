@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/telegram-vk-migrator/internal/domain"
@@ -102,5 +104,45 @@ func TestGroupMessages(t *testing.T) {
 	}
 	if groups[1][0].MessageID != 2 {
 		t.Errorf("альбом должен начинаться с сообщения 2, получено %d", groups[1][0].MessageID)
+	}
+}
+
+func TestCommentAttachmentFormat(t *testing.T) {
+	for _, tc := range []struct {
+		input    string
+		expected string
+	}{
+		// Video posts format (without dash) -> comments format (with dash)
+		{"video243774281_456239116", "video-243774281_456239116"},
+		{"video-243774281_456239116", "video-243774281_456239116"},   // Already correct
+		{"video--243774281_456239116", "video--243774281_456239116"}, // Already correct (negative owner)
+		// From uploadMedia format: "{owner}_{id}" -> "video-{owner}_{id}"
+		{"243774281_456239116", "video-243774281_456239116"},
+		{"-243774281_456239116", "video-243774281_456239116"}, // negative owner
+		// Other attachment types unchanged
+		{"photo-123_456", "photo-123_456"},
+		{"doc-789_101", "doc-789_101"},
+		{"clip-123_456", "clip-123_456"},
+	} {
+		if got := commentAttachmentFormat(tc.input); got != tc.expected {
+			t.Errorf("commentAttachmentFormat(%q) = %q, expected %q", tc.input, got, tc.expected)
+		}
+	}
+}
+
+func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
+	// Симуляция формата id из uploadMedia: "{owner}_{id}" где owner может быть отрицательным
+	ownerID := int64(-243774281)
+	videoID := int64(456239116)
+	id := fmt.Sprintf("%d_%d", ownerID, videoID) // "-243774281_456239116"
+
+	attachment := commentAttachmentFormat(id)
+
+	expected := "video-243774281_456239116"
+	if attachment != expected {
+		t.Errorf("commentAttachmentFormat(%q) = %q, expected %q", id, attachment, expected)
+	}
+	if strings.Contains(attachment, "--") {
+		t.Errorf("attachment must not contain double dash: %q", attachment)
 	}
 }

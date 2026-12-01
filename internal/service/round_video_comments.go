@@ -18,8 +18,8 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	if !video || strings.ContainsRune(id, ',') {
 		return nil
 	}
-	// Convert to comment-friendly format
-	attachment := commentAttachmentFormat(comment.VKAttachment)
+	// Convert video{owner}_{id} to video-{owner}_{id} for comments
+	attachment := commentAttachmentFormat("video" + id)
 	text, link, err := s.vkClient.CommentWithOnlyVideoLink(ctx, post.VKGroupID, comment.VKCommentID, id)
 	if err != nil || link == "" {
 		return err
