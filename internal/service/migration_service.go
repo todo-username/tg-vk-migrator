@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -133,25 +132,36 @@ func commentAttachmentFormatForShortVideo(attachment string) string {
 
 // commentRepository интерфейс для работы с комментариями.
 // Используется для мокирования в тестах.
-type commentRepository interface {
-	DB() *sql.DB
-	LockPost(ctx context.Context, postID int64) (commentRepository, func(), error)
-	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
-	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error)
-	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
-	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
-	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
-	MarkFailed(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
-	ExistingAlbumComment(ctx context.Context, postID int64, memberIDs []int) (canonical int, split bool, err error)
-	GetPendingByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
-	GetAllByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
-	Create(ctx context.Context, comment *domain.Comment) error
-	SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error
+// commentRepository is an alias to repository.CommentRepositoryInterface for convenience.
+// This allows using the interface without fully qualifying the package name.
+type commentRepository = repository.CommentRepositoryInterface
+
+// VKClient defines the interface for VK API operations.
+// This allows mocking in tests.
+type VKClient interface {
+	CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
+	EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
+	CreateComment(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error)
+	EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error
+	UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
+	UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
+	UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
+	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
+	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, string, error)
+	CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, string, error)
+	CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
+	UploadStoryMedia(ctx context.Context, groupID int64, data []byte, video bool) (string, error)
+	PublishStory(ctx context.Context, groupID int64, uploadResult string) (int64, error)
+	SetGroupAvatar(ctx context.Context, groupID int64, image []byte) error
+	SetChatAvatar(ctx context.Context, chatID int64, image []byte) error
+	CheckWallUpload(ctx context.Context, groupID int64) error
+	GetGroupInfo(ctx context.Context, groupID int64) error
+	CheckWallPost(ctx context.Context, groupID, postID int64) error
 }
 
 type MigrationService struct {
 	tgClient    *telegram.Client
-	vkClient    *vk.Client
+	vkClient    VKClient
 	postRepo    *repository.PostRepository
 	mediaRepo   *repository.MediaRepository
 	commentRepo commentRepository
@@ -163,7 +173,7 @@ type MigrationService struct {
 
 func NewMigrationService(
 	tgClient *telegram.Client,
-	vkClient *vk.Client,
+	vkClient VKClient,
 	postRepo *repository.PostRepository,
 	mediaRepo *repository.MediaRepository,
 	commentRepo commentRepository,

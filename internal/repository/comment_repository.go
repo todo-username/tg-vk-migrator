@@ -19,6 +19,24 @@ func (r *CommentRepository) DB() *sql.DB {
 	return r.pool
 }
 
+// CommentRepositoryInterface defines the interface for comment repository operations.
+// This is defined as a type alias to the concrete type for ease of use in tests and mocks.
+type CommentRepositoryInterface interface {
+	DB() *sql.DB
+	LockPost(ctx context.Context, postID int64) (*CommentRepository, func(), error)
+	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
+	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error)
+	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
+	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
+	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
+	MarkFailed(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
+	ExistingAlbumComment(ctx context.Context, postID int64, memberIDs []int) (canonical int, split bool, err error)
+	GetPendingByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
+	GetAllByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
+	Create(ctx context.Context, comment *domain.Comment) error
+	SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error
+}
+
 type commentQueries interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)

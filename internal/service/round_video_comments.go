@@ -91,12 +91,13 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	// Use PlanCommentAttachmentBatches to split into comment parts
 	parts := PlanCommentAttachmentBatches(comment.Text, fullAttachments, 0, "")
 
+	// Check if there are more parts than VK comment IDs
+	if len(parts) > len(vkCommentIDs) {
+		return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d)", len(parts), len(vkCommentIDs))
+	}
+
 	// Edit each VK comment with the appropriate attachment batches
 	for i, vkID := range vkCommentIDs {
-		if i >= len(parts) {
-			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment", len(vkCommentIDs), len(parts))
-		}
-
 		part := parts[i]
 		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)
@@ -110,4 +111,8 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	}
 
 	return nil
+}
+
+func (s *MigrationService) RepairRoundVideoComment(ctx context.Context, repo commentRepository, post *domain.Post, messageID int) error {
+	return s.repairRoundVideoComment(ctx, repo, post, messageID)
 }
