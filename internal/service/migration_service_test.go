@@ -11,8 +11,21 @@ import (
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/logger"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
+
+// nopLogger — простой noop-логер для тестов.
+type nopLogger struct{}
+
+func (nopLogger) Info(msg string, keysAndValues ...any)  {}
+func (nopLogger) Error(msg string, keysAndValues ...any) {}
+func (nopLogger) Warn(msg string, keysAndValues ...any)  {}
+func (nopLogger) Fatal(msg string, keysAndValues ...any) {}
+func (nopLogger) Sync() error                            { return nil }
+
+// compile-time check: nopLogger must implement logger.Logger.
+var _ logger.Logger = (*nopLogger)(nil)
 
 func TestVKUploadMediaType(t *testing.T) {
 	jpeg := []byte{0xff, 0xd8, 0xff}
@@ -1410,8 +1423,8 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 
-	// Сценарий: 1 сохранённый VK comment ID, но 3 части → часть 1 требует создания.
-	// CreateComment для неё успешный, SaveVKCommentIDs вызывается.
+	// Сценарий: 5 вложений → 3 батча (2,2,1). 1 сохранённый VK comment ID (батч 0).
+	// Батч 1 создаётся успешно, SaveVKCommentIDs вызывается. Батч 2 — ошибка CreateComment.
 	vkCommentIDs := []int64{200}
 
 	var existingComment *domain.Comment
@@ -1431,8 +1444,11 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	}
 
 	var saveVKCallCount int
+	var lastSavedIDs []int64
 	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
 		saveVKCallCount++
+		lastSavedIDs = make([]int64, len(ids))
+		copy(lastSavedIDs, ids)
 		return nil
 	}
 
@@ -1475,7 +1491,7 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
 		VKCommentIDs:      vkCommentIDs,
-		VKAttachment:      "video-123_456,photo-789_012",
+		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча (2,2,1)
 		TelegramMessageID: 1000,
 		Text:              "Test comment with attachments",
 	}
@@ -1483,13 +1499,22 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	service := &MigrationService{
 		vkClient:    mockVKClient,
 		commentRepo: mockRepo,
-		tgClient:    &MockTGClient{},
-		log:         nil,
-		cfg:         &config.Config{MaxFileSizeMB: 100},
+		tgClient: &MockTGClient{
+			DownloadCommentMediaFunc: func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
+				return &telegram.DownloadedFile{
+					Data:     []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00},
+					MimeType: "image/gif",
+					Type:     "animation",
+					FileName: "test.gif",
+				}, nil
+			},
+		},
+		log: nopLogger{},
+		cfg: &config.Config{MaxFileSizeMB: 100},
 	}
 	post := &domain.Post{
 		ID:        1,
-		VKGroupID: -123,
+		VKGroupID: 123, // положительный VKGroupID
 		VKPostID:  456,
 	}
 
@@ -1503,19 +1528,21 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 
 	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
 
-	// CreateComment вызван для части 1 (index = savedCount=1).
-	if createIdx != 1 {
-		t.Errorf("ожидался 1 вызов CreateComment, получено %d", createIdx)
+	// CreateComment вызван для части 1 (успех) и части 2 (ошибка).
+	// Цикл создания идёт до первой ошибки.
+	if createIdx != 2 {
+		t.Errorf("ожидался 2 вызова CreateComment, получено %d", createIdx)
 	}
 
-	// SaveVKCommentIDs вызван для newly созданного комментария.
-	if saveVKCallCount != 1 {
-		t.Errorf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	// SaveVKCommentIDs НЕ вызван — часть создания провалилась.
+	if saveVKCallCount != 0 {
+		t.Errorf("ожидался 0 вызовов SaveVKCommentIDs, получено %d", saveVKCallCount)
 	}
 
-	// EditComment вызван для всех VK comment IDs (200, 301 + failed one has no ID).
-	if len(editCallLog) != 2 {
-		t.Fatalf("ожидался 2 вызова EditComment, получено %d", len(editCallLog))
+	// EditComment вызван для существующего VK comment ID (до repairs).
+	// Новый созданный ID (301) не редактируется — repair ещё не завершён.
+	if len(editCallLog) != 1 {
+		t.Fatalf("ожидался 1 вызов EditComment, получено %d", len(editCallLog))
 	}
 
 	// SaveAttachment НЕ должен быть вызван при частичном провале создания.
@@ -1535,17 +1562,16 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	// Сценарий: 2 существующих VK comment ID, но нужно 3 части (5 вложений → 3 батча по 2).
-	// Часть 0 и 1 уже имеют VK IDs. Часть 2 — провалена при предыдущем запуске.
+	// Сценарий: 5 вложений → 3 батча (2,2,1). 2 существующих VK comment ID (батч 0,1), батч 2 — провалён.
 	vkCommentIDs := []int64{200, 250}
 
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
 		VKCommentIDs:      vkCommentIDs,
-		VKAttachment:      "video-123_456,photo-789_012",
+		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча (2,2,1)
 		TelegramMessageID: 1000,
-		Text:              "Test comment with 5 inложений",
+		Text:              "Test comment with attachments",
 	}
 
 	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
@@ -1562,8 +1588,11 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	}
 
 	var saveVKCallCount int
-	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
+	var lastSavedIDs []int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
 		saveVKCallCount++
+		lastSavedIDs = make([]int64, len(ids))
+		copy(lastSavedIDs, ids)
 		return nil
 	}
 
@@ -1599,13 +1628,22 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	service := &MigrationService{
 		vkClient:    mockVKClient,
 		commentRepo: mockRepo,
-		tgClient:    &MockTGClient{},
-		log:         nil,
-		cfg:         &config.Config{MaxFileSizeMB: 100},
+		tgClient: &MockTGClient{
+			DownloadCommentMediaFunc: func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
+				return &telegram.DownloadedFile{
+					Data:     []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00},
+					MimeType: "image/gif",
+					Type:     "animation",
+					FileName: "test.gif",
+				}, nil
+			},
+		},
+		log: nopLogger{},
+		cfg: &config.Config{MaxFileSizeMB: 100},
 	}
 	post := &domain.Post{
 		ID:        1,
-		VKGroupID: -123,
+		VKGroupID: 123, // положительный VKGroupID
 		VKPostID:  456,
 	}
 
@@ -1626,11 +1664,24 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	if len(createCommentsCalls) != 1 {
 		t.Fatalf("ожидался 1 вызов CreateComment, получено %d", len(createCommentsCalls))
 	}
+	// Проверка GUID: должна соответствовать part index 2 → baseGUID_2
+	if createCommentsCalls[0].guid != fmt.Sprintf("tgc%x_%x_2", existingComment.ID, post.VKGroupID) {
+		t.Errorf("ожидается GUID %q, получено %q", fmt.Sprintf("tgc%x_%x_2", existingComment.ID, post.VKGroupID), createCommentsCalls[0].guid)
+	}
 
 	// SaveVKCommentIDs должен быть вызван ровно 1 раз (для newly созданного комментария).
-	// Это подтверждает требование #2: сохранение IDs происходит между запусками.
 	if saveVKCallCount != 1 {
 		t.Errorf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	}
+	// Проверка фактического сохранённого списка: [200, 250, 301].
+	expectedSaved := []int64{200, 250, 301}
+	if len(lastSavedIDs) != 3 {
+		t.Fatalf("ожидается 3 saved ID, получено %d: %v", len(lastSavedIDs), lastSavedIDs)
+	}
+	for i, want := range expectedSaved {
+		if lastSavedIDs[i] != want {
+			t.Errorf("savedIDs[%d]: ожидание %d, получено %d", i, want, lastSavedIDs[i])
+		}
 	}
 
 	// SaveAttachment должен быть вызван 1 раз (все части успешно отредактированы).
@@ -1654,6 +1705,114 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 
 	if len(createCommentsCalls) != 0 {
 		t.Errorf("повторный запуск не должен создавать новые VK комментарии (дубликаты), получено %d вызовов", len(createCommentsCalls))
+	}
+}
+
+// TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess — регрессия:
+// SaveVKCommentIDs падает после успешного создания последней части.
+// SaveAttachment НЕ должен быть вызван (partCreateErr != nil).
+func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	// 5 вложений → 3 батча. 1 сохранённый VK ID → создаются батчи 1 и 2 (2 CreateComment).
+	vkCommentIDs := []int64{99}
+
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       0,
+		VKCommentIDs:      vkCommentIDs, // [99] → savedCount=1
+		VKAttachment:      "a,b,c,d,e",  // 5 вложений → 3 батча (2,2,1)
+		TelegramMessageID: 1000,
+		Text:              "Test comment with attachments",
+	}
+
+	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
+		return mockRepo, func() {}, nil
+	}
+	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
+		return existingComment, nil
+	}
+
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	var createIdx int
+	var editCallIDs []int64
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallIDs = append(editCallIDs, commentID)
+		return nil
+	}
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+		return "video", "-999_888", nil
+	}
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createIdx++
+		return int64(100 + createIdx), nil
+	}
+
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		// Ошибка сохранения после успешного создания всех частей.
+		return fmt.Errorf("saveVKCommentIDs disk full")
+	}
+
+	service := &MigrationService{
+		vkClient:    mockVKClient,
+		commentRepo: mockRepo,
+		tgClient: &MockTGClient{
+			DownloadCommentMediaFunc: func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
+				return &telegram.DownloadedFile{
+					Data:     []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00},
+					MimeType: "image/gif",
+					Type:     "animation",
+					FileName: "test.gif",
+				}, nil
+			},
+		},
+		log: nopLogger{},
+		cfg: &config.Config{MaxFileSizeMB: 100},
+	}
+	post := &domain.Post{
+		ID:        1,
+		VKGroupID: 123,
+		VKPostID:  456,
+	}
+
+	replies := []telegram.Comment{
+		{
+			Message:   telegram.Message{MessageID: 1000, Text: "text", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}},
+			Author:    telegram.CommentAuthor{Name: "Test"},
+			ReplyToID: 100,
+		},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+
+	// Создано 2 VK комментария (батчи 1 и 2 — savedCount=1).
+	if createIdx != 2 {
+		t.Errorf("ожидался 2 вызова CreateComment, получено %d", createIdx)
+	}
+
+	// SaveVKCommentIDs вызван 1 раз после всех CreateComment — вернёт ошибку.
+
+	// EditComment вызван для существующего VK comment ID (99) — repair ещё не завершён.
+	if len(editCallIDs) != 1 || editCallIDs[0] != 99 {
+		t.Errorf("ожидался EditComment для ID [99], получено %v", editCallIDs)
+	}
+
+	// SaveAttachment НЕ должен быть вызван — partCreateErr != nil.
+	if len(saveAttachmentCalls) > 0 {
+		t.Errorf("SaveAttachment не должен быть вызван при ошибке SaveVKCommentIDs последней части, получено %d вызовов", len(saveAttachmentCalls))
+	}
+
+	if err == nil {
+		t.Error("ожидалась ошибка от repairCommentAnimations")
 	}
 }
 

@@ -159,11 +159,6 @@ type VKClient interface {
 	CheckWallPost(ctx context.Context, groupID, postID int64) error
 }
 
-// CommentMediaDownloader — минимальный интерфейс для загрузки медиа из комментариев Telegram.
-type CommentMediaDownloader interface {
-	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
-}
-
 type MigrationService struct {
 	tgClient    TelegramDownloader
 	vkClient    VKClient
@@ -665,6 +660,10 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		// Track the initial count of saved VK comment IDs before creation.
 		savedCount := len(vkCommentIDs)
 
+		// Track part creation errors explicitly instead of relying on list length.
+		// This prevents a false skipSaveAttachment when partial saves inflate the ID count.
+		var partCreateErr error
+
 		// Create new VK comment parts for batches that have no saved VK comment yet.
 		if savedCount < len(parts) {
 			newVKCommentIDs := make([]int64, savedCount)
@@ -678,28 +677,38 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 				vkCommentID, err := s.vkClient.CreateComment(ctx, post.VKGroupID, post.VKPostID, part.ReplyToID, part.Text, part.GUID, part.Attachments...)
 				if err != nil {
-					result = errors.Join(result, fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err))
-					break
-				}
-				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
-				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
-					result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
+					partCreateErr = fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err)
+					result = errors.Join(result, partCreateErr)
 					break
 				}
 
-				s.log.Info("Created additional VK comment batch after repair",
-					"telegram_comment_id", comment.TelegramMessageID,
-					"vk_comment_id", vkCommentID,
-					"attachments_count", len(part.Attachments))
+				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
 			}
-			vkCommentIDs = newVKCommentIDs
+
+			// Persist all newly created IDs only after every CreateComment succeeds.
+			// Each ID is persisted only after its CreateComment succeeds so that a
+			// subsequent run can resume from this point without creating duplicates.
+			if partCreateErr == nil && len(newVKCommentIDs) > savedCount {
+				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
+					partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
+					result = errors.Join(result, partCreateErr)
+				} else {
+					vkCommentIDs = newVKCommentIDs
+					for i, id := range newVKCommentIDs {
+						s.log.Info("Created additional VK comment batch after repair",
+							"telegram_comment_id", comment.TelegramMessageID,
+							"vk_comment_id", id,
+							"batch_index", savedCount+i)
+					}
+				}
+			}
 		}
 
-		// If any part creation failed (fewer IDs than parts), do not save attachments —
+		// If any part creation failed (fewer IDs than parts) or edit loop had errors, do not save attachments —
 		// partial repairs would corrupt the comment state. This satisfies the requirement:
-		// on CreateComment or SaveVKCommentIDs failure, SkipSaveAttachment must prevent
+		// on CreateComment or SaveVKCommentIDs failure, skipSaveAttachment must prevent
 		// calling SaveAttachment with the full attachment list (requirement #1).
-		skipSaveAttachment := len(vkCommentIDs) < len(parts)
+		skipSaveAttachment := partCreateErr != nil || len(vkCommentIDs) < len(parts)
 
 		allEditsSucceeded := true
 		for i, vkID := range vkCommentIDs {
