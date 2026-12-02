@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -130,12 +131,30 @@ func commentAttachmentFormatForShortVideo(attachment string) string {
 	return attachment
 }
 
+// commentRepository интерфейс для работы с комментариями.
+// Используется для мокирования в тестах.
+type commentRepository interface {
+	DB() *sql.DB
+	LockPost(ctx context.Context, postID int64) (commentRepository, func(), error)
+	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
+	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error)
+	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
+	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
+	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
+	MarkFailed(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
+	ExistingAlbumComment(ctx context.Context, postID int64, memberIDs []int) (canonical int, split bool, err error)
+	GetPendingByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
+	GetAllByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
+	Create(ctx context.Context, comment *domain.Comment) error
+	SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error
+}
+
 type MigrationService struct {
 	tgClient    *telegram.Client
 	vkClient    *vk.Client
 	postRepo    *repository.PostRepository
 	mediaRepo   *repository.MediaRepository
-	commentRepo *repository.CommentRepository
+	commentRepo commentRepository
 	storyRepo   *repository.StoryRepository
 	avatarRepo  *repository.AvatarRepository
 	cfg         *config.Config
@@ -147,7 +166,7 @@ func NewMigrationService(
 	vkClient *vk.Client,
 	postRepo *repository.PostRepository,
 	mediaRepo *repository.MediaRepository,
-	commentRepo *repository.CommentRepository,
+	commentRepo commentRepository,
 	storyRepo *repository.StoryRepository,
 	avatarRepo *repository.AvatarRepository,
 	cfg *config.Config,
@@ -532,31 +551,31 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			existingAttachments = strings.Split(comment.VKAttachment, ",")
 		}
 
-		// Build full attachment list: replace animation based on type (previousType), not by index
+		// Build full attachment list: replace animation based on position in reply.Media
+		// Use the index from reply.Media[0] if available, otherwise add to the end
 		var fullAttachments []string
-		processed := false
-		for _, att := range existingAttachments {
-			if len(fullAttachments) < vkMaxAttachmentsPerComment {
-				// Replace attachment based on type match with previousType
-				if !processed && previousType != "" && strings.HasPrefix(att, previousType) {
-					fullAttachments = append(fullAttachments, newAttachment)
-					processed = true
-				} else {
-					fullAttachments = append(fullAttachments, att)
-				}
-			} else {
-				fullAttachments = append(fullAttachments, att)
-			}
+
+		// Determine which position to replace based on existing attachments
+		// If reply has media with Index, use that position; otherwise append newAttachment
+		replaceIndex := -1
+		if len(reply.Media) > 0 && reply.Media[0].Index >= 0 && reply.Media[0].Index < len(existingAttachments) {
+			replaceIndex = reply.Media[0].Index
 		}
 
-		// If we haven't processed the animation attachment yet, add it
-		if !processed && len(fullAttachments) < vkMaxAttachmentsPerComment {
+		if replaceIndex >= 0 && replaceIndex < len(existingAttachments) {
+			// Replace existing attachment at the same position
+			fullAttachments = make([]string, len(existingAttachments))
+			copy(fullAttachments, existingAttachments)
+			fullAttachments[replaceIndex] = newAttachment
+		} else if len(existingAttachments) < vkMaxAttachmentsPerComment {
+			// Add new attachment if we have space (no existing attachments or can append)
+			fullAttachments = make([]string, len(existingAttachments))
+			copy(fullAttachments, existingAttachments)
 			fullAttachments = append(fullAttachments, newAttachment)
-		}
-
-		// If no existing attachments, just use the new attachment
-		if len(existingAttachments) == 0 && len(fullAttachments) == 0 {
-			fullAttachments = append(fullAttachments, newAttachment)
+		} else {
+			// No space to add, just use existing attachments
+			fullAttachments = make([]string, len(existingAttachments))
+			copy(fullAttachments, existingAttachments)
 		}
 
 		// Get all VK comment IDs for batched comments
@@ -602,16 +621,14 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 		parts := PlanCommentAttachmentBatches(text, attachments, replyTo, baseGUID)
 
-		// First, edit existing VK comments with the appropriate attachment batches
+		// Check consistency BEFORE any edits
+		if len(vkCommentIDs) > len(parts) {
+			result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
+			continue
+		}
+
 		allEditsSucceeded := true
 		for i, vkID := range vkCommentIDs {
-			if i >= len(parts) {
-				// We have more VK comments than parts - indicates inconsistency
-				result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
-				allEditsSucceeded = false
-				break
-			}
-
 			part := parts[i]
 			batch := part.Attachments
 
@@ -648,19 +665,19 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				vkCommentID, err := s.vkClient.CreateComment(ctx, post.VKGroupID, post.VKPostID, part.ReplyToID, part.Text, part.GUID, part.Attachments...)
 				if err != nil {
 					result = errors.Join(result, fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err))
-					continue
+					break
 				}
 				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
+				// Save the VK comment ID immediately after successful creation
+				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
+					result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
+					break
+				}
 
 				s.log.Info("Created additional VK comment batch after repair",
 					"telegram_comment_id", comment.TelegramMessageID,
 					"vk_comment_id", vkCommentID,
 					"attachments_count", len(part.Attachments))
-			}
-			// Save updated vkCommentIDs only after all creations succeeded
-			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
-				result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
-				continue
 			}
 		}
 
@@ -1227,7 +1244,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 	return nil
 }
 
-func (s *MigrationService) commentAttachments(ctx context.Context, repo *repository.CommentRepository, post *domain.Post, comment *domain.Comment) ([]string, error) {
+func (s *MigrationService) commentAttachments(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment) ([]string, error) {
 	if comment.TelegramMediaThreadID == 0 {
 		return nil, nil
 	}

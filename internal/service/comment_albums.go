@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/telegram-vk-migrator/internal/domain"
-	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
@@ -47,7 +46,7 @@ func (album commentAlbum) IDs() []int {
 	return ids
 }
 
-func resolveCommentAlbums(ctx context.Context, repo *repository.CommentRepository, postID int64, replies []telegram.Comment, force bool) ([]commentAlbum, error) {
+func resolveCommentAlbums(ctx context.Context, repo commentRepository, postID int64, replies []telegram.Comment, force bool) ([]commentAlbum, error) {
 	albums := groupCommentAlbums(replies)
 	resolved := make([]commentAlbum, 0, len(albums))
 	for _, album := range albums {

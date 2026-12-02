@@ -6,10 +6,9 @@ import (
 	"strings"
 
 	"github.com/telegram-vk-migrator/internal/domain"
-	"github.com/telegram-vk-migrator/internal/repository"
 )
 
-func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *repository.CommentRepository, post *domain.Post, messageID int) error {
+func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo commentRepository, post *domain.Post, messageID int) error {
 	comment, err := repo.GetPublishedCommentWithAttachment(ctx, post.ID, messageID, "video")
 	if err != nil || comment == nil {
 		return err
@@ -56,15 +55,12 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	}
 
 	// Reconstruct full attachment list: replace video attachments with prepared ones
-	// while preserving non-video attachments and respecting 2-attachment limit
-	// Use type-based matching (not index-based) for correct correspondence
+	// while preserving non-video attachments. Use PlanCommentAttachmentBatches
+	// for proper splitting respecting the 2-attachment limit.
 	var fullAttachments []string
 	videoIdx := 0
 
 	for _, att := range existingAttachments {
-		if len(fullAttachments) >= vkMaxAttachmentsPerComment {
-			break
-		}
 		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
 			// Replace video/clip with prepared video at same index in preparedVideos
 			if videoIdx < len(preparedVideos) {
@@ -77,8 +73,7 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 	}
 
 	// Add any remaining prepared videos that weren't in existing attachments
-	// but only if we have space and they weren't already added
-	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachmentsPerComment {
+	for videoIdx < len(preparedVideos) {
 		newAtt := preparedVideos[videoIdx]
 		alreadyPresent := false
 		for _, att := range fullAttachments {
@@ -93,15 +88,17 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo *re
 		videoIdx++
 	}
 
-	// Edit each VK comment with full attachments list
+	// Use PlanCommentAttachmentBatches to split into comment parts
+	parts := PlanCommentAttachmentBatches(comment.Text, fullAttachments, 0, "")
+
+	// Edit each VK comment with the appropriate attachment batches
 	for i, vkID := range vkCommentIDs {
-		// For subsequent comments in a batch, text is empty (they're replies to first part)
-		msg := ""
-		if i == 0 && comment.Text != "" {
-			msg = comment.Text
+		if i >= len(parts) {
+			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment", len(vkCommentIDs), len(parts))
 		}
 
-		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, msg, fullAttachments...); err != nil {
+		part := parts[i]
+		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)
 		}
 	}
