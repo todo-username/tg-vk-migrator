@@ -636,14 +636,17 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		var replyTo int64
 		if comment.TelegramReplyToID > 0 {
 			// This is a reply - find parent's VK comment ID
-			parentVKID, known, err := repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
+			parentVKID, known, complete, err := repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
 			if err != nil {
 				result = errors.Join(result, fmt.Errorf("find parent of comment %d: %w", comment.TelegramMessageID, err))
 				continue
 			}
-			if known {
-				replyTo = parentVKID
+			if !known || !complete {
+				// Parent not found or partially migrated — skip reply link.
+				// Requirement 8: do not publish without a complete parent.
+				continue
 			}
+			replyTo = parentVKID
 		}
 
 		parts := PlanCommentAttachmentBatches(text, attachments, replyTo, baseGUID)
@@ -683,21 +686,24 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 
 				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
+			}
+			vkCommentIDs = newVKCommentIDs
+		}
 
-				// Persist each successfully created VK comment ID before creating the
-				// next part, so a partial failure can resume without creating duplicates.
-				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
-					partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
-					result = errors.Join(result, partCreateErr)
-					break
-				}
-
-				vkCommentIDs = newVKCommentIDs
-				for j, id := range newVKCommentIDs {
+		// Persist all VK comment IDs only after all parts are created successfully.
+		// This avoids partial state: if any part fails to create, we must not
+		// leave orphan VK IDs in the database that would break reply resolution
+		// (requirement 8: do not publish replies without a complete parent).
+		if partCreateErr == nil && savedCount < len(vkCommentIDs) {
+			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
+				partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
+				result = errors.Join(result, partCreateErr)
+			} else {
+				for i := savedCount; i < len(vkCommentIDs); i++ {
 					s.log.Info("Created additional VK comment batch after repair",
 						"telegram_comment_id", comment.TelegramMessageID,
-						"vk_comment_id", id,
-						"batch_index", savedCount+j)
+						"vk_comment_id", vkCommentIDs[i],
+						"batch_index", savedCount+i)
 				}
 			}
 		}
@@ -708,8 +714,17 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		// calling SaveAttachment with the full attachment list (requirement #1).
 		skipSaveAttachment := partCreateErr != nil || len(vkCommentIDs) < len(parts)
 
+		// Limit edit loop to originally saved IDs when there was a partial failure.
+		// Newly created VK comments without committed IDs should not receive edits
+		// until the full repair succeeds (requirement: do not leave orphan state).
+		editLimit := len(vkCommentIDs)
+		if partCreateErr != nil {
+			editLimit = savedCount
+		}
+
 		allEditsSucceeded := true
-		for i, vkID := range vkCommentIDs {
+		for i := 0; i < editLimit; i++ {
+			vkID := vkCommentIDs[i]
 			part := parts[i]
 			batch := part.Attachments
 
@@ -1165,12 +1180,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		var replyToVKID int64
 		if comment.TelegramReplyToID > 0 {
-			var known bool
-			replyToVKID, known, err = repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
+			var known, complete bool
+			replyToVKID, known, complete, err = repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
 			if err != nil {
 				return fmt.Errorf("find parent of Telegram comment %d: %w", comment.TelegramMessageID, err)
 			}
-			if !known {
+			if !known || !complete {
 				return fmt.Errorf("Telegram comment %d is waiting for parent %d", comment.TelegramMessageID, comment.TelegramReplyToID)
 			}
 		}

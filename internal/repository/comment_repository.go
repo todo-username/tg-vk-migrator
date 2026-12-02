@@ -25,7 +25,7 @@ type CommentRepositoryInterface interface {
 	DB() *sql.DB
 	LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
-	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error)
+	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error)
 	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
 	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
 	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
@@ -175,19 +175,34 @@ func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64,
 }
 
 // FindCommentParent also recognizes deliberately skipped comments without a VK ID.
-func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error) {
+// For multi-part parents it returns the last saved VK comment ID by save order;
+// falls back to legacy single vk_comment_id when there is no multi-part array.
+func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error) {
 	var vkID int64
+	var complete bool
 	err := r.db.QueryRowContext(ctx, `
-		SELECT COALESCE(vk_comment_id, 0) FROM comments
+		SELECT COALESCE(
+			CASE WHEN telegram_message_id = $2
+				THEN CASE WHEN jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0
+					THEN (vk_comment_ids->(jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) - 1))::bigint
+					ELSE vk_comment_id END
+			ELSE CASE WHEN jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 AND telegram_album_ids @> jsonb_build_array($2::int)
+				THEN (vk_comment_ids->(jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) - 1))::bigint
+				ELSE vk_comment_id END END, 0),
+			   COALESCE(
+			       CASE WHEN telegram_message_id = $2 AND jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 THEN true
+			       WHEN telegram_album_ids @> jsonb_build_array($2::int) AND jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 THEN true
+			       ELSE false END, false)
+		FROM comments
 		WHERE post_id = $1 AND status = 'completed'
 		  AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
 		ORDER BY (telegram_message_id = $2) DESC, id
 		LIMIT 1`,
-		postID, messageID).Scan(&vkID)
+		postID, messageID).Scan(&vkID, &complete)
 	if err == sql.ErrNoRows {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
-	return vkID, err == nil, err
+	return vkID, err == nil, complete, err
 }
 
 func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {

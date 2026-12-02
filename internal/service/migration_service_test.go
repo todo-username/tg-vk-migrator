@@ -993,7 +993,7 @@ type MockCommentRepository struct {
 	DBFunc                                func() *sql.DB
 	LockPostFunc                          func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachmentFunc func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
-	FindCommentParentFunc                 func(ctx context.Context, postID int64, messageID int) (int64, bool, error)
+	FindCommentParentFunc                 func(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error)
 	SaveVKCommentIDsFunc                  func(ctx context.Context, commentID int64, vkCommentIDs []int64) error
 	SaveAttachmentFunc                    func(ctx context.Context, commentID int64, attachment string) error
 	MarkCompletedFunc                     func(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
@@ -1026,11 +1026,11 @@ func (m *MockCommentRepository) GetPublishedCommentWithAttachment(ctx context.Co
 	return nil, nil
 }
 
-func (m *MockCommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error) {
+func (m *MockCommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error) {
 	if m.FindCommentParentFunc != nil {
 		return m.FindCommentParentFunc(ctx, postID, messageID)
 	}
-	return 0, false, nil
+	return 0, false, false, nil
 }
 
 func (m *MockCommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
