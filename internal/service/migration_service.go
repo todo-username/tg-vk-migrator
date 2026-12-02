@@ -686,25 +686,20 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 
 				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
-			}
-			vkCommentIDs = newVKCommentIDs
-		}
 
-		// Persist all VK comment IDs only after all parts are created successfully.
-		// This avoids partial state: if any part fails to create, we must not
-		// leave orphan VK IDs in the database that would break reply resolution
-		// (requirement 8: do not publish replies without a complete parent).
-		if partCreateErr == nil && savedCount < len(vkCommentIDs) {
-			if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, vkCommentIDs); err != nil {
-				partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
-				result = errors.Join(result, partCreateErr)
-			} else {
-				for i := savedCount; i < len(vkCommentIDs); i++ {
-					s.log.Info("Created additional VK comment batch after repair",
-						"telegram_comment_id", comment.TelegramMessageID,
-						"vk_comment_id", vkCommentIDs[i],
-						"batch_index", savedCount+i)
+				// Persist each successfully created VK comment ID before creating the
+				// next part, so a partial failure can resume without creating duplicates.
+				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
+					partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
+					result = errors.Join(result, partCreateErr)
+					break
 				}
+
+				vkCommentIDs = newVKCommentIDs
+				s.log.Info("Created additional VK comment batch after repair",
+					"telegram_comment_id", comment.TelegramMessageID,
+					"vk_comment_id", vkCommentID,
+					"batch_index", i)
 			}
 		}
 

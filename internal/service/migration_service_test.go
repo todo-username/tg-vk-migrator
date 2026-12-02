@@ -1534,13 +1534,22 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		t.Errorf("ожидался 2 вызова CreateComment, получено %d", createIdx)
 	}
 
-	// SaveVKCommentIDs НЕ вызван — часть создания провалилась.
-	if saveVKCallCount != 0 {
-		t.Errorf("ожидался 0 вызовов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	// SaveVKCommentIDs вызван один раз после успешного CreateComment для части 1.
+	// Содержит исходный ID [200] + ID созданной части [301].
+	if saveVKCallCount != 1 {
+		t.Fatalf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	}
+	expectedSaved := []int64{200, 301}
+	if len(lastSavedIDs) != len(expectedSaved) {
+		t.Fatalf("ожидается %d saved ID, получено %d: %v", len(expectedSaved), len(lastSavedIDs), lastSavedIDs)
+	}
+	for i, want := range expectedSaved {
+		if lastSavedIDs[i] != want {
+			t.Errorf("savedIDs[%d]: ожидание %d, получено %d", i, want, lastSavedIDs[i])
+		}
 	}
 
-	// EditComment вызван для существующего VK comment ID (до repairs).
-	// Новый созданный ID (301) не редактируется — repair ещё не завершён.
+	// EditComment вызван только для существующего VK comment ID (200) — editLimit=savedCount=1.
 	if len(editCallLog) != 1 {
 		t.Fatalf("ожидался 1 вызов EditComment, получено %d", len(editCallLog))
 	}
@@ -1708,10 +1717,10 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess — регрессия:
-// SaveVKCommentIDs падает после успешного создания последней части.
-// SaveAttachment НЕ должен быть вызван (partCreateErr != nil).
-func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess(t *testing.T) {
+// TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSuccess — проверка:
+// SaveVKCommentIDs падает после успешного создания первой промежуточной части.
+// Последующая часть не должна создаваться, SaveAttachment НЕ должен быть вызван.
+func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSuccess(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
@@ -1757,9 +1766,17 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess(t *te
 		return int64(100 + createIdx), nil
 	}
 
+	var capturedSavedIDs []int64
+	saveVKCallCount := 0
 	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
-		// Ошибка сохранения после успешного создания всех частей.
-		return fmt.Errorf("saveVKCommentIDs disk full")
+		saveVKCallCount++
+		capturedSavedIDs = make([]int64, len(ids))
+		copy(capturedSavedIDs, ids)
+		// Ошибка сохранения после первого CreateComment — прерываем цикл.
+		if saveVKCallCount == 1 {
+			return fmt.Errorf("saveVKCommentIDs disk full")
+		}
+		return nil
 	}
 
 	service := &MigrationService{
@@ -1794,21 +1811,32 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterLastPartSuccess(t *te
 
 	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
 
-	// Создано 2 VK комментария (батчи 1 и 2 — savedCount=1).
-	if createIdx != 2 {
-		t.Errorf("ожидался 2 вызова CreateComment, получено %d", createIdx)
+	// Первый CreateComment вызван, второй — нет из-за ошибки SaveVKCommentIDs.
+	if createIdx != 1 {
+		t.Errorf("ожидался createIdx == 1, получено %d", createIdx)
 	}
 
-	// SaveVKCommentIDs вызван 1 раз после всех CreateComment — вернёт ошибку.
+	// SaveVKCommentIDs вызван ровно 1 раз и содержит [99, 101].
+	if saveVKCallCount != 1 {
+		t.Fatalf("ожидался saveVKCallCount == 1, получено %d", saveVKCallCount)
+	}
+	if len(capturedSavedIDs) != 2 {
+		t.Fatalf("ожидается 2 saved ID, получено %d: %v", len(capturedSavedIDs), capturedSavedIDs)
+	}
+	for i, want := range []int64{99, 101} {
+		if capturedSavedIDs[i] != want {
+			t.Errorf("capturedSavedIDs[%d]: ожидание %d, получено %d", i, want, capturedSavedIDs[i])
+		}
+	}
 
-	// EditComment вызван для существующего VK comment ID (99) — repair ещё не завершён.
+	// EditComment вызван только для существующего VK comment ID (99) — editLimit=savedCount=1.
 	if len(editCallIDs) != 1 || editCallIDs[0] != 99 {
 		t.Errorf("ожидался EditComment для ID [99], получено %v", editCallIDs)
 	}
 
 	// SaveAttachment НЕ должен быть вызван — partCreateErr != nil.
 	if len(saveAttachmentCalls) > 0 {
-		t.Errorf("SaveAttachment не должен быть вызван при ошибке SaveVKCommentIDs последней части, получено %d вызовов", len(saveAttachmentCalls))
+		t.Errorf("SaveAttachment не должен быть вызван при ошибке SaveVKCommentIDs промежуточной части, получено %d вызовов", len(saveAttachmentCalls))
 	}
 
 	if err == nil {
