@@ -667,6 +667,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 					"vk_comment_id", vkCommentID,
 					"attachments_count", len(part.Attachments))
 			}
+			vkCommentIDs = newVKCommentIDs
 		}
 
 		allEditsSucceeded := true

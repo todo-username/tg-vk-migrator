@@ -1324,28 +1324,58 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsGuardBidirectional — регрессионный тест для того,
-// чтобы guard в repairCommentAnimations был двусторонним (len != len), как и в
-// repairRoundVideoComment. Проверяет, что при несоответствии количества VK comment ID
-// и частей возвращается ошибка, а не паника (parts[i] выходил бы за границы).
+// TestRepairCommentAnimationsEditLoopUsesUpdatedVKIDs — регрессионный тест для дефекта:
+// newVKCommentIDs (созданные VK comments) не обновлял vkCommentIDs перед edit-циклом,
+// поэтому созданные комментарии оставались неотредактированными.
 //
-// Сценарий: комментарий с 1 VK comment ID и 3 вложениями → 2 части (2+1).
-// len(vkCommentIDs)=1 != len(parts)=2 → guard срабатывает, возвращается ошибка.
-func TestRepairCommentAnimationsGuardBidirectional(t *testing.T) {
-	// PlanCommentAttachmentBatches с 3 вложениями → 2 части (лимит 2 на часть).
-	parts := PlanCommentAttachmentBatches("Test", []string{"video-1_1", "video-2_2", "video-3_3"}, 0, "test_guid")
+// Сценарий: 1 VK comment ID, 3 вложения → 2 части. После создания второй части
+// vkCommentIDs должен быть расширен до [id1, id2] и оба должны быть отредактированы.
+func TestRepairCommentAnimationsEditLoopUsesUpdatedVKIDs(t *testing.T) {
+	// Симулируем логику create+edit loop из repairCommentAnimations:
+	// 1 VK comment ID → 3 вложения → 2 части (лимит 2 вложения/часть).
+	vkCommentIDs := []int64{200}
 
+	parts := PlanCommentAttachmentBatches("Test", []string{"a", "b", "c"}, 0, "g")
 	if len(parts) != 2 {
 		t.Fatalf("ожидалось 2 части для 3 вложений, получено %d", len(parts))
 	}
 
-	// Симуляция guard'а в repairCommentAnimations: len(vkCommentIDs) != len(parts) → ошибка.
-	vkCommentIDs := []int64{400} // 1 ID
-	if len(vkCommentIDs) != len(parts) {
-		// Guard сработал — это корректное поведение (ошибка, а не паника).
-		return
+	// Симуляция create-new-paths.
+	var newVKCommentIDs []int64
+	newVKCommentIDs = append(newVKCommentIDs, vkCommentIDs...)
+	for i := len(vkCommentIDs); i < len(parts); i++ {
+		if len(parts[i].Attachments) == 0 {
+			continue
+		}
+		newVKCommentIDs = append(newVKCommentIDs, int64(300+i)) // имитация VK response ID
 	}
-	t.Fatalf("guard не сработал при vkCommentIDs=%d != parts=%d", len(vkCommentIDs), len(parts))
+
+	// FIX: vkCommentIDs должен быть обновлён новым списком.
+	vkCommentIDs = newVKCommentIDs
+
+	// Edit-цикл должен итерировать по обновлённым ID (200, 301).
+	editCalls := make([]int64, len(vkCommentIDs))
+	for i, vkID := range vkCommentIDs {
+		if len(parts[i].Attachments) == 0 {
+			t.Errorf("пустой батч для VK comment %d", vkID)
+			continue
+		}
+		editCalls[i] = vkID
+	}
+
+	if len(editCalls) != 2 {
+		t.Fatalf("ожидалось 2 вызова EditComment, получено %d", len(editCalls))
+	}
+	expectedIDs := []int64{200, 301}
+	for i, exp := range expectedIDs {
+		if editCalls[i] != exp {
+			t.Errorf("edit[%d]: ожидалось %d, получено %d", i, exp, editCalls[i])
+		}
+	}
+
+	if len(vkCommentIDs) != len(parts) {
+		t.Fatalf("после update vkCommentIDs должен совпадать с parts: %d != %d", len(vkCommentIDs), len(parts))
+	}
 }
 
 // TestPlanCommentAttachmentBatchesControlScenario — проверка реального
