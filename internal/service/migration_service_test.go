@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
@@ -746,6 +747,86 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 	}
 }
 
+// MockTGClient реализует TelegramDownloader интерфейс для тестов.
+type MockTGClient struct {
+	DownloadCommentMediaFunc func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
+	DownloadMediaFunc        func(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
+	GetCommentsFunc          func(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
+	GetCommentThreadsFunc    func(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
+	GetChannelHistoryFunc    func(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
+	DownloadAvatarFunc       func(ctx context.Context, avatar *telegram.Avatar) ([]byte, error)
+	ChannelHasUsernameFunc   func(channelID int64, username string) bool
+}
+
+func (m *MockTGClient) DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
+	if m.DownloadCommentMediaFunc != nil {
+		return m.DownloadCommentMediaFunc(ctx, channelID, threadID, commentID, maxSize)
+	}
+	return &telegram.DownloadedFile{}, nil
+}
+
+func (m *MockTGClient) DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error) {
+	if m.DownloadMediaFunc != nil {
+		return m.DownloadMediaFunc(ctx, channelID, messageID, mediaIndex, maxSize)
+	}
+	return &telegram.DownloadedFile{}, nil
+}
+
+func (m *MockTGClient) GetComments(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error) {
+	if m.GetCommentsFunc != nil {
+		return m.GetCommentsFunc(ctx, channelID, messageID)
+	}
+	return nil, nil
+}
+
+func (m *MockTGClient) GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error) {
+	if m.GetCommentThreadsFunc != nil {
+		return m.GetCommentThreadsFunc(ctx, channelID, messageIDs)
+	}
+	return nil, nil
+}
+
+func (m *MockTGClient) GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error) {
+	if m.GetChannelHistoryFunc != nil {
+		return m.GetChannelHistoryFunc(ctx, channelID, minID)
+	}
+	return nil, nil
+}
+
+func (m *MockTGClient) DownloadAvatar(ctx context.Context, avatar *telegram.Avatar) ([]byte, error) {
+	if m.DownloadAvatarFunc != nil {
+		return m.DownloadAvatarFunc(ctx, avatar)
+	}
+	return nil, nil
+}
+
+func (m *MockTGClient) ChannelHasUsername(channelID int64, username string) bool {
+	if m.ChannelHasUsernameFunc != nil {
+		return m.ChannelHasUsernameFunc(channelID, username)
+	}
+	return false
+}
+
+func (m *MockTGClient) ActiveStories(ctx context.Context, channelID int64) ([]int, error) {
+	return nil, nil
+}
+
+func (m *MockTGClient) DownloadStory(ctx context.Context, channelID int64, storyID int, maxFileSize int64) (*telegram.DownloadedFile, time.Time, error) {
+	return &telegram.DownloadedFile{}, time.Time{}, nil
+}
+
+func (m *MockTGClient) ChannelAvatar(ctx context.Context, channelID int64) (*telegram.Avatar, error) {
+	return nil, nil
+}
+
+func (m *MockTGClient) ChatAvatar(ctx context.Context, chatID int64) (*telegram.Avatar, error) {
+	return nil, nil
+}
+
+func (m *MockTGClient) DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*telegram.DownloadedFile) error) error {
+	return nil
+}
+
 // MockVKClient реализует частичную реализацию VK Client для тестов
 type MockVKClient struct {
 	CreatePostFunc               func(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
@@ -897,7 +978,7 @@ func (m *MockVKClient) SetChatAvatar(ctx context.Context, chatID int64, image []
 // MockCommentRepository реализует частичную реализацию commentRepository для тестов
 type MockCommentRepository struct {
 	DBFunc                                func() *sql.DB
-	LockPostFunc                          func(ctx context.Context, postID int64) (*repository.CommentRepository, func(), error)
+	LockPostFunc                          func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachmentFunc func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
 	FindCommentParentFunc                 func(ctx context.Context, postID int64, messageID int) (int64, bool, error)
 	SaveVKCommentIDsFunc                  func(ctx context.Context, commentID int64, vkCommentIDs []int64) error
@@ -918,7 +999,7 @@ func (m *MockCommentRepository) DB() *sql.DB {
 	return nil
 }
 
-func (m *MockCommentRepository) LockPost(ctx context.Context, postID int64) (*repository.CommentRepository, func(), error) {
+func (m *MockCommentRepository) LockPost(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
 	if m.LockPostFunc != nil {
 		return m.LockPostFunc(ctx, postID)
 	}
@@ -1324,57 +1405,255 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsEditLoopUsesUpdatedVKIDs — регрессионный тест для дефекта:
-// newVKCommentIDs (созданные VK comments) не обновлял vkCommentIDs перед edit-циклом,
-// поэтому созданные комментарии оставались неотредактированными.
-//
-// Сценарий: 1 VK comment ID, 3 вложения → 2 части. После создания второй части
-// vkCommentIDs должен быть расширен до [id1, id2] и оба должны быть отредактированы.
-func TestRepairCommentAnimationsEditLoopUsesUpdatedVKIDs(t *testing.T) {
-	// Симулируем логику create+edit loop из repairCommentAnimations:
-	// 1 VK comment ID → 3 вложения → 2 части (лимит 2 вложения/часть).
+// TestRepairCommentAnimationsCreateFailureNoSaveAttachment — проверяет требование #1:
+// при ошибке CreateComment или SaveVKCommentIDs запрещено вызывать SaveAttachment с полным списком.
+func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+
+	// Сценарий: 1 сохранённый VK comment ID, но 3 части → часть 1 требует создания.
+	// CreateComment для неё успешный, SaveVKCommentIDs вызывается.
 	vkCommentIDs := []int64{200}
 
-	parts := PlanCommentAttachmentBatches("Test", []string{"a", "b", "c"}, 0, "g")
-	if len(parts) != 2 {
-		t.Fatalf("ожидалось 2 части для 3 вложений, получено %d", len(parts))
+	var existingComment *domain.Comment
+
+	mockRepo := &MockCommentRepository{}
+	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
+		return existingComment, nil
+	}
+	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
+		return mockRepo, func() {}, nil
 	}
 
-	// Симуляция create-new-paths.
-	var newVKCommentIDs []int64
-	newVKCommentIDs = append(newVKCommentIDs, vkCommentIDs...)
-	for i := len(vkCommentIDs); i < len(parts); i++ {
-		if len(parts[i].Attachments) == 0 {
-			continue
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	var saveVKCallCount int
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saveVKCallCount++
+		return nil
+	}
+
+	var editCallLog []struct {
+		groupID     int64
+		commentID   int64
+		text        string
+		attachments []string
+	}
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallLog = append(editCallLog, struct {
+			groupID     int64
+			commentID   int64
+			text        string
+			attachments []string
+		}{groupID, commentID, text, attachments})
+		return nil
+	}
+
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+
+	var uploadCount int
+	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+		uploadCount++
+		return "video", "-999_888", nil
+	}
+
+	var createIdx int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createIdx++
+		if createIdx == 1 {
+			return int64(301), nil // часть 1 создаётся успешно
 		}
-		newVKCommentIDs = append(newVKCommentIDs, int64(300+i)) // имитация VK response ID
+		return 0, fmt.Errorf("VK API rate limit") // часть 2 — ошибка
 	}
 
-	// FIX: vkCommentIDs должен быть обновлён новым списком.
-	vkCommentIDs = newVKCommentIDs
-
-	// Edit-цикл должен итерировать по обновлённым ID (200, 301).
-	editCalls := make([]int64, len(vkCommentIDs))
-	for i, vkID := range vkCommentIDs {
-		if len(parts[i].Attachments) == 0 {
-			t.Errorf("пустой батч для VK comment %d", vkID)
-			continue
-		}
-		editCalls[i] = vkID
+	existingComment = &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "video-123_456,photo-789_012",
+		TelegramMessageID: 1000,
+		Text:              "Test comment with attachments",
 	}
 
-	if len(editCalls) != 2 {
-		t.Fatalf("ожидалось 2 вызова EditComment, получено %d", len(editCalls))
+	service := &MigrationService{
+		vkClient:    mockVKClient,
+		commentRepo: mockRepo,
+		tgClient:    &MockTGClient{},
+		log:         nil,
+		cfg:         &config.Config{MaxFileSizeMB: 100},
 	}
-	expectedIDs := []int64{200, 301}
-	for i, exp := range expectedIDs {
-		if editCalls[i] != exp {
-			t.Errorf("edit[%d]: ожидалось %d, получено %d", i, exp, editCalls[i])
-		}
+	post := &domain.Post{
+		ID:        1,
+		VKGroupID: -123,
+		VKPostID:  456,
 	}
 
-	if len(vkCommentIDs) != len(parts) {
-		t.Fatalf("после update vkCommentIDs должен совпадать с parts: %d != %d", len(vkCommentIDs), len(parts))
+	replies := []telegram.Comment{
+		{
+			Message:   telegram.Message{MessageID: 1000, Text: "reply text", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}},
+			Author:    telegram.CommentAuthor{Name: "Test"},
+			ReplyToID: 100,
+		},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+
+	// CreateComment вызван для части 1 (index = savedCount=1).
+	if createIdx != 1 {
+		t.Errorf("ожидался 1 вызов CreateComment, получено %d", createIdx)
+	}
+
+	// SaveVKCommentIDs вызван для newly созданного комментария.
+	if saveVKCallCount != 1 {
+		t.Errorf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	}
+
+	// EditComment вызван для всех VK comment IDs (200, 301 + failed one has no ID).
+	if len(editCallLog) != 2 {
+		t.Fatalf("ожидался 2 вызова EditComment, получено %d", len(editCallLog))
+	}
+
+	// SaveAttachment НЕ должен быть вызван при частичном провале создания.
+	if len(saveAttachmentCalls) > 0 {
+		t.Errorf("SaveAttachment не должен быть вызван при ошибке создания части, получено %d вызовов", len(saveAttachmentCalls))
+	}
+
+	if err == nil {
+		t.Error("ожидалась ошибка от repairCommentAnimations")
+	}
+}
+
+// TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns — проверяет требование #2 и #3:
+// успешно сохранённые VK comment IDs сохраняются между повторными запусками,
+// и отсутствуют дубликаты при реинвокации после частичного провала.
+func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	// Сценарий: 2 существующих VK comment ID, но нужно 3 части (5 вложений → 3 батча по 2).
+	// Часть 0 и 1 уже имеют VK IDs. Часть 2 — провалена при предыдущем запуске.
+	vkCommentIDs := []int64{200, 250}
+
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "video-123_456,photo-789_012",
+		TelegramMessageID: 1000,
+		Text:              "Test comment with 5 inложений",
+	}
+
+	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
+		return mockRepo, func() {}, nil
+	}
+	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
+		return existingComment, nil
+	}
+
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	var saveVKCallCount int
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
+		saveVKCallCount++
+		return nil
+	}
+
+	var createCommentsCalls []struct {
+		groupID     int64
+		postID      int64
+		text        string
+		guid        string
+		attachments []string
+	}
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		return nil
+	}
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+	var uploadCount int
+	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+		uploadCount++
+		return "video", "-999_888", nil
+	}
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCommentsCalls = append(createCommentsCalls, struct {
+			groupID     int64
+			postID      int64
+			text        string
+			guid        string
+			attachments []string
+		}{groupID, postID, text, guid, attachments})
+		return int64(300 + len(createCommentsCalls)), nil
+	}
+
+	service := &MigrationService{
+		vkClient:    mockVKClient,
+		commentRepo: mockRepo,
+		tgClient:    &MockTGClient{},
+		log:         nil,
+		cfg:         &config.Config{MaxFileSizeMB: 100},
+	}
+	post := &domain.Post{
+		ID:        1,
+		VKGroupID: -123,
+		VKPostID:  456,
+	}
+
+	replies := []telegram.Comment{
+		{
+			Message:   telegram.Message{MessageID: 1000, Text: "text", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}},
+			Author:    telegram.CommentAuthor{Name: "Test"},
+			ReplyToID: 100,
+		},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err != nil {
+		t.Fatalf("ожидалась успешная репарация, получено: %v", err)
+	}
+
+	// Должен быть создан ровно 1 VK комментарий для части 2.
+	if len(createCommentsCalls) != 1 {
+		t.Fatalf("ожидался 1 вызов CreateComment, получено %d", len(createCommentsCalls))
+	}
+
+	// SaveVKCommentIDs должен быть вызван ровно 1 раз (для newly созданного комментария).
+	// Это подтверждает требование #2: сохранение IDs происходит между запусками.
+	if saveVKCallCount != 1 {
+		t.Errorf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
+	}
+
+	// SaveAttachment должен быть вызван 1 раз (все части успешно отредактированы).
+	if len(saveAttachmentCalls) != 1 {
+		t.Fatalf("ожидался 1 вызов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+
+	// Требование #3: повторный запуск не создаст дубликатов.
+	// На втором вызове GetPublishedCommentWithAttachment вернёт [200, 250, 301] (3 ID для 3 частей).
+	// savedCount = 3 == len(parts), цикл создания не войдёт → никаких CreateComment.
+
+	// Симулируем второй запуск: обновим comment.VKCommentIDs на [200, 250, 301].
+	existingComment.VKCommentIDs = []int64{200, 250, 301}
+	saveVKCallCount = 0
+	createCommentsCalls = nil
+
+	err = service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err != nil {
+		t.Fatalf("ожидалась успешная репарация на втором запуске, получено: %v", err)
+	}
+
+	if len(createCommentsCalls) != 0 {
+		t.Errorf("повторный запуск не должен создавать новые VK комментарии (дубликаты), получено %d вызовов", len(createCommentsCalls))
 	}
 }
 

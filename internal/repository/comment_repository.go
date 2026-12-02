@@ -23,7 +23,7 @@ func (r *CommentRepository) DB() *sql.DB {
 // This is defined as a type alias to the concrete type for ease of use in tests and mocks.
 type CommentRepositoryInterface interface {
 	DB() *sql.DB
-	LockPost(ctx context.Context, postID int64) (*CommentRepository, func(), error)
+	LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
 	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, error)
 	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
@@ -230,7 +230,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 }
 
 // LockPost serializes comment publishing for a post across workers and backfill commands.
-func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (*CommentRepository, func(), error) {
+func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error) {
 	conn, err := r.pool.Conn(ctx)
 	if err != nil {
 		return nil, nil, err

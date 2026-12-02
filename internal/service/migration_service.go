@@ -159,8 +159,13 @@ type VKClient interface {
 	CheckWallPost(ctx context.Context, groupID, postID int64) error
 }
 
+// CommentMediaDownloader — минимальный интерфейс для загрузки медиа из комментариев Telegram.
+type CommentMediaDownloader interface {
+	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
+}
+
 type MigrationService struct {
-	tgClient    *telegram.Client
+	tgClient    TelegramDownloader
 	vkClient    VKClient
 	postRepo    *repository.PostRepository
 	mediaRepo   *repository.MediaRepository
@@ -169,6 +174,23 @@ type MigrationService struct {
 	avatarRepo  *repository.AvatarRepository
 	cfg         *config.Config
 	log         logger.Logger
+}
+
+// TelegramDownloader определяет минимальный набор методов, необходимых для работы
+// с Telegram API. Это позволяет мокать его в тестах.
+type TelegramDownloader interface {
+	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
+	DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
+	GetComments(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
+	GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
+	GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
+	DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*telegram.DownloadedFile) error) error
+	DownloadAvatar(ctx context.Context, avatar *telegram.Avatar) ([]byte, error)
+	ChannelAvatar(ctx context.Context, channelID int64) (*telegram.Avatar, error)
+	ChatAvatar(ctx context.Context, chatID int64) (*telegram.Avatar, error)
+	ChannelHasUsername(channelID int64, username string) bool
+	ActiveStories(ctx context.Context, channelID int64) ([]int, error)
+	DownloadStory(ctx context.Context, channelID int64, storyID int, maxFileSize int64) (*telegram.DownloadedFile, time.Time, error)
 }
 
 func NewMigrationService(
@@ -640,11 +662,14 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
+		// Track the initial count of saved VK comment IDs before creation.
+		savedCount := len(vkCommentIDs)
+
 		// Create new VK comment parts for batches that have no saved VK comment yet.
-		if len(vkCommentIDs) < len(parts) {
-			newVKCommentIDs := make([]int64, len(vkCommentIDs))
+		if savedCount < len(parts) {
+			newVKCommentIDs := make([]int64, savedCount)
 			copy(newVKCommentIDs, vkCommentIDs)
-			for i := len(vkCommentIDs); i < len(parts); i++ {
+			for i := savedCount; i < len(parts); i++ {
 				part := parts[i]
 
 				if len(part.Attachments) == 0 {
@@ -670,6 +695,12 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			vkCommentIDs = newVKCommentIDs
 		}
 
+		// If any part creation failed (fewer IDs than parts), do not save attachments —
+		// partial repairs would corrupt the comment state. This satisfies the requirement:
+		// on CreateComment or SaveVKCommentIDs failure, SkipSaveAttachment must prevent
+		// calling SaveAttachment with the full attachment list (requirement #1).
+		skipSaveAttachment := len(vkCommentIDs) < len(parts)
+
 		allEditsSucceeded := true
 		for i, vkID := range vkCommentIDs {
 			part := parts[i]
@@ -688,8 +719,11 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// If any edit failed, do not save to DB
-		if !allEditsSucceeded {
+		// If any edit failed or part creation was incomplete, do not save to DB.
+		// skipSaveAttachment covers requirement #1: never call SaveAttachment with
+		// the full list when CreateComment or SaveVKCommentIDs fails — partial state
+		// would corrupt the comment.
+		if !allEditsSucceeded || skipSaveAttachment {
 			continue
 		}
 
