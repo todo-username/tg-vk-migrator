@@ -1269,3 +1269,134 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 	})
 }
+
+// TestRepairRoundVideoCommentMoreVKIDsThanParts — регрессионный тест для дефекта
+// «panic: index out of range» в repairRoundVideoComment.
+//
+// Причина дефекта: цикл `for i, vkID := range vkCommentIDs { part := parts[i] }`
+// индексировал parts по количеству VK comment ID. Если количество сохранённых
+// vk_comment_ids БОЛЬШЕ, чем количество запланированных частей (например, комментарий
+// когда-то был разбит на 2 VK комментария для 3 вложений, а потом вложений стало 1 —
+// 1 часть), то parts[i] выходит за границы среза и код падает в панике.
+// Раньше был guard только в одну сторону (parts > vkCommentIDs).
+func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	// Комментарий с 2 сохранёнными VK comment ID, но с 1 вложением → 1 часть.
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       200,
+		VKCommentIDs:      []int64{200, 201}, // 2 ID VK-комментария
+		VKAttachment:      "video-111_222",   // 1 видео → 1 часть при планировании
+		TelegramMessageID: 5000,
+		Text:              "T",
+	}
+	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
+		return existingComment, nil
+	}
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+
+	svc := &MigrationService{vkClient: mockVKClient}
+	post := &domain.Post{ID: 1, VKGroupID: -123, VKPostID: 456}
+
+	var callErr error
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+			}
+		}()
+		callErr = svc.RepairRoundVideoComment(context.Background(), mockRepo, post, 5000)
+	}()
+
+	if panicked {
+		t.Fatalf("repairRoundVideoComment упал в панике вместо возврата ошибки при vkCommentIDs > parts")
+	}
+	if callErr == nil {
+		t.Fatalf("ожидалась ошибка при VK comment ID count (%d) > parts count", len(existingComment.VKCommentIDs))
+	}
+	if !strings.Contains(callErr.Error(), "VK comment ID count (2) exceeds parts count (1)") {
+		t.Errorf("ожидалась ошибка о превышении количества VK comment ID, получено: %v", callErr)
+	}
+}
+
+// TestPlanCommentAttachmentBatchesControlScenario — проверка реального
+// производственного плана разбиения на части (PlanCommentAttachmentBatches)
+// на контрольном сценарии «4 комментария с 3/5/1/5 вложениями».
+//
+// В отличие от TestFullMigrationScenario (который пересчитывает арифметику локально,
+// не вызывая производственный код), этот тест вызывает PlanCommentAttachmentBatches
+// и проверяет требования к его результату:
+//   - лимит 2 вложения на VK комментарий (требование 9/лимит);
+//   - текст и reply только у первой части (требование 5);
+//   - порядок вложений сохранён, нет потерь (требование 6);
+//   - итог: 3→2+1, 5→2+2+1, 1→1, 5→2+2+1 = 9 частей, 14 вложений.
+func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
+	counts := []int{3, 5, 1, 5}
+	expectedPartsPerComment := []int{2, 3, 1, 3}
+
+	totalParts := 0
+	totalAttachments := 0
+	for i, count := range counts {
+		attachments := make([]string, count)
+		for j := range attachments {
+			attachments[j] = fmt.Sprintf("photo-%d_%d", i, j)
+		}
+
+		parts := PlanCommentAttachmentBatches("Текст комментария", attachments, 999, fmt.Sprintf("tgc_%d", i))
+		if len(parts) != expectedPartsPerComment[i] {
+			t.Errorf("комментарий %d: ожидалось %d частей, получено %d", i, expectedPartsPerComment[i], len(parts))
+			continue
+		}
+
+		var flat []string
+		for p, part := range parts {
+			if p == 0 {
+				if part.Text != "Текст комментария" {
+					t.Errorf("комментарий %d: первая часть должна содержать текст", i)
+				}
+				if part.ReplyToID != 999 {
+					t.Errorf("комментарий %d: первая часть должна иметь replyToID=999", i)
+				}
+			} else {
+				if part.Text != "" {
+					t.Errorf("комментарий %d: часть %d не должна содержать текст", i, p)
+				}
+				if part.ReplyToID != 0 {
+					t.Errorf("комментарий %d: часть %d не должна иметь replyToID", i, p)
+				}
+			}
+			if len(part.Attachments) > vkMaxAttachmentsPerComment {
+				t.Errorf("комментарий %d: часть %d содержит %d вложений (> %d)", i, p, len(part.Attachments), vkMaxAttachmentsPerComment)
+			}
+			if part.PartIndex != p {
+				t.Errorf("комментарий %d: неверный PartIndex=%d, ожидалось %d", i, part.PartIndex, p)
+			}
+			flat = append(flat, part.Attachments...)
+		}
+
+		if len(flat) != count {
+			t.Errorf("комментарий %d: ожидалось %d вложений, получено %d", i, count, len(flat))
+			continue
+		}
+		for j := range attachments {
+			if flat[j] != attachments[j] {
+				t.Errorf("комментарий %d: вложение[%d]=%s ожидалось %s", i, j, flat[j], attachments[j])
+			}
+		}
+
+		totalParts += len(parts)
+		totalAttachments += count
+	}
+
+	if totalParts != 9 {
+		t.Errorf("контрольный сценарий: ожидалось 9 VK комментариев, получено %d", totalParts)
+	}
+	if totalAttachments != 14 {
+		t.Errorf("контрольный сценарий: ожидалось 14 вложений, получено %d", totalAttachments)
+	}
+}

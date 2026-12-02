@@ -91,9 +91,14 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	// Use PlanCommentAttachmentBatches to split into comment parts
 	parts := PlanCommentAttachmentBatches(comment.Text, fullAttachments, 0, "")
 
-	// Check if there are more parts than VK comment IDs
+	// The loop below indexes parts by VK comment index, so the counts must
+	// match. Guard both directions: an extra VK comment would otherwise panic
+	// with an out-of-range index, and a missing one is a genuine inconsistency.
 	if len(parts) > len(vkCommentIDs) {
 		return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d)", len(parts), len(vkCommentIDs))
+	}
+	if len(vkCommentIDs) > len(parts) {
+		return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d)", len(vkCommentIDs), len(parts))
 	}
 
 	// Edit each VK comment with the appropriate attachment batches
