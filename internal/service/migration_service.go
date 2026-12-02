@@ -631,13 +631,42 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 		parts := PlanCommentAttachmentBatches(text, attachments, replyTo, baseGUID)
 
-		// Check consistency BEFORE any edits. The edit loop below indexes parts
-		// by VK comment ID, so the counts must match: an extra VK comment would
-		// panic with an out-of-range index, and a missing one is a genuine
-		// inconsistency for a partially-repaired comment. Surface it as an error.
-		if len(vkCommentIDs) != len(parts) {
-			result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) does not match parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
+		// Check consistency BEFORE any edits. An extra VK comment (more IDs than
+		// parts) is a genuine inconsistency — surface it as an error. When there
+		// are fewer IDs than parts, create the missing VK comment parts below so
+		// the edit loop can repair all batches of a partially-published comment.
+		if len(vkCommentIDs) > len(parts) {
+			result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
 			continue
+		}
+
+		// Create new VK comment parts for batches that have no saved VK comment yet.
+		if len(vkCommentIDs) < len(parts) {
+			newVKCommentIDs := make([]int64, len(vkCommentIDs))
+			copy(newVKCommentIDs, vkCommentIDs)
+			for i := len(vkCommentIDs); i < len(parts); i++ {
+				part := parts[i]
+
+				if len(part.Attachments) == 0 {
+					continue
+				}
+
+				vkCommentID, err := s.vkClient.CreateComment(ctx, post.VKGroupID, post.VKPostID, part.ReplyToID, part.Text, part.GUID, part.Attachments...)
+				if err != nil {
+					result = errors.Join(result, fmt.Errorf("create additional VK comment batch for comment %d: %w", comment.TelegramMessageID, err))
+					break
+				}
+				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
+				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
+					result = errors.Join(result, fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err))
+					break
+				}
+
+				s.log.Info("Created additional VK comment batch after repair",
+					"telegram_comment_id", comment.TelegramMessageID,
+					"vk_comment_id", vkCommentID,
+					"attachments_count", len(part.Attachments))
+			}
 		}
 
 		allEditsSucceeded := true
