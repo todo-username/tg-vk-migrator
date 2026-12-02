@@ -683,23 +683,21 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 
 				newVKCommentIDs = append(newVKCommentIDs, vkCommentID)
-			}
 
-			// Persist all newly created IDs only after every CreateComment succeeds.
-			// Each ID is persisted only after its CreateComment succeeds so that a
-			// subsequent run can resume from this point without creating duplicates.
-			if partCreateErr == nil && len(newVKCommentIDs) > savedCount {
+				// Persist each successfully created VK comment ID before creating the
+				// next part, so a partial failure can resume without creating duplicates.
 				if err := repo.SaveVKCommentIDs(context.WithoutCancel(ctx), comment.ID, newVKCommentIDs); err != nil {
 					partCreateErr = fmt.Errorf("save VK comment IDs for repaired comment %d: %w", comment.TelegramMessageID, err)
 					result = errors.Join(result, partCreateErr)
-				} else {
-					vkCommentIDs = newVKCommentIDs
-					for i, id := range newVKCommentIDs {
-						s.log.Info("Created additional VK comment batch after repair",
-							"telegram_comment_id", comment.TelegramMessageID,
-							"vk_comment_id", id,
-							"batch_index", savedCount+i)
-					}
+					break
+				}
+
+				vkCommentIDs = newVKCommentIDs
+				for j, id := range newVKCommentIDs {
+					s.log.Info("Created additional VK comment batch after repair",
+						"telegram_comment_id", comment.TelegramMessageID,
+						"vk_comment_id", id,
+						"batch_index", savedCount+j)
 				}
 			}
 		}
