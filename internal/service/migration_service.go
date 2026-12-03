@@ -663,6 +663,45 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		// Track the initial count of saved VK comment IDs before creation.
 		savedCount := len(vkCommentIDs)
 
+		// Chronology guard: if some parts are missing, verify that no later
+		// comment on the same post has already been published or carries
+		// persisted VK IDs — doing so would mean this repair is stale.
+		if savedCount < len(parts) {
+			allComments, err := repo.GetAllByPostID(ctx, post.ID)
+			if err != nil {
+				result = errors.Join(result, fmt.Errorf("get comments for post %d during chronology guard: %w", post.ID, err))
+				continue
+			}
+
+			curIdx := -1
+			for i, c := range allComments {
+				if c.ID == comment.ID {
+					curIdx = i
+					break
+				}
+			}
+			if curIdx < 0 {
+				result = errors.Join(result, fmt.Errorf("current comment %d not found in post comments during chronology guard", comment.TelegramMessageID))
+				continue
+			}
+
+			blocked := false
+			for _, later := range allComments[curIdx+1:] {
+				if len(later.VKCommentIDs) > 0 {
+					blocked = true
+					break
+				}
+				if later.Status == domain.StatusCompleted {
+					blocked = true
+					break
+				}
+			}
+			if blocked {
+				result = errors.Join(result, fmt.Errorf("chronology guard: cannot repair comment %d — a later comment on the post is already published or has saved VK IDs", comment.TelegramMessageID))
+				continue
+			}
+		}
+
 		// Track part creation errors explicitly instead of relying on list length.
 		// This prevents a false skipSaveAttachment when partial saves inflate the ID count.
 		var partCreateErr error

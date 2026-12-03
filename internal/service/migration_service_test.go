@@ -1437,6 +1437,11 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		return mockRepo, func() {}, nil
 	}
 
+	// Mock GetAllByPostID: no blocking later comments (only pending with no VK IDs).
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment}, nil
+	}
+
 	var saveAttachmentCalls []string
 	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
 		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
@@ -1618,6 +1623,12 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
 		return attachments, "", nil
 	}
+
+	// Mock GetAllByPostID: only the current comment (no blocking later comments).
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment}, nil
+	}
+
 	var uploadCount int
 	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 		uploadCount++
@@ -1743,6 +1754,11 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 		return existingComment, nil
 	}
 
+	// Mock GetAllByPostID: only the current comment (no blocking later comments).
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment}, nil
+	}
+
 	var saveAttachmentCalls []string
 	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
 		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
@@ -1848,6 +1864,522 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 // производственного плана разбиения на части (PlanCommentAttachmentBatches)
 // на контрольном сценарии «4 комментария с 3/5/1/5 вложениями».
 //
+// buildRepairService — helper for repairCommentAnimations tests.
+func buildRepairService(
+	mockVKClient *MockVKClient,
+	mockRepo *MockCommentRepository,
+	existingComment *domain.Comment,
+) *MigrationService {
+	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
+		return mockRepo, func() {}, nil
+	}
+	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
+		return existingComment, nil
+	}
+	return &MigrationService{
+		vkClient:    mockVKClient,
+		commentRepo: mockRepo,
+		tgClient: &MockTGClient{
+			DownloadCommentMediaFunc: func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
+				return &telegram.DownloadedFile{Data: []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61}, MimeType: "image/gif", Type: "animation", FileName: "test.gif"}, nil
+			},
+		},
+		log: nopLogger{},
+		cfg: &config.Config{MaxFileSizeMB: 100},
+	}
+}
+
+// TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation —
+// Недостающая часть и последующий completed-комментарий: создание запрещено.
+func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	// Последующий completed комментарий.
+	laterComment := &domain.Comment{
+		ID:                2,
+		PostID:            1,
+		VKCommentID:       300,
+		Status:            domain.StatusCompleted,
+		TelegramMessageID: 1001,
+		Text:              "Later comment",
+	}
+
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment, laterComment}, nil
+	}
+
+	var createCallCount int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCallCount++
+		return 301, nil
+	}
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	var saveVKCalls [][]int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saved := make([]int64, len(ids))
+		copy(saved, ids)
+		saveVKCalls = append(saveVKCalls, saved)
+		return nil
+	}
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err == nil {
+		t.Fatal("ожидалась ошибка хронологии")
+	}
+	if !strings.Contains(err.Error(), "chronology guard") {
+		t.Fatalf("ожидалась ошибка 'chronology guard', получено: %v", err)
+	}
+
+	if createCallCount != 0 {
+		t.Errorf("ожидался 0 вызовов CreateComment, получено %d", createCallCount)
+	}
+	if editCallCount != 0 {
+		t.Errorf("ожидалось 0 вызовов EditComment, получено %d", editCallCount)
+	}
+	if len(saveVKCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveVKCommentIDs, получено %d", len(saveVKCalls))
+	}
+	if len(saveAttachmentCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+}
+
+// TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation —
+// Недостающая часть и последующий failed-комментарий с сохранёнными VKCommentIDs: создание запрещено.
+func TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	// Последующий failed комментарий, но с сохранёнными VK IDs.
+	laterComment := &domain.Comment{
+		ID:                2,
+		PostID:            1,
+		Status:            domain.StatusFailed,
+		VKCommentIDs:      []int64{400, 500},
+		TelegramMessageID: 1001,
+		Text:              "Later failed comment with VK IDs",
+	}
+
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment, laterComment}, nil
+	}
+
+	var createCallCount int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCallCount++
+		return 301, nil
+	}
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	var saveVKCalls [][]int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saved := make([]int64, len(ids))
+		copy(saved, ids)
+		saveVKCalls = append(saveVKCalls, saved)
+		return nil
+	}
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err == nil {
+		t.Fatal("ожидалась ошибка хронологии")
+	}
+	if !strings.Contains(err.Error(), "chronology guard") {
+		t.Fatalf("ожидалась ошибка 'chronology guard', получено: %v", err)
+	}
+
+	if createCallCount != 0 {
+		t.Errorf("ожидался 0 вызовов CreateComment, получено %d", createCallCount)
+	}
+	if editCallCount != 0 {
+		t.Errorf("ожидалось 0 вызовов EditComment, получено %d", editCallCount)
+	}
+	if len(saveVKCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveVKCommentIDs, получено %d", len(saveVKCalls))
+	}
+	if len(saveAttachmentCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+}
+
+// TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation —
+// Недостающая часть и последующий pending-комментарий без VK ID: создание разрешено.
+func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	// Последующий pending комментарий без VK IDs.
+	laterComment := &domain.Comment{
+		ID:                2,
+		PostID:            1,
+		Status:            domain.StatusPending,
+		TelegramMessageID: 1001,
+		Text:              "Later pending comment",
+	}
+
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{existingComment, laterComment}, nil
+	}
+
+	var createCallCount int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCallCount++
+		if createCallCount == 1 {
+			return 301, nil
+		}
+		return 302, nil
+	}
+	var saveVKCalls [][]int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saved := make([]int64, len(ids))
+		copy(saved, ids)
+		saveVKCalls = append(saveVKCalls, saved)
+		return nil
+	}
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+	var uploadCount int
+	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+		uploadCount++
+		return "video", "-999_888", nil
+	}
+
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err != nil {
+		t.Fatalf("ожидался успех, получено: %v", err)
+	}
+	if createCallCount != 2 {
+		t.Fatalf("ожидалось 2 вызова CreateComment, получено %d", createCallCount)
+	}
+	if len(saveVKCalls) != 2 {
+		t.Fatalf("ожидалось 2 вызова SaveVKCommentIDs, получено %d", len(saveVKCalls))
+	}
+	expected0 := []int64{200, 301}
+	if len(saveVKCalls[0]) != len(expected0) {
+		t.Fatalf("SaveVKCommentIDs[0]: ожидалось %d ID, получено %d: %v", len(expected0), len(saveVKCalls[0]), saveVKCalls[0])
+	}
+	for i, want := range expected0 {
+		if saveVKCalls[0][i] != want {
+			t.Errorf("SaveVKCommentIDs[0][%d]: ожидание %d, получено %d", i, want, saveVKCalls[0][i])
+		}
+	}
+	expected1 := []int64{200, 301, 302}
+	if len(saveVKCalls[1]) != len(expected1) {
+		t.Fatalf("SaveVKCommentIDs[1]: ожидалось %d ID, получено %d: %v", len(expected1), len(saveVKCalls[1]), saveVKCalls[1])
+	}
+	for i, want := range expected1 {
+		if saveVKCalls[1][i] != want {
+			t.Errorf("SaveVKCommentIDs[1][%d]: ожидание %d, получено %d", i, want, saveVKCalls[1][i])
+		}
+	}
+	if editCallCount != 3 {
+		t.Fatalf("ожидалось 3 вызова EditComment, получено %d", editCallCount)
+	}
+	if len(saveAttachmentCalls) != 1 {
+		t.Fatalf("ожидается 1 вызов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+}
+
+// TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation —
+// Ошибка GetAllByPostID: создание запрещено.
+func TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return nil, fmt.Errorf("database connection lost")
+	}
+
+	var createCallCount int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCallCount++
+		return 301, nil
+	}
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	var saveVKCalls [][]int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saved := make([]int64, len(ids))
+		copy(saved, ids)
+		saveVKCalls = append(saveVKCalls, saved)
+		return nil
+	}
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err == nil {
+		t.Fatal("ожидалась ошибка GetAllByPostID")
+	}
+	if !strings.Contains(err.Error(), "chronology guard") {
+		t.Fatalf("ожидалась ошибка 'chronology guard', получено: %v", err)
+	}
+
+	if createCallCount != 0 {
+		t.Errorf("ожидался 0 вызовов CreateComment, получено %d", createCallCount)
+	}
+	if editCallCount != 0 {
+		t.Errorf("ожидалось 0 вызовов EditComment, получено %d", editCallCount)
+	}
+	if len(saveVKCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveVKCommentIDs, получено %d", len(saveVKCalls))
+	}
+	if len(saveAttachmentCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+}
+
+// TestRepairCommentAnimationsCurrentCommentNotFoundInList —
+// Текущий комментарий отсутствует в GetAllByPostID: диагностическая ошибка.
+func TestRepairCommentAnimationsCurrentCommentNotFoundInList(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	// Список не содержит комментарий с ID=1.
+	laterComment := &domain.Comment{
+		ID:                99,
+		PostID:            1,
+		Status:            domain.StatusPending,
+		TelegramMessageID: 2000,
+		Text:              "Other comment",
+	}
+
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		return []*domain.Comment{laterComment}, nil
+	}
+
+	var createCallCount int
+	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
+		createCallCount++
+		return 301, nil
+	}
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	var saveVKCalls [][]int64
+	mockRepo.SaveVKCommentIDsFunc = func(ctx context.Context, commentID int64, ids []int64) error {
+		saved := make([]int64, len(ids))
+		copy(saved, ids)
+		saveVKCalls = append(saveVKCalls, saved)
+		return nil
+	}
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err == nil {
+		t.Fatal("ожидалась ошибка отсутствия комментария в списке")
+	}
+	if !strings.Contains(err.Error(), "not found in post comments") {
+		t.Fatalf("ожидалась ошибка 'not found in post comments', получено: %v", err)
+	}
+
+	if createCallCount != 0 {
+		t.Errorf("ожидался 0 вызовов CreateComment, получено %d", createCallCount)
+	}
+	if editCallCount != 0 {
+		t.Errorf("ожидалось 0 вызовов EditComment, получено %d", editCallCount)
+	}
+	if len(saveVKCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveVKCommentIDs, получено %d", len(saveVKCalls))
+	}
+	if len(saveAttachmentCalls) != 0 {
+		t.Errorf("ожидалось 0 вызовов SaveAttachment, получено %d", len(saveAttachmentCalls))
+	}
+}
+
+// TestRepairCommentAnimationsAllPartsExistEditMode —
+// Все части существуют: редактирование работает без дополнительной проверки хронологии.
+func TestRepairCommentAnimationsAllPartsExistEditMode(t *testing.T) {
+	mockVKClient := &MockVKClient{}
+	mockRepo := &MockCommentRepository{}
+
+	// 3 ID для 3 батчей → savedCount == len(parts), хронология не нужна.
+	vkCommentIDs := []int64{200, 250, 300}
+	existingComment := &domain.Comment{
+		ID:                1,
+		VKCommentID:       vkCommentIDs[0],
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
+		TelegramMessageID: 1000,
+		Text:              "Test comment",
+	}
+
+	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+
+	var getAllCallCount int
+	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
+		getAllCallCount++
+		return nil, nil
+	}
+
+	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
+	}
+
+	var editCallCount int
+	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
+		editCallCount++
+		return nil
+	}
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		return attachments, "", nil
+	}
+	var uploadCount int
+	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+		uploadCount++
+		return "video", "-999_888", nil
+	}
+
+	var saveAttachmentCalls []string
+	mockRepo.SaveAttachmentFunc = func(ctx context.Context, commentID int64, attachment string) error {
+		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
+		return nil
+	}
+
+	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+	if err != nil {
+		t.Fatalf("ожидался успех при всех частях, получено: %v", err)
+	}
+	if editCallCount != 3 {
+		t.Fatalf("ожидалось 3 вызова EditComment, получено %d", editCallCount)
+	}
+	if len(saveAttachmentCalls) == 0 {
+		t.Fatal("ожидается SaveAttachment при успешном редактировании")
+	}
+
+	// GetAllByPostID НЕ должен быть вызван когда savedCount == len(parts).
+	if getAllCallCount != 0 {
+		t.Fatalf("GetAllByPostID не должен вызываться когда все части существуют, получено %d вызовов", getAllCallCount)
+	}
+}
+
 // В отличие от TestFullMigrationScenario (который пересчитывает арифметику локально,
 // не вызывая производственный код), этот тест вызывает PlanCommentAttachmentBatches
 // и проверяет требования к его результату:
