@@ -73,19 +73,25 @@ func resolveCommentAlbums(ctx context.Context, repo commentRepository, postID in
 	return resolved, nil
 }
 
-func albumCommentParents(albums []commentAlbum, rawParents map[int]int) map[int]int {
+type commentAlbumParent struct {
+	messageID   int
+	canonicalID int
+}
+
+func albumCommentParents(albums []commentAlbum, rawParents map[int]int) map[int]commentAlbumParent {
 	canonical := make(map[int]int)
 	for _, album := range albums {
 		for _, item := range album.items {
 			canonical[item.MessageID] = album.canonicalID
 		}
 	}
-	parents := make(map[int]int)
+	parents := make(map[int]commentAlbumParent)
 	for _, album := range albums {
 		for _, item := range album.items {
-			parent := canonical[rawParents[item.MessageID]]
+			parentID := rawParents[item.MessageID]
+			parent := canonical[parentID]
 			if parent != 0 && parent != album.canonicalID {
-				parents[album.canonicalID] = parent
+				parents[album.canonicalID] = commentAlbumParent{messageID: parentID, canonicalID: parent}
 				break
 			}
 		}
@@ -105,14 +111,19 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		return err
 	}
 	parents := albumCommentParents(albums, telegramCommentParents(replies))
+	byMessage := make(map[int]telegram.Comment, len(replies))
+	for _, reply := range replies {
+		byMessage[reply.MessageID] = reply
+	}
 	for _, album := range albums {
 		if album.alreadySent {
 			continue
 		}
 		first := album.items[0]
+		parent := parents[album.canonicalID]
 		comment := &domain.Comment{
 			PostID: postID, TelegramMessageID: album.canonicalID,
-			TelegramReplyToID: parents[album.canonicalID], CreatedAt: first.Date, Status: domain.StatusPending,
+			TelegramReplyToID: parent.canonicalID, CreatedAt: first.Date, Status: domain.StatusPending,
 		}
 		var captions []string
 		for _, item := range album.items {
@@ -126,7 +137,8 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 				comment.CreatedAt = item.Date
 			}
 		}
-		comment.Text = formatCommentText(first.Author, strings.Join(captions, "\n\n"))
+		comment.TelegramHeader = commentHeader(first, byMessage[parent.messageID])
+		comment.Text = strings.Join(captions, "\n\n")
 		if first.Poll != nil {
 			comment.Text = commentPollText(comment.Text, first.Poll)
 		}
@@ -138,4 +150,22 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		}
 	}
 	return nil
+}
+
+func commentHeader(author, parent telegram.Comment) string {
+	name := commentAuthorName(author.Author)
+	if parent.MessageID == 0 {
+		return name
+	}
+	target := commentAuthorName(parent.Author)
+	if target == "" {
+		target = parent.ChannelTitle
+		if target == "" {
+			target = "Канал Telegram"
+		}
+	}
+	if name == "" {
+		return "→ " + target
+	}
+	return name + " → " + target
 }

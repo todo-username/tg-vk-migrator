@@ -10,9 +10,15 @@ import (
 )
 
 func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
-	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, Text: "caption",
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, Text: "caption", TelegramHeader: "Alex → Max", TelegramReplyToID: 9,
 		VKCommentID: 40, VKCommentIDs: []int64{40}, VKAttachment: "photo-9_7,video-9_8,photo-9_9"}
 	repo := &MockCommentRepository{
+		FindCommentParentFunc: func(_ context.Context, postID int64, messageID int) (int64, bool, bool, error) {
+			if postID != 2 || messageID != 9 {
+				t.Fatalf("unexpected parent lookup: %d/%d", postID, messageID)
+			}
+			return 39, true, true, nil
+		},
 		GetPublishedCommentWithAttachmentFunc: func(context.Context, int64, int, string) (*domain.Comment, error) {
 			return comment, nil
 		},
@@ -27,7 +33,10 @@ func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
 			comment.VKCommentIDs = slices.Clone(ids)
 			return nil
 		},
-		SaveRoundVideoRepairFunc: func(_ context.Context, _ *domain.Comment, attached, _, _ string) error {
+		SaveRoundVideoRepairFunc: func(_ context.Context, _ *domain.Comment, attached, text, _ string) error {
+			if text != "Alex → Max\ncaption" {
+				t.Fatalf("queued edit text = %q", text)
+			}
 			comment.VKAttachment = attached
 			comment.VKRepairAttachment = ""
 			return nil
@@ -35,16 +44,18 @@ func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
 	}
 	creates := 0
 	var edits []int64
+	var editTexts []string
 	svc := &MigrationService{cfg: &config.Config{}, vkClient: &MockVKClient{
 		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, attachments ...string) (int64, error) {
 			creates++
-			if groupID != 9 || postID != 42 || reply != 0 || text != "" || guid == "" || !slices.Equal(attachments, []string{"photo-9_9"}) {
+			if groupID != 9 || postID != 42 || reply != 39 || text != "Alex → Max" || guid != "tgc1_9_1" || !slices.Equal(attachments, []string{"photo-9_9"}) {
 				t.Fatalf("unexpected missing part: %d/%d reply=%d text=%q guid=%q attachments=%v", groupID, postID, reply, text, guid, attachments)
 			}
 			return 41, nil
 		},
-		EditCommentFunc: func(_ context.Context, _, vkID int64, _ string, _ ...string) error {
+		EditCommentFunc: func(_ context.Context, _, vkID int64, text string, _ ...string) error {
 			edits = append(edits, vkID)
+			editTexts = append(editTexts, text)
 			if !slices.Equal(comment.VKCommentIDs, []int64{40, 41}) {
 				t.Fatalf("editing before saving IDs: %v", comment.VKCommentIDs)
 			}
@@ -55,7 +66,7 @@ func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
 
 	err := svc.repairRoundVideoComment(t.Context(), repo, post, 10)
 
-	if err != nil || creates != 1 || !slices.Equal(edits, []int64{40, 41}) || comment.VKRepairAttachment != "" {
-		t.Fatalf("repair = %v, creates=%d, edits=%v, repair state=%q", err, creates, edits, comment.VKRepairAttachment)
+	if err != nil || creates != 1 || !slices.Equal(edits, []int64{40, 41}) || comment.VKRepairAttachment != "" || !slices.Equal(editTexts, []string{"Alex → Max\ncaption", "Alex → Max"}) {
+		t.Fatalf("repair = %v, creates=%d, edits=%v %q, repair state=%q", err, creates, edits, editTexts, comment.VKRepairAttachment)
 	}
 }

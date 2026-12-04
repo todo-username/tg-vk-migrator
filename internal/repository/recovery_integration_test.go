@@ -108,6 +108,46 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("persist comment header separately for publication and repair", func(t *testing.T) {
+		comments := NewCommentRepository(db)
+		source := &domain.Comment{
+			PostID: postID, TelegramMessageID: 901, TelegramReplyToID: 10,
+			TelegramHeader: "Alex (@alex) → Max (@max)", Text: "caption", CreatedAt: time.Now(), Status: domain.StatusPending,
+		}
+		if err := comments.Create(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		source.TelegramHeader = "Alex (@alex) → Max"
+		if err := comments.Create(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := comments.GetPendingByPostID(ctx, postID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved *domain.Comment
+		for _, comment := range pending {
+			if comment.TelegramMessageID == 901 {
+				saved = comment
+				break
+			}
+		}
+		if saved == nil || saved.TelegramHeader != source.TelegramHeader || saved.Text != source.Text || saved.TelegramReplyToID != 10 {
+			t.Fatalf("stored comment = %+v", saved)
+		}
+		if err := comments.SaveAttachment(ctx, saved.ID, "video-9_901"); err != nil {
+			t.Fatal(err)
+		}
+		if err := comments.MarkCompleted(ctx, saved.ID, 901, nil, []int64{901}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := comments.GetPublishedCommentWithAttachment(ctx, postID, 901, "video")
+		if err != nil || got == nil || got.TelegramHeader != source.TelegramHeader || got.Text != source.Text ||
+			got.TelegramReplyToID != 10 || got.VKCommentID != 901 {
+			t.Fatalf("repair load = %+v, error = %v", got, err)
+		}
+	})
+
 	t.Run("lookup album comment by member and acquire advisory lock", func(t *testing.T) {
 		comments := NewCommentRepository(db)
 		var commentID int64

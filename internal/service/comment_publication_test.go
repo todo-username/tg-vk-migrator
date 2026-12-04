@@ -99,7 +99,7 @@ func TestMigrateCommentsStopsAfterLostIDAndRestart(t *testing.T) {
 }
 
 func TestAnimationRepairReusesUploadedMediaAfterEditFailure(t *testing.T) {
-	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, VKAttachment: "video-9_7,photo-9_8", VKCommentID: 40}
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, Text: "caption", TelegramHeader: "Max → Alex", VKAttachment: "video-9_7,photo-9_8", VKCommentID: 40}
 	editErr := errors.New("edit unavailable")
 	uploads, edits := 0, 0
 	client := &MockVKClient{
@@ -107,9 +107,9 @@ func TestAnimationRepairReusesUploadedMediaAfterEditFailure(t *testing.T) {
 			uploads++
 			return "doc", "-9_1", nil
 		},
-		EditCommentFunc: func(_ context.Context, groupID, commentID int64, _ string, attachments ...string) error {
+		EditCommentFunc: func(_ context.Context, groupID, commentID int64, text string, attachments ...string) error {
 			edits++
-			if groupID != 9 || commentID != 40 || !slices.Equal(attachments, []string{"doc-9_1", "photo-9_8"}) {
+			if groupID != 9 || commentID != 40 || text != "Max → Alex\ncaption" || !slices.Equal(attachments, []string{"doc-9_1", "photo-9_8"}) {
 				t.Fatalf("edit target=%d/%d, attachments=%v", groupID, commentID, attachments)
 			}
 			if edits == 1 {
@@ -289,12 +289,12 @@ func TestPublishPostRejectsOverflowBeforeMediaUpload(t *testing.T) {
 func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 	// Arrange four saved Telegram groups. Video 6 is unavailable on the first run.
 	comments := []*domain.Comment{
-		{ID: 1, TelegramMessageID: 157, TelegramMediaThreadID: 109, Text: "first", TelegramAlbumIDs: []int{157, 158, 159},
+		{ID: 1, TelegramMessageID: 157, TelegramMediaThreadID: 109, Text: "first", TelegramHeader: "Ivan (@ivan)", TelegramAlbumIDs: []int{157, 158, 159},
 			VKAttachment: "video-9_1,video-9_2,video-9_3"},
-		{ID: 2, TelegramMessageID: 160, TelegramMediaThreadID: 109, Text: "second", TelegramReplyToID: 159,
+		{ID: 2, TelegramMessageID: 160, TelegramMediaThreadID: 109, Text: "second", TelegramHeader: "→ Ivan (@ivan)", TelegramReplyToID: 159,
 			VKAttachment: "video-9_4,video-9_5,video-9_6,video-9_7,video-9_8"},
-		{ID: 3, TelegramMessageID: 165, TelegramMediaThreadID: 109, Text: "third", VKAttachment: "video-9_9"},
-		{ID: 4, TelegramMessageID: 166, TelegramMediaThreadID: 109, Text: "fourth",
+		{ID: 3, TelegramMessageID: 165, TelegramMediaThreadID: 109, Text: "third", TelegramHeader: "Alex", VKAttachment: "video-9_9"},
+		{ID: 4, TelegramMessageID: 166, TelegramMediaThreadID: 109, Text: "fourth", TelegramHeader: "Max",
 			VKAttachment: "video-9_10,video-9_11,video-9_12,video-9_13,video-9_14"},
 	}
 	all := func(context.Context, int64) ([]*domain.Comment, error) {
@@ -349,22 +349,17 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 		}
 		return attachments, "", nil
 	}
-	type published struct {
-		reply int64
-		text  string
-		media string
-	}
-	var calls []published
+	var calls []commentCall
 	client := &MockVKClient{
 		PrepareCommentVideosFunc: check,
 		CheckCommentVideosFunc: func(ctx context.Context, attachments, _ []string) ([]string, string, error) {
 			return check(ctx, attachments)
 		},
-		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, _ string, media ...string) (int64, error) {
+		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, media ...string) (int64, error) {
 			if groupID != 9 || postID != 409 {
 				t.Fatalf("wrong target: group=%d post=%d", groupID, postID)
 			}
-			calls = append(calls, published{reply, text, strings.Join(media, ",")})
+			calls = append(calls, commentCall{reply, text, strings.Join(media, ","), guid})
 			return int64(500 + len(calls)), nil
 		},
 		EditCommentFunc: func(context.Context, int64, int64, string, ...string) error {
@@ -380,11 +375,16 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 		return &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: client}
 	}
 	post := &domain.Post{ID: 14, VKGroupID: 9}
-	want := []published{
-		{0, "first", "video-9_1,video-9_2"}, {0, "", "video-9_3"},
-		{502, "second", "video-9_4_fixture_key,video-9_5"}, {0, "", "video-9_6,video-9_7"}, {0, "", "video-9_8"},
-		{0, "third", "video-9_9"},
-		{0, "fourth", "video-9_10,video-9_11"}, {0, "", "video-9_12,video-9_13"}, {0, "", "video-9_14"},
+	want := []commentCall{
+		{0, "Ivan (@ivan)\nfirst", "video-9_1,video-9_2", "tgc1_9_0"},
+		{0, "Ivan (@ivan)", "video-9_3", "tgc1_9_1"},
+		{502, "→ Ivan (@ivan)\nsecond", "video-9_4_fixture_key,video-9_5", "tgc2_9_0"},
+		{502, "→ Ivan (@ivan)", "video-9_6,video-9_7", "tgc2_9_1"},
+		{502, "→ Ivan (@ivan)", "video-9_8", "tgc2_9_2"},
+		{0, "Alex\nthird", "video-9_9", "tgc3_9_0"},
+		{0, "Max\nfourth", "video-9_10,video-9_11", "tgc4_9_0"},
+		{0, "Max", "video-9_12,video-9_13", "tgc4_9_1"},
+		{0, "Max", "video-9_14", "tgc4_9_2"},
 	}
 
 	// Act and assert partial progress, then restart with the same stored state.

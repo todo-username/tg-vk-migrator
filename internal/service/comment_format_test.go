@@ -1,0 +1,201 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+)
+
+type commentCall struct {
+	reply             int64
+	text, media, guid string
+}
+
+func commentWithVideos(first, count, parent int, group int64, author telegram.CommentAuthor, text string) []telegram.Comment {
+	var replies []telegram.Comment
+	for i := 0; i < count; i++ {
+		replies = append(replies, telegram.Comment{
+			Message:   telegram.Message{MessageID: first + i, GroupedID: group, Media: []telegram.Media{{Type: domain.MediaTypeVideo}}},
+			ReplyToID: parent, Author: author,
+		})
+	}
+	replies[0].Text = text
+	return replies
+}
+
+func migrateFormattedComments(t *testing.T, replies []telegram.Comment) []commentCall {
+	t.Helper()
+	var rows []*domain.Comment
+	var calls []commentCall
+	all := func(context.Context, int64) ([]*domain.Comment, error) { return rows, nil }
+	repo := &MockCommentRepository{
+		CreateFunc: func(_ context.Context, c *domain.Comment) error {
+			c.ID = int64(len(rows) + 1)
+			if c.TelegramMediaThreadID != 0 {
+				ids := c.TelegramAlbumIDs
+				if len(ids) == 0 {
+					ids = []int{c.TelegramMessageID}
+				}
+				var media []string
+				for _, id := range ids {
+					media = append(media, fmt.Sprintf("video-9_%d", id))
+				}
+				c.VKAttachment = strings.Join(media, ",")
+			}
+			rows = append(rows, c)
+			return nil
+		},
+		GetPendingByPostIDFunc: all,
+		GetAllByPostIDFunc:     all,
+		FindCommentParentFunc: func(_ context.Context, _ int64, id int) (int64, bool, bool, error) {
+			for _, row := range rows {
+				if (row.TelegramMessageID == id || slices.Contains(row.TelegramAlbumIDs, id)) && row.Status == domain.StatusCompleted {
+					return row.VKCommentIDs[len(row.VKCommentIDs)-1], true, true, nil
+				}
+			}
+			t.Fatalf("parent %d was not published before child", id)
+			return 0, false, false, nil
+		},
+		MarkCompletedFunc: func(_ context.Context, id, vkID int64, edit *domain.PostLinkEdit, ids []int64) error {
+			row := rows[id-1]
+			if !slices.Equal(row.VKCommentIDs, ids) || len(ids) == 0 || vkID != ids[0] || edit != nil {
+				t.Fatalf("unexpected completion of %d: %v %v", id, ids, edit)
+			}
+			row.Status = domain.StatusCompleted
+			return nil
+		},
+		SaveVKCommentIDsFunc: func(_ context.Context, id int64, ids []int64) error {
+			rows[id-1].VKCommentIDs = slices.Clone(ids)
+			return nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	client := &MockVKClient{
+		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, media ...string) (int64, error) {
+			if groupID != 9 || postID != 409 {
+				t.Fatalf("wrong target %d/%d", groupID, postID)
+			}
+			calls = append(calls, commentCall{reply, text, strings.Join(media, ","), guid})
+			return 500 + int64(len(calls)), nil
+		},
+	}
+	svc := &MigrationService{commentRepo: repo, vkClient: client, log: nopLogger{}, cfg: &config.Config{}}
+	if err := svc.storeCommentAlbums(t.Context(), 14, 109, replies, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.migrateComments(t.Context(), &domain.Post{ID: 14, VKGroupID: 9}, 409, false, false); err != nil {
+		t.Fatal(err)
+	}
+	return calls
+}
+
+func TestMigrateSplitOwnerReplyKeepsSameNativeParent(t *testing.T) {
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Text: "parent"}, Author: telegram.CommentAuthor{Name: "Max"}}}
+	replies = append(replies, commentWithVideos(11, 5, 10, 100, telegram.CommentAuthor{}, "reply")...)
+
+	got := migrateFormattedComments(t, replies)
+
+	want := []commentCall{
+		{0, "Max\nparent", "", "tgc1_9"},
+		{501, "→ Max\nreply", "video-9_11,video-9_12", "tgc2_9_0"},
+		{501, "→ Max", "video-9_13,video-9_14", "tgc2_9_1"},
+		{501, "→ Max", "video-9_15", "tgc2_9_2"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
+	}
+}
+
+func TestMigrateSplitTopLevelCommentKeepsAuthorOnEveryPart(t *testing.T) {
+	replies := commentWithVideos(10, 5, 0, 100, telegram.CommentAuthor{Name: "Ivan", Username: "bad_gateway_response"}, "caption")
+
+	got := migrateFormattedComments(t, replies)
+
+	want := []commentCall{
+		{0, "Ivan (@bad_gateway_response)\ncaption", "video-9_10,video-9_11", "tgc1_9_0"},
+		{0, "Ivan (@bad_gateway_response)", "video-9_12,video-9_13", "tgc1_9_1"},
+		{0, "Ivan (@bad_gateway_response)", "video-9_14", "tgc1_9_2"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
+	}
+}
+
+func TestMigrateMultilevelCommentThreadPreservesDirectAddressees(t *testing.T) {
+	ivan := telegram.CommentAuthor{Name: "Ivan", Username: "bad_gateway_response"}
+	alex := telegram.CommentAuthor{Name: "Alex", Username: "alex"}
+	max := telegram.CommentAuthor{Name: "Max", Username: "max"}
+	owner := telegram.CommentAuthor{}
+
+	replies := commentWithVideos(10, 3, 0, 100, ivan, "")
+	ownerReply := commentWithVideos(13, 2, 11, 101, owner, "")
+	ownerReply[0].ChannelTitle = "Тест из диалогов"
+	ownerReply[1].ChannelTitle = "Тест из диалогов"
+	replies = append(replies, ownerReply...)
+	replies = append(replies, commentWithVideos(15, 2, 14, 102, alex, "for owner")...)
+	replies = append(replies, commentWithVideos(17, 3, 16, 103, max, "for Alex")...)
+	replies = append(replies,
+		telegram.Comment{Message: telegram.Message{MessageID: 20, Text: "from Ivan"}, ReplyToID: 17, Author: ivan},
+		telegram.Comment{Message: telegram.Message{MessageID: 21, Text: "from owner"}, ReplyToID: 18},
+		telegram.Comment{Message: telegram.Message{MessageID: 22, Text: "independent"}},
+	)
+
+	got := migrateFormattedComments(t, replies)
+
+	want := []commentCall{
+		{0, "Ivan (@bad_gateway_response)", "video-9_10,video-9_11", "tgc1_9_0"},
+		{0, "Ivan (@bad_gateway_response)", "video-9_12", "tgc1_9_1"},
+		{502, "→ Ivan (@bad_gateway_response)", "video-9_13,video-9_14", "tgc2_9_0"},
+		{503, "Alex (@alex) → Тест из диалогов\nfor owner", "video-9_15,video-9_16", "tgc3_9_0"},
+		{504, "Max (@max) → Alex (@alex)\nfor Alex", "video-9_17,video-9_18", "tgc4_9_0"},
+		{504, "Max (@max) → Alex (@alex)", "video-9_19", "tgc4_9_1"},
+		{506, "Ivan (@bad_gateway_response) → Max (@max)\nfrom Ivan", "", "tgc5_9"},
+		{506, "→ Max (@max)\nfrom owner", "", "tgc6_9"},
+		{0, "independent", "", "tgc7_9"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
+	}
+}
+
+func TestMigrateCommentReplyWithNoUsernames(t *testing.T) {
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 10, Text: "question"}, Author: telegram.CommentAuthor{Name: "Max"}},
+		{Message: telegram.Message{MessageID: 11, Text: "answer"}, ReplyToID: 10, Author: telegram.CommentAuthor{Name: "Alex"}},
+	}
+
+	got := migrateFormattedComments(t, replies)
+
+	want := []commentCall{{0, "Max\nquestion", "", "tgc1_9"}, {501, "Alex → Max\nanswer", "", "tgc2_9"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
+	}
+}
+
+func TestMigrateReplyIdentifiesExactAlbumMember(t *testing.T) {
+	replies := commentWithVideos(10, 3, 0, 100, telegram.CommentAuthor{Name: "First"}, "")
+	// A member has different profile metadata. Resolve the name by message ID
+	// even though VK uses the last published ID of the combined album.
+	replies[1].Author = telegram.CommentAuthor{Name: "Mentioned", Username: "mentioned"}
+	replies = append(replies, telegram.Comment{Message: telegram.Message{MessageID: 13, Text: "answer"}, ReplyToID: 11})
+
+	got := migrateFormattedComments(t, replies)
+
+	want := []commentCall{
+		{0, "First", "video-9_10,video-9_11", "tgc1_9_0"},
+		{0, "First", "video-9_12", "tgc1_9_1"},
+		{502, "→ Mentioned (@mentioned)\nanswer", "", "tgc2_9"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
+	}
+}

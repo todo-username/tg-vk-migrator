@@ -30,57 +30,40 @@ type CommentAttachmentPartInfo struct {
 	Attachments []string // Вложения для этой части
 	GUID        string   // GUID для этой части (уникален)
 	ReplyToID   int64    // ID комментария-родителя для реплая
-	Text        string   // Текст для части (только у первой)
+	Text        string   // Подпись и, в первой части, исходный текст
 }
 
-// PlanCommentAttachmentBatches планирует разбиение вложений на части комментариев.
-// VK API позволяет максимум vkMaxAttachmentsPerComment вложений на один комментарий.
-// Первая часть содержит текст и отвечает на родительский комментарий (если есть).
-// Последующие части пустые по тексту и не имеют reply_to_comment.
-func PlanCommentAttachmentBatches(text string, attachments []string, replyToID int64, baseGUID string) []CommentAttachmentPartInfo {
+// PlanCommentAttachmentBatches splits attachments without moving a part out of its reply.
+func PlanCommentAttachmentBatches(header, text string, attachments []string, replyToID int64, baseGUID string) []CommentAttachmentPartInfo {
 	if len(attachments) == 0 {
-		// Текст-only комментарий
-		return []CommentAttachmentPartInfo{
-			{
-				PartIndex:   0,
-				GUID:        baseGUID + "_0",
-				ReplyToID:   replyToID,
-				Text:        text,
-				Attachments: nil,
-			},
-		}
+		return []CommentAttachmentPartInfo{{
+			GUID: baseGUID + "_0", ReplyToID: replyToID, Text: commentTextWithHeader(header, text),
+		}}
 	}
 
 	var parts []CommentAttachmentPartInfo
-	for i := 0; i < len(attachments); i += vkMaxAttachmentsPerComment {
-		end := i + vkMaxAttachmentsPerComment
-		if end > len(attachments) {
-			end = len(attachments)
+	for batch := range slices.Chunk(attachments, vkMaxAttachmentsPerComment) {
+		index := len(parts)
+		partText := header
+		if index == 0 {
+			partText = commentTextWithHeader(header, text)
 		}
-		batch := attachments[i:end]
-
-		// Текст только у первой части
-		partText := ""
-		if i == 0 {
-			partText = text
-		}
-
-		// ReplyToID только у первой части
-		partReplyToID := int64(0)
-		if i == 0 {
-			partReplyToID = replyToID
-		}
-
 		parts = append(parts, CommentAttachmentPartInfo{
-			PartIndex:   len(parts),
-			GUID:        baseGUID + "_" + fmt.Sprintf("%d", len(parts)),
-			ReplyToID:   partReplyToID,
-			Text:        partText,
-			Attachments: batch,
+			PartIndex: index, GUID: fmt.Sprintf("%s_%d", baseGUID, index), ReplyToID: replyToID,
+			Text: partText, Attachments: batch,
 		})
 	}
-
 	return parts
+}
+
+func commentTextWithHeader(header, text string) string {
+	if header == "" {
+		return text
+	}
+	if text == "" {
+		return header
+	}
+	return header + "\n" + text
 }
 
 // commentAttachmentFormat accepts legacy bare video IDs and preserves VK ownership.
@@ -635,7 +618,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			replyTo = parentVKID
 		}
 
-		parts := PlanCommentAttachmentBatches(text, attachments, replyTo, baseGUID)
+		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, attachments, replyTo, baseGUID)
 
 		// Check consistency BEFORE any edits. An extra VK comment (more IDs than
 		// parts) is a genuine inconsistency — surface it as an error. When there
@@ -803,18 +786,11 @@ func orderCommentsByParent(comments []*domain.Comment) ([]*domain.Comment, error
 	return ordered, nil
 }
 
-func formatCommentText(author telegram.CommentAuthor, text string) string {
-	if author.Name == "" {
-		return text
+func commentAuthorName(author telegram.CommentAuthor) string {
+	if author.Username == "" {
+		return author.Name
 	}
-	header := author.Name
-	if author.Username != "" {
-		header += " (@" + author.Username + ")"
-	}
-	if text == "" {
-		return header
-	}
-	return header + ": «" + text + "»"
+	return author.Name + " (@" + author.Username + ")"
 }
 
 func commentPollText(text string, poll *telegram.Poll) string {
@@ -1265,13 +1241,13 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			ready = attachments
 		}
 		message := commentTextWithVideoLinks(text, links)
-		if strings.TrimSpace(message) == "" && len(ready) == 0 && len(vkCommentIDs) == 0 {
+		if strings.TrimSpace(commentTextWithHeader(comment.TelegramHeader, message)) == "" && len(ready) == 0 && len(vkCommentIDs) == 0 {
 			if err := repo.MarkCompleted(ctx, comment.ID, 0, nil, nil); err != nil {
 				return err
 			}
 			continue
 		}
-		parts := PlanCommentAttachmentBatches(message, ready, replyToVKID, guid)
+		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, message, ready, replyToVKID, guid)
 		if len(vkCommentIDs) > len(parts) {
 			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID)
 		}
@@ -1323,7 +1299,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		var edit *domain.PostLinkEdit
 		if unresolved || links != "" {
-			edit = &domain.PostLinkEdit{OriginalText: comment.Text, SentText: message, Attachments: parts[0].Attachments}
+			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, comment.Text), SentText: parts[0].Text, Attachments: parts[0].Attachments}
 			if links != "" {
 				edit.VideoAttachments = attachments
 			}

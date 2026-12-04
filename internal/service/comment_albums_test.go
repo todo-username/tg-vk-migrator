@@ -29,7 +29,7 @@ func TestCommentAlbumsKeepOrderAndReplyAliases(t *testing.T) {
 	}
 	parents := albumCommentParents(albums, telegramCommentParents(replies))
 	for child, want := range map[int]int{81: 80, 85: 81, 86: 85} {
-		if got := parents[child]; got != want {
+		if got := parents[child].canonicalID; got != want {
 			t.Errorf("parent of %d = %d, want %d", child, got, want)
 		}
 	}
@@ -42,7 +42,7 @@ func TestCommentReplyUsesPublishedAlbumCanonicalID(t *testing.T) {
 	}
 	albums := groupCommentAlbums(replies)
 	albums[0].canonicalID = 81
-	if got := albumCommentParents(albums, telegramCommentParents(replies))[86]; got != 81 {
+	if got := albumCommentParents(albums, telegramCommentParents(replies))[86].canonicalID; got != 81 {
 		t.Fatalf("parent of 86 = %d, want stored album 81", got)
 	}
 }
@@ -60,7 +60,7 @@ func TestCommentAlbumFromPost4921(t *testing.T) {
 	if len(albums) != 1 || !slices.Equal(albums[0].IDs(), []int{5582, 5583, 5584, 5585, 5586, 5587, 5588}) {
 		t.Fatalf("expected the seven original photos in one comment: %+v", albums)
 	}
-	if got := albumCommentParents(albums, telegramCommentParents(replies))[5582]; got != 0 {
+	if got := albumCommentParents(albums, telegramCommentParents(replies))[5582].canonicalID; got != 0 {
 		t.Fatalf("album should be a top-level VK comment, got parent %d", got)
 	}
 }

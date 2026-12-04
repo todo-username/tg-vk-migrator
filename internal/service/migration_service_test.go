@@ -51,19 +51,17 @@ func TestCommentPollText(t *testing.T) {
 	}
 }
 
-func TestFormatCommentText(t *testing.T) {
+func TestCommentAuthorName(t *testing.T) {
 	for _, tc := range []struct {
 		author telegram.CommentAuthor
-		text   string
 		want   string
 	}{
-		{telegram.CommentAuthor{Name: "Иван Петров", Username: "ivan"}, "Привет", "Иван Петров (@ivan): «Привет»"},
-		{telegram.CommentAuthor{Name: "Иван Петров", Username: "ivan"}, "", "Иван Петров (@ivan)"},
-		{telegram.CommentAuthor{Name: "Иван Петров"}, "Привет", "Иван Петров: «Привет»"},
-		{telegram.CommentAuthor{}, "От имени группы", "От имени группы"},
+		{telegram.CommentAuthor{Name: "Иван Петров", Username: "ivan"}, "Иван Петров (@ivan)"},
+		{telegram.CommentAuthor{Name: "Иван Петров"}, "Иван Петров"},
+		{telegram.CommentAuthor{}, ""},
 	} {
-		if got := formatCommentText(tc.author, tc.text); got != tc.want {
-			t.Errorf("текст комментария = %q, ожидалось %q", got, tc.want)
+		if got := commentAuthorName(tc.author); got != tc.want {
+			t.Errorf("подпись автора = %q, ожидалось %q", got, tc.want)
 		}
 	}
 }
@@ -694,7 +692,7 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parts := PlanCommentAttachmentBatches(tt.text, tt.attachments, tt.replyToID, tt.baseGUID)
+			parts := PlanCommentAttachmentBatches("", tt.text, tt.attachments, tt.replyToID, tt.baseGUID)
 
 			if len(parts) != tt.expectedParts {
 				t.Errorf("ожидалось %d частей, получено %d", tt.expectedParts, len(parts))
@@ -721,12 +719,9 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 				}
 			}
 
-			// Проверка: ReplyToID только у первой части
 			for i, part := range parts {
-				if i == 0 && part.ReplyToID != tt.replyToID {
-					t.Errorf("в первой части ReplyToID должен быть %d, получено %d", tt.replyToID, part.ReplyToID)
-				} else if i > 0 && part.ReplyToID != 0 {
-					t.Errorf("в части %d ReplyToID должен быть 0, получено %d", i, part.ReplyToID)
+				if part.ReplyToID != tt.replyToID {
+					t.Errorf("часть %d: ReplyToID = %d, ожидалось %d", i, part.ReplyToID, tt.replyToID)
 				}
 			}
 
@@ -1346,7 +1341,7 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 
 		// План частей: 2 вложения = 1 часть (vkMaxAttachmentsPerComment = 2)
-		parts := PlanCommentAttachmentBatches("Test", []string{"video-999_888", "photo-777_666"}, 0, "test_123")
+		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "photo-777_666"}, 0, "test_123")
 
 		// Проверка: количество частей не должно превышать количество VK comment IDs
 		if len(parts) > len(existingComment.VKCommentIDs) {
@@ -1392,7 +1387,7 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 
 		// План частей: 3 вложения = 2 части (2 + 1)
-		parts := PlanCommentAttachmentBatches("Test", []string{"video-999_888", "video-888_777", "video-777_666"}, 0, "test_456")
+		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "video-888_777", "video-777_666"}, 0, "test_456")
 
 		if len(parts) != 2 {
 			t.Errorf("ожидалось 2 части для 3 вложений, получено %d", len(parts))
@@ -1473,7 +1468,14 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 
 	var existingComment *domain.Comment
 
-	mockRepo := &MockCommentRepository{}
+	mockRepo := &MockCommentRepository{
+		FindCommentParentFunc: func(_ context.Context, postID int64, sourceID int) (int64, bool, bool, error) {
+			if postID != 1 || sourceID != 100 {
+				t.Fatalf("unexpected parent lookup: %d/%d", postID, sourceID)
+			}
+			return 199, true, true, nil
+		},
+	}
 	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
 		return existingComment, nil
 	}
@@ -1530,6 +1532,13 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	var createIdx int
 	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
 		createIdx++
+		wantMedia := []string{"c,d", "e"}
+		wantGUID := []string{"tgc1_7b_1", "tgc1_7b_2"}
+		if createIdx > len(wantGUID) || groupID != 123 || postID != 456 || replyToCommentID != 199 ||
+			text != "Test → Max" || guid != wantGUID[createIdx-1] || strings.Join(attachments, ",") != wantMedia[createIdx-1] {
+			t.Fatalf("unexpected repair creation: group=%d post=%d reply=%d text=%q guid=%q attachments=%v",
+				groupID, postID, replyToCommentID, text, guid, attachments)
+		}
 		if createIdx == 1 {
 			return int64(301), nil // часть 1 создаётся успешно
 		}
@@ -1542,6 +1551,8 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		VKCommentIDs:      vkCommentIDs,
 		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча (2,2,1)
 		TelegramMessageID: 1000,
+		TelegramReplyToID: 100,
+		TelegramHeader:    "Test → Max",
 		Text:              "Test comment with attachments",
 	}
 
@@ -1603,6 +1614,9 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		t.Fatalf("ожидался 1 вызов EditComment, получено %d", len(editCallLog))
 	}
 
+	if editCallLog[0].commentID != 200 || editCallLog[0].text != "Test → Max\nTest comment with attachments" {
+		t.Fatalf("unexpected edit during repair: %+v", editCallLog[0])
+	}
 	// SaveAttachment НЕ должен быть вызван при частичном провале создания.
 	if len(saveAttachmentCalls) > 0 {
 		t.Errorf("SaveAttachment не должен быть вызван при ошибке создания части, получено %d вызовов", len(saveAttachmentCalls))
@@ -2443,7 +2457,7 @@ func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
 			attachments[j] = fmt.Sprintf("photo-%d_%d", i, j)
 		}
 
-		parts := PlanCommentAttachmentBatches("Текст комментария", attachments, 999, fmt.Sprintf("tgc_%d", i))
+		parts := PlanCommentAttachmentBatches("", "Текст комментария", attachments, 999, fmt.Sprintf("tgc_%d", i))
 		if len(parts) != expectedPartsPerComment[i] {
 			t.Errorf("комментарий %d: ожидалось %d частей, получено %d", i, expectedPartsPerComment[i], len(parts))
 			continue
@@ -2455,16 +2469,13 @@ func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
 				if part.Text != "Текст комментария" {
 					t.Errorf("комментарий %d: первая часть должна содержать текст", i)
 				}
-				if part.ReplyToID != 999 {
-					t.Errorf("комментарий %d: первая часть должна иметь replyToID=999", i)
-				}
 			} else {
 				if part.Text != "" {
 					t.Errorf("комментарий %d: часть %d не должна содержать текст", i, p)
 				}
-				if part.ReplyToID != 0 {
-					t.Errorf("комментарий %d: часть %d не должна иметь replyToID", i, p)
-				}
+			}
+			if part.ReplyToID != 999 {
+				t.Errorf("комментарий %d: часть %d должна иметь replyToID=999", i, p)
 			}
 			if len(part.Attachments) > vkMaxAttachmentsPerComment {
 				t.Errorf("комментарий %d: часть %d содержит %d вложений (> %d)", i, p, len(part.Attachments), vkMaxAttachmentsPerComment)

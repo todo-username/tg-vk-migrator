@@ -53,6 +53,7 @@ type Comment struct {
 	VKCommentIDs          []int64 // Все VK comment IDs (для разбитых комментариев)
 	VKPublicationPending  bool
 	VKRepairAttachment    string
+	TelegramHeader        string
 	Text                  string
 	CreatedAt             time.Time
 	Status                string

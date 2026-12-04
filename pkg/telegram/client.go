@@ -436,8 +436,9 @@ type CommentAuthor struct {
 
 type Comment struct {
 	Message
-	Author    CommentAuthor
-	ReplyToID int
+	Author       CommentAuthor
+	ReplyToID    int
+	ChannelTitle string
 }
 
 // GetComments читает ветку поста вместе с профилями авторов из ответа Telegram.
@@ -446,6 +447,10 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 	if err != nil {
 		return nil, err
 	}
+
+	c.channelsMu.Lock()
+	channelTitle := c.channels[ch.ChannelID].title
+	c.channelsMu.Unlock()
 
 	var result []Comment
 	offsetID := 0
@@ -460,6 +465,9 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		}
 
 		authors := commentAuthors(modified)
+		if title := authors.channels[ch.ChannelID].Name; title != "" {
+			channelTitle = title
+		}
 		raw := modified.GetMessages()
 		lowest := 0
 		for _, mc := range raw {
@@ -477,6 +485,9 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		offsetID = lowest
 	}
 
+	for i := range result {
+		result[i].ChannelTitle = channelTitle
+	}
 	sort.Slice(result, func(i, j int) bool { return result[i].MessageID < result[j].MessageID })
 	return result, nil
 }

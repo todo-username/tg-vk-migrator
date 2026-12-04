@@ -71,10 +71,10 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 		WITH stored AS (
 			INSERT INTO comments (
 				post_id, telegram_message_id, text, created_at, status, telegram_media_thread_id,
-				telegram_reply_to_id, telegram_album_ids
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+				telegram_reply_to_id, telegram_album_ids, telegram_header
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
 			ON CONFLICT (post_id, telegram_message_id) DO UPDATE
-			SET text = EXCLUDED.text, telegram_media_thread_id = EXCLUDED.telegram_media_thread_id,
+			SET text = EXCLUDED.text, telegram_header = EXCLUDED.telegram_header, telegram_media_thread_id = EXCLUDED.telegram_media_thread_id,
 			    telegram_reply_to_id = EXCLUDED.telegram_reply_to_id,
 			    vk_attachment = CASE WHEN comments.telegram_album_ids <> EXCLUDED.telegram_album_ids
 			                        THEN '' ELSE comments.vk_attachment END,
@@ -82,8 +82,8 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 			WHERE comments.status <> 'completed' AND NOT comments.vk_publication_pending
 			  AND comments.vk_media_uploads = '{}'::jsonb
 			  AND COALESCE(comments.vk_comment_id, 0) = 0 AND comments.vk_comment_ids = '[]'::jsonb
-			  AND (comments.text, comments.telegram_media_thread_id, comments.telegram_reply_to_id, comments.telegram_album_ids)
-			      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.telegram_media_thread_id, EXCLUDED.telegram_reply_to_id, EXCLUDED.telegram_album_ids)
+			  AND (comments.text, comments.telegram_header, comments.telegram_media_thread_id, comments.telegram_reply_to_id, comments.telegram_album_ids)
+			      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.telegram_header, EXCLUDED.telegram_media_thread_id, EXCLUDED.telegram_reply_to_id, EXCLUDED.telegram_album_ids)
 			RETURNING post_id, telegram_message_id, telegram_album_ids
 		)
 		DELETE FROM comments old USING stored
@@ -92,7 +92,7 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 		  AND COALESCE(old.vk_comment_id, 0) = 0 AND old.vk_comment_ids = '[]'::jsonb
 		  AND stored.telegram_album_ids @> jsonb_build_array(old.telegram_message_id)`,
 		comment.PostID, comment.TelegramMessageID, comment.Text, comment.CreatedAt, comment.Status,
-		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album)
+		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album, comment.TelegramHeader)
 	return err
 }
 
@@ -135,7 +135,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	}
 	query := `
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
-			   text, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
+			   text, telegram_header, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
 			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending
 		FROM comments
@@ -159,6 +159,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			&comment.TelegramMessageID,
 			&comment.VKCommentID,
 			&comment.Text,
+			&comment.TelegramHeader,
 			&comment.Status,
 			&comment.ErrorMessage,
 			&comment.RetryCount,
@@ -290,12 +291,12 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	var vkCommentIDsJSON, albumJSON []byte
 
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids, vk_repair_attachment,
+		SELECT id, vk_comment_id, text, telegram_header, vk_attachment, vk_comment_ids, vk_repair_attachment,
 		       telegram_message_id, telegram_reply_to_id, vk_publication_pending, telegram_album_ids FROM comments
 		WHERE post_id = $1 AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
 		  AND status = 'completed' AND vk_comment_id > 0 AND vk_attachment LIKE $3
 		ORDER BY (telegram_message_id = $2) DESC, id LIMIT 1`, postID, messageID, "%"+attachmentType+"%").
-		Scan(&id, &vkCommentID, &comment.Text, &comment.VKAttachment, &vkCommentIDsJSON,
+		Scan(&id, &vkCommentID, &comment.Text, &comment.TelegramHeader, &comment.VKAttachment, &vkCommentIDsJSON,
 			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending, &albumJSON)
 	if err == sql.ErrNoRows {
 		return nil, nil

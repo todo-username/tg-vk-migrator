@@ -74,13 +74,30 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
-	parts := PlanCommentAttachmentBatches(comment.Text, existingAttachments, 0, guid)
+	mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
+	text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
+	if err != nil {
+		return err
+	}
+	parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, existingAttachments, 0, guid)
 	if len(vkCommentIDs) > len(parts) {
 		return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d)", len(vkCommentIDs), len(parts))
 	}
 
 	updatedAttachment := strings.Join(existingAttachments, ",")
 	if len(vkCommentIDs) < len(parts) {
+		if comment.TelegramReplyToID > 0 {
+			parent, known, complete, err := repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
+			if err != nil {
+				return fmt.Errorf("find parent of Telegram comment %d: %w", comment.TelegramMessageID, err)
+			}
+			if !known || !complete {
+				return fmt.Errorf("Telegram comment %d is waiting for parent %d", comment.TelegramMessageID, comment.TelegramReplyToID)
+			}
+			for i := range parts {
+				parts[i].ReplyToID = parent
+			}
+		}
 		if err := checkCommentChronology(ctx, repo, post.ID, comment); err != nil {
 			return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d): %w", len(parts), len(vkCommentIDs), err)
 		}
@@ -109,7 +126,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	// Save the repaired attachments back to DB
-	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, comment.Text, ""); err != nil {
+	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, parts[0].Text, ""); err != nil {
 		return err
 	}
 
