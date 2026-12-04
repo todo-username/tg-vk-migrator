@@ -15,6 +15,7 @@ type Post struct {
 	Carousel          bool
 	VKGroupID         int64
 	VKPostID          int64
+	VKPollAttachment  string
 	Text              string
 	MediaType         string
 	MediaCount        int
@@ -69,6 +70,7 @@ type Poll struct {
 	Options       []string `json:"options"`
 	AllowMultiple bool     `json:"allow_multiple"`
 	Anonymous     bool     `json:"anonymous"`
+	EndDate       int64    `json:"end_date,omitempty"`
 }
 
 const (

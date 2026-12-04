@@ -315,3 +315,35 @@ func TestDocumentTypeUsesTelegramAnimationMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertPollDeadline(t *testing.T) {
+	const created = 1800000000
+	for _, tc := range []struct {
+		name         string
+		date, period int
+		want         int64
+	}{
+		{name: "unlimited"},
+		{name: "relative", period: 120, want: created + 120},
+		{name: "absolute takes precedence", date: created + 60, period: 120, want: created + 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange.
+			var poll tg.Poll
+			if tc.period > 0 {
+				poll.SetClosePeriod(tc.period)
+			}
+			if tc.date > 0 {
+				poll.SetCloseDate(tc.date)
+			}
+
+			// Act.
+			message := convertMessage(&tg.Message{Date: created, Media: &tg.MessageMediaPoll{Poll: poll}})
+
+			// Assert.
+			if message.Poll == nil || message.Poll.EndDate != tc.want {
+				t.Fatalf("poll = %+v, want end date %d", message.Poll, tc.want)
+			}
+		})
+	}
+}

@@ -97,7 +97,9 @@ type VKClient interface {
 	UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	DocumentAccessKey(ctx context.Context, id string) (string, error)
 	UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
-	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
+	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error)
+	CheckPoll(ctx context.Context, groupID int64, attachment string, question string, options []string, multiple, anonymous bool, endDate int64) error
+	VerifyWallPoll(ctx context.Context, groupID, postID int64, attachment string) error
 	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error)
 	CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error)
 	CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
@@ -291,6 +293,7 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 					Options:       msg.Poll.Options,
 					AllowMultiple: msg.Poll.AllowMultiple,
 					Anonymous:     msg.Poll.Anonymous,
+					EndDate:       msg.Poll.EndDate,
 				}
 			}
 		}
@@ -862,6 +865,12 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		post.VKPostID = id
 	}
 
+	if post.VKPollAttachment != "" || post.Poll != nil {
+		if err := s.vkClient.VerifyWallPoll(ctx, post.VKGroupID, post.VKPostID, post.VKPollAttachment); err != nil {
+			return fail(err)
+		}
+	}
+
 	ids, err := s.commentMessageIDs(ctx, post)
 	if err != nil {
 		return fail(err)
@@ -921,6 +930,11 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 		pollAttachment, err := s.preparePoll(ctx, s.postRepo, post)
 		if err != nil {
 			return 0, nil, fmt.Errorf("failed to create poll: %w", err)
+		}
+		post.VKPollAttachment = pollAttachment
+		poll := post.Poll
+		if err := s.vkClient.CheckPoll(ctx, post.VKGroupID, pollAttachment, poll.Question, poll.Options, poll.AllowMultiple, poll.Anonymous, poll.EndDate); err != nil {
+			return 0, nil, err
 		}
 		attachments = append(attachments, pollAttachment)
 	}

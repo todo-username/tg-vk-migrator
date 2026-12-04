@@ -845,7 +845,7 @@ type MockVKClient struct {
 	UploadPhotoFunc              func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideoFunc              func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadDocumentFunc           func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
-	CreatePollFunc               func(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
+	CreatePollFunc               func(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error)
 	PrepareCommentVideosFunc     func(ctx context.Context, attachments []string) ([]string, error)
 	CheckCommentVideosFunc       func(ctx context.Context, attachments, published []string) ([]string, error)
 	CommentWithOnlyVideoLinkFunc func(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
@@ -938,9 +938,9 @@ func (m *MockVKClient) CheckWallPost(ctx context.Context, groupID, postID int64)
 	return nil
 }
 
-func (m *MockVKClient) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error) {
+func (m *MockVKClient) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
 	if m.CreatePollFunc != nil {
-		return m.CreatePollFunc(ctx, groupID, question, options, multiple, anonymous)
+		return m.CreatePollFunc(ctx, groupID, question, options, multiple, anonymous, endDate)
 	}
 	return "", nil
 }
@@ -2531,4 +2531,12 @@ func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
 	if totalAttachments != 14 {
 		t.Errorf("контрольный сценарий: ожидалось 14 вложений, получено %d", totalAttachments)
 	}
+}
+
+func (*MockVKClient) CheckPoll(context.Context, int64, string, string, []string, bool, bool, int64) error {
+	return nil
+}
+
+func (*MockVKClient) VerifyWallPoll(context.Context, int64, int64, string) error {
+	return nil
 }

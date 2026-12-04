@@ -49,7 +49,7 @@ func TestPreparePollReusesResultOrStopsOnRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &pollState{saveFailures: tc.failures}
 			calls := 0
-			client := &MockVKClient{CreatePollFunc: func(context.Context, int64, string, []string, bool, bool) (string, error) {
+			client := &MockVKClient{CreatePollFunc: func(context.Context, int64, string, []string, bool, bool, int64) (string, error) {
 				calls++
 				return "poll-9_42", nil
 			}}
@@ -74,7 +74,7 @@ func TestPreparePollReleasesReservationOnCancellationBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	repo := &pollState{onBegin: cancel}
-	svc := &MigrationService{vkClient: &MockVKClient{CreatePollFunc: func(context.Context, int64, string, []string, bool, bool) (string, error) {
+	svc := &MigrationService{vkClient: &MockVKClient{CreatePollFunc: func(context.Context, int64, string, []string, bool, bool, int64) (string, error) {
 		t.Fatal("called VK after cancellation")
 		return "", nil
 	}}}

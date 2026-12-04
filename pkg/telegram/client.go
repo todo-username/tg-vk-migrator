@@ -76,6 +76,7 @@ type Poll struct {
 	Options       []string `json:"options"`
 	AllowMultiple bool     `json:"allow_multiple"`
 	Anonymous     bool     `json:"anonymous"`
+	EndDate       int64    `json:"end_date,omitempty"`
 }
 
 // DownloadedFile — содержимое файла и метаданные, нужные для загрузки в VK.
@@ -657,7 +658,12 @@ func convertMessage(m *tg.Message) Message {
 			answer := ans.GetText()
 			options = append(options, renderText(answer.Text, answer.Entities))
 		}
+		endDate, hasEndDate := poll.GetCloseDate()
+		if period, ok := poll.GetClosePeriod(); !hasEndDate && ok && period > 0 {
+			endDate = m.Date + period
+		}
 		message.Poll = &Poll{
+			EndDate:       int64(endDate),
 			Question:      renderText(poll.Question.Text, poll.Question.Entities),
 			Options:       options,
 			AllowMultiple: poll.MultipleChoice,

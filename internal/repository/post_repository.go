@@ -23,7 +23,7 @@ func NewPostRepository(db *sql.DB) *PostRepository {
 const postColumns = `
 	id, telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
 	COALESCE(vk_post_id, 0), COALESCE(text, ''), COALESCE(media_type, ''),
-	COALESCE(media_count, 0), COALESCE(has_poll, FALSE), COALESCE(poll_data, ''),
+	COALESCE(media_count, 0), COALESCE(has_poll, FALSE), COALESCE(poll_data, ''), vk_poll_attachment,
 	created_at, status, COALESCE(error_message, ''), COALESCE(retry_count, 0), retry_after
 `
 
@@ -47,6 +47,7 @@ func scanPost(row rowScanner) (*domain.Post, error) {
 		&post.MediaCount,
 		&post.HasPoll,
 		&pollData,
+		&post.VKPollAttachment,
 		&post.CreatedAt,
 		&post.Status,
 		&post.ErrorMessage,

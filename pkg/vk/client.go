@@ -181,6 +181,15 @@ func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, att
 		builder.Params["primary_attachments_mode"] = mode
 	}
 
+	for _, attachment := range attachments {
+		if strings.HasPrefix(attachment, "poll") {
+			c.log.Info("Submitting VK wall post with poll", "owner_id", -groupID,
+				"from_group", true, "v", c.api.Version, "poll_attachment", attachment,
+				"attachment_count", len(attachments), "has_message", text != "", "has_guid", guid != "")
+			break
+		}
+	}
+
 	response, err := c.api.WallPost(builder.Params.WithContext(ctx))
 	if err != nil {
 		return 0, fmt.Errorf("failed to create post: %w", err)
@@ -556,7 +565,7 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 }
 
 // CreatePoll создаёт опрос в сообществе и возвращает вложение вида poll{owner}_{id}.
-func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error) {
+func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
 	answers, err := json.Marshal(options)
 	if err != nil {
 		return "", fmt.Errorf("failed to encode poll answers: %w", err)
@@ -568,6 +577,9 @@ func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string,
 	builder.AddAnswers(string(answers))
 	builder.IsMultiple(multiple)
 	builder.IsAnonymous(anonymous)
+	if endDate > 0 {
+		builder.Params["end_date"] = endDate
+	}
 
 	poll, err := c.api.PollsCreate(builder.Params.WithContext(ctx))
 	if err != nil {

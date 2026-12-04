@@ -160,7 +160,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 
 	t.Run("a saved poll remains bound to the imported question", func(t *testing.T) {
 		post := &domain.Post{TelegramChannelID: -123, VKGroupID: 9, TelegramMessageID: 20,
-			Poll: &domain.Poll{Question: "original"}, HasPoll: true, CreatedAt: time.Now(), Status: domain.StatusPending}
+			Poll: &domain.Poll{Question: "original", EndDate: 2100000000}, HasPoll: true, CreatedAt: time.Now(), Status: domain.StatusPending}
 		if err := postRepo.CreateWithMedia(ctx, post, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +181,8 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := postRepo.GetByTelegramMessage(ctx, -123, 9, 20)
-		if err != nil || stored.Poll == nil || stored.Poll.Question != "original" {
+		if err != nil || stored.Poll == nil || stored.Poll.Question != "original" ||
+			stored.Poll.EndDate != 2100000000 || stored.VKPollAttachment != "poll-9_43" {
 			t.Fatalf("stored post=%+v error=%v", stored, err)
 		}
 		id, err := postRepo.BeginPoll(ctx, post.ID)
