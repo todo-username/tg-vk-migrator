@@ -1,0 +1,165 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/telegram-vk-migrator/internal/domain"
+)
+
+func TestRecoveryOnIsolatedPostgres(t *testing.T) {
+	socket := os.Getenv("TG_VK_TEST_POSTGRES_SOCKET")
+	if socket == "" {
+		t.Skip("requires temporary PostgreSQL socket in TG_VK_TEST_POSTGRES_SOCKET")
+	}
+	if !strings.HasPrefix(socket, filepath.Join(os.TempDir(), "tg-vk-audit-")) || filepath.Clean(socket) != socket || strings.ContainsAny(socket, " \t\r\n'\\") {
+		t.Fatal("expected a Unix socket directory under a tg-vk-audit-* temporary directory")
+	}
+	db, err := sql.Open("pgx", fmt.Sprintf("host=%s dbname=tg_vk_audit user=postgres sslmode=disable", socket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(8)
+	var database, listenAddresses string
+	if err := db.QueryRowContext(t.Context(), "SELECT current_database(), current_setting('listen_addresses')").Scan(&database, &listenAddresses); err != nil {
+		t.Fatal(err)
+	}
+	if database != "tg_vk_audit" || listenAddresses != "" {
+		t.Fatalf("expected isolated Unix-only test database, got %q with listen_addresses=%q", database, listenAddresses)
+	}
+	if err := RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	postRepo := NewPostRepository(db)
+	var postID int64
+	if err := db.QueryRowContext(ctx, `
+  INSERT INTO posts (telegram_channel_id,telegram_message_id,vk_group_id,status,created_at)
+  VALUES (-123,10,9,'processing',now()) RETURNING id`).Scan(&postID); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("concurrent poll reservation and saved ID", func(t *testing.T) {
+		results := make(chan error, 2)
+		var workers sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			workers.Go(func() { _, err := postRepo.BeginPoll(ctx, postID); results <- err })
+		}
+		workers.Wait()
+		close(results)
+		claimed := 0
+		for err := range results {
+			if err == nil {
+				claimed++
+			}
+		}
+		if claimed != 1 {
+			t.Fatalf("claimed %d times", claimed)
+		}
+		if err := postRepo.SavePoll(ctx, postID, "poll-9_42"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewPostRepository(db).BeginPoll(ctx, postID)
+		if err != nil || got != "poll-9_42" {
+			t.Fatalf("poll=%q error=%v", got, err)
+		}
+	})
+
+	t.Run("a saved poll remains bound to the imported question", func(t *testing.T) {
+		post := &domain.Post{TelegramChannelID: -123, VKGroupID: 9, TelegramMessageID: 20,
+			Poll: &domain.Poll{Question: "original"}, HasPoll: true, CreatedAt: time.Now(), Status: domain.StatusPending}
+		if err := postRepo.CreateWithMedia(ctx, post, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := postRepo.MarkProcessing(ctx, post.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := postRepo.BeginPoll(ctx, post.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := postRepo.SavePoll(ctx, post.ID, "poll-9_43"); err != nil {
+			t.Fatal(err)
+		}
+		if err := postRepo.MarkFailed(ctx, post.ID, "wall unavailable", nil); err != nil {
+			t.Fatal(err)
+		}
+		post.Poll.Question = "edited"
+		if err := postRepo.CreateWithMedia(ctx, post, nil); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := postRepo.GetByTelegramMessage(ctx, -123, 9, 20)
+		if err != nil || stored.Poll == nil || stored.Poll.Question != "original" {
+			t.Fatalf("stored post=%+v error=%v", stored, err)
+		}
+		id, err := postRepo.BeginPoll(ctx, post.ID)
+		if err != nil || id != "poll-9_43" {
+			t.Fatalf("poll=%q error=%v", id, err)
+		}
+	})
+
+	t.Run("lookup album comment by member and acquire advisory lock", func(t *testing.T) {
+		comments := NewCommentRepository(db)
+		var commentID int64
+		if err := db.QueryRowContext(ctx, `
+   INSERT INTO comments (post_id,telegram_message_id,created_at,status,text,vk_comment_id,vk_comment_ids,telegram_album_ids,vk_attachment)
+   VALUES ($1,11,now(),'completed','caption',40,'[40,41]','[11,12,13]','photo-9_7,photo-9_8,video-9_9') RETURNING id`, postID).Scan(&commentID); err != nil {
+			t.Fatal(err)
+		}
+		row, err := comments.GetPublishedCommentWithAttachment(ctx, postID, 13, "video")
+		if err != nil || row == nil || row.ID != commentID || len(row.TelegramAlbumIDs) != 3 {
+			t.Fatalf("album=%+v error=%v", row, err)
+		}
+		_, unlock, err := comments.LockPost(ctx, postID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lockCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+		defer cancel()
+		_, otherUnlock, blockedErr := comments.LockPost(lockCtx, postID)
+		if otherUnlock != nil {
+			otherUnlock()
+		}
+		unlock()
+		if blockedErr == nil {
+			t.Fatal("second connection acquired the same advisory lock")
+		}
+		retryCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		_, release, err := comments.LockPost(retryCtx, postID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	})
+
+	t.Run("avatar pending survives repository restart", func(t *testing.T) {
+		avatars := NewAvatarRepository(db)
+		if err := avatars.BeginAvatarUpload(ctx, "group", 9, 12, 54); err != nil {
+			t.Fatal(err)
+		}
+		restarted := NewAvatarRepository(db)
+		if err := restarted.BeginAvatarUpload(ctx, "group", 9, 12, 54); err == nil {
+			t.Fatal("reclaimed unresolved avatar")
+		}
+		if err := avatars.Save(ctx, "group", 9, 12, 54); err != nil {
+			t.Fatal(err)
+		}
+		got, err := restarted.IsCurrent(ctx, "group", 9, 12, 54)
+		if err != nil || !got {
+			t.Fatalf("current=%t error=%v", got, err)
+		}
+		if err := restarted.BeginAvatarUpload(ctx, "group", 9, 12, 55); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

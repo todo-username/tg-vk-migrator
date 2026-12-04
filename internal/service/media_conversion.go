@@ -56,7 +56,7 @@ func animationAsMP4(ctx context.Context, data []byte) ([]byte, error) {
 }
 
 func prepareStoryMedia(ctx context.Context, video bool, data []byte) ([]byte, error) {
-	const portrait = "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1"
+	const portrait = "scale=w='max(2,trunc(min(720,1280*dar)/2)*2)':h='max(2,trunc(min(1280,720/dar)/2)*2)',pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1"
 	if video {
 		return convertMedia(ctx, data, ".mp4", []string{"-format_whitelist", "mov,matroska,webm"},
 			[]string{"-map", "0:v:0", "-map", "0:a:0?", "-vf", portrait + ",fps=30",

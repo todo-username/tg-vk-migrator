@@ -30,7 +30,7 @@ var ErrDocumentUploadDenied = errors.New("VK denied access to the document uploa
 
 func IsDocumentFormatRejected(err error) bool {
 	var uploadErr *api.UploadError
-	return errors.As(err, &uploadErr) && uploadErr.Err != "" && uploadErr.Err != "no_file_no_tmp_dir"
+	return errors.As(err, &uploadErr) && (uploadErr.Err == "wrong_mp3_file" || uploadErr.Err == "wrong_m4a_file")
 }
 
 // TokenProvider выдаёт актуальный access token VK.
@@ -65,6 +65,20 @@ func NewClient(tokens TokenProvider, rateLimiter *ratelimiter.RateLimiter, log l
 	return client
 }
 
+var errPublicationNotSent = errors.New("VK publication request was not sent")
+
+func publicationPreflightError(method string, err error) error {
+	switch method {
+	case "wall.post", "wall.createComment", "stories.save", "polls.create",
+		"video.save", "photos.getWallUploadServer", "docs.getWallUploadServer",
+		"stories.getPhotoUploadServer", "stories.getVideoUploadServer",
+		"photos.getOwnerPhotoUploadServer", "photos.getChatUploadServer":
+		return fmt.Errorf("%w: %w", errPublicationNotSent, err)
+	default:
+		return err
+	}
+}
+
 func (c *Client) request(method string, params ...api.Params) (api.Response, error) {
 	ctx := context.Background()
 	for _, param := range params {
@@ -74,13 +88,16 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	}
 	token, err := c.tokens.AccessToken(ctx)
 	if err != nil {
-		return api.Response{}, fmt.Errorf("vk token: %w", err)
+		return api.Response{}, publicationPreflightError(method, fmt.Errorf("vk token: %w", err))
 	}
 	last := params[len(params)-1]
 	var resp api.Response
 	refreshed := false
 	for attempt := 0; ; attempt++ {
 		if err := c.rateLimiter.Wait(ctx); err != nil {
+			if attempt == 0 {
+				err = publicationPreflightError(method, err)
+			}
 			return resp, err
 		}
 		last["access_token"] = token
@@ -111,11 +128,14 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	}
 }
 
-// PublicationRejected reports a VK response that explicitly rejected the request.
+// PublicationRejected reports that VK rejected the operation or the request was never sent.
 func PublicationRejected(err error) bool {
-	return errors.Is(err, api.ErrAuth) || errors.Is(err, api.ErrPermission) ||
+	return errors.Is(err, errPublicationNotSent) || errors.Is(err, api.ErrAuth) || errors.Is(err, api.ErrPermission) ||
 		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrParam) ||
-		errors.Is(err, api.ErrTooMany) || errors.Is(err, api.ErrFlood)
+		errors.Is(err, api.ErrTooMany) || errors.Is(err, api.ErrFlood) ||
+		errors.Is(err, api.ErrWallAccessAddReply) || errors.Is(err, api.ErrWallAccessReplies) ||
+		errors.Is(err, api.ErrWallLinksForbidden) || errors.Is(err, api.ErrWallReplyOwnerFlood) ||
+		errors.Is(err, api.ErrWallAddPost) || errors.Is(err, api.ErrPollsAccess)
 }
 
 // CreatePost публикует пост на стене сообщества. guid защищает от повторной
@@ -487,6 +507,9 @@ func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string,
 		return "", fmt.Errorf("failed to create poll: %w", err)
 	}
 
+	if poll.ID <= 0 || poll.OwnerID != int(-groupID) {
+		return "", errors.New("VK did not confirm a poll ID in the target community")
+	}
 	attachment := fmt.Sprintf("poll%d_%d", poll.OwnerID, poll.ID)
 	c.log.Info("Poll created in VK", "attachment", attachment)
 	return attachment, nil

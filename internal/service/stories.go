@@ -71,7 +71,11 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 		if err != nil {
 			return 0, fmt.Errorf("prepare Telegram story %d: %w", storyID, err)
 		}
-		if err := s.storyRepo.BeginStoryUpload(ctx, channelID, groupID, storyID); err != nil {
+		if err := reserveVKOperation(ctx,
+			func(ctx context.Context) error { return s.storyRepo.BeginStoryUpload(ctx, channelID, groupID, storyID) },
+			func(ctx context.Context) error {
+				return s.storyRepo.CancelStoryUpload(ctx, channelID, groupID, storyID)
+			}); err != nil {
 			return 0, err
 		}
 		uploadResult, err = s.vkClient.UploadStoryMedia(ctx, groupID, data, file.Type == domain.MediaTypeVideo)
@@ -93,7 +97,13 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := s.storyRepo.BeginStoryPublication(ctx, channelID, groupID, storyID); err != nil {
+	if err := reserveVKOperation(ctx,
+		func(ctx context.Context) error {
+			return s.storyRepo.BeginStoryPublication(ctx, channelID, groupID, storyID)
+		},
+		func(ctx context.Context) error {
+			return s.storyRepo.CancelStoryPublication(ctx, channelID, groupID, storyID)
+		}); err != nil {
 		return 0, err
 	}
 	vkStoryID, err := s.vkClient.PublishStory(ctx, groupID, uploadResult)

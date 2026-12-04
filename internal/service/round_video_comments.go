@@ -13,8 +13,12 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	if err != nil || comment == nil {
 		return err
 	}
+	return s.repairRoundVideoAttachments(ctx, repo, post, comment, -1)
+}
+
+func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment, position int) error {
 	if comment.VKPublicationPending {
-		return fmt.Errorf("comment %d has an unresolved VK publication", messageID)
+		return fmt.Errorf("comment %d has an unresolved VK publication", comment.TelegramMessageID)
 	}
 
 	attachmentList := comment.VKAttachment
@@ -28,8 +32,8 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 
 	// Extract video attachments from existing ones
 	var videoAttachments []string
-	for _, att := range existingAttachments {
-		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+	for i, att := range existingAttachments {
+		if (position < 0 || position == i) && (strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip")) {
 			videoAttachments = append(videoAttachments, att)
 		}
 	}
@@ -63,7 +67,7 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	// Replace videos at their original positions.
 	videoIdx := 0
 	for i, att := range existingAttachments {
-		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
+		if (position < 0 || position == i) && (strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip")) {
 			existingAttachments[i] = preparedVideos[videoIdx]
 			videoIdx++
 		}
@@ -95,6 +99,9 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 
 	// Edit each VK comment with the appropriate attachment batches
 	for i, vkID := range vkCommentIDs {
+		if position >= 0 && position/vkMaxAttachmentsPerComment != i {
+			continue
+		}
 		part := parts[i]
 		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)

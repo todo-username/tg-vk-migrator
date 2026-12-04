@@ -236,3 +236,33 @@ func TestCommentWithOnlyVideoLink(t *testing.T) {
 		t.Fatalf("comment with an attachment must be left alone: link = %q, error = %v", link, err)
 	}
 }
+
+func TestCreateCommentCancellationBeforeRateLimitDoesNotReachVK(t *testing.T) {
+	client := newTestClient(t, StaticToken("token"), func(http.ResponseWriter, *http.Request) {
+		t.Error("canceled comment reached VK")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := client.CreateComment(ctx, 9, 42, 0, "caption", "guid")
+
+	if !errors.Is(err, context.Canceled) || !PublicationRejected(err) {
+		t.Fatalf("preflight cancellation = %v", err)
+	}
+}
+
+func TestUploadDocumentUnknownErrorIsNotAFormatRejection(t *testing.T) {
+	client := newTestClient(t, StaticToken("token"), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/method/docs.getWallUploadServer" {
+			writeJSON(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload"}}`, r.Host))
+			return
+		}
+		writeJSON(w, `{"error":"internal_error"}`)
+	})
+
+	_, _, err := client.UploadDocument(t.Context(), 9, []byte("ID3"), "audio.mp3")
+
+	if err == nil || IsDocumentFormatRejected(err) {
+		t.Fatalf("unknown result classified as a format rejection: %v", err)
+	}
+}

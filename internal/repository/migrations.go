@@ -40,6 +40,8 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS grouped_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS carousel BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_poll_attachment TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_poll_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS poll_data TEXT`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_checked_at TIMESTAMPTZ`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS comments_read_at TIMESTAMPTZ`,
@@ -172,6 +174,7 @@ func RunMigrations(db *sql.DB) error {
 			source_photo_id BIGINT NOT NULL,
 			PRIMARY KEY (target_kind, target_id)
 		)`,
+		`ALTER TABLE avatars ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 	}
 
 	for i, migration := range migrations {

@@ -268,15 +268,16 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	var id int64
 	var vkCommentID int64
 	var comment domain.Comment
-	var vkCommentIDsJSON []byte
+	var vkCommentIDsJSON, albumJSON []byte
 
 	err := r.db.QueryRowContext(ctx, `
 		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids, vk_repair_attachment,
-		       telegram_message_id, telegram_reply_to_id, vk_publication_pending FROM comments
-		WHERE post_id = $1 AND telegram_message_id = $2 AND status = 'completed'
-		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, "%"+attachmentType+"%").
+		       telegram_message_id, telegram_reply_to_id, vk_publication_pending, telegram_album_ids FROM comments
+		WHERE post_id = $1 AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
+		  AND status = 'completed' AND vk_comment_id > 0 AND vk_attachment LIKE $3
+		ORDER BY (telegram_message_id = $2) DESC, id LIMIT 1`, postID, messageID, "%"+attachmentType+"%").
 		Scan(&id, &vkCommentID, &comment.Text, &comment.VKAttachment, &vkCommentIDsJSON,
-			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending)
+			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending, &albumJSON)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -293,6 +294,10 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	// Backward compatibility: if vk_comment_ids is empty, use vk_comment_id
 	if len(vkCommentIDs) == 0 && vkCommentID > 0 {
 		vkCommentIDs = []int64{vkCommentID}
+	}
+
+	if err := json.Unmarshal(albumJSON, &comment.TelegramAlbumIDs); err != nil {
+		return nil, fmt.Errorf("read album for comment %d: %w", id, err)
 	}
 
 	comment.ID = id

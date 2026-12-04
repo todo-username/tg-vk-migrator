@@ -4,9 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
+
+type avatarRepository interface {
+	IsCurrent(context.Context, string, int64, int64, int64) (bool, error)
+	BeginAvatarUpload(context.Context, string, int64, int64, int64) error
+	CancelAvatarUpload(context.Context, string, int64) error
+	Save(context.Context, string, int64, int64, int64) error
+}
 
 func (s *MigrationService) SyncAvatars(ctx context.Context) error {
 	var result error
@@ -54,12 +62,27 @@ func (s *MigrationService) syncAvatar(ctx context.Context, kind string, sourceID
 	if err != nil {
 		return err
 	}
-	if err := set(ctx, targetID, image); err != nil {
-		return fmt.Errorf("set VK %s %d avatar: %w", kind, targetID, err)
-	}
-	if err := s.avatarRepo.Save(ctx, kind, targetID, sourceID, avatar.PhotoID); err != nil {
+	cancelUpload := func(ctx context.Context) error { return s.avatarRepo.CancelAvatarUpload(ctx, kind, targetID) }
+	if err := reserveVKOperation(ctx, func(ctx context.Context) error {
+		return s.avatarRepo.BeginAvatarUpload(ctx, kind, targetID, sourceID, avatar.PhotoID)
+	}, cancelUpload); err != nil {
 		return err
 	}
+	err = set(ctx, targetID, image)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err != nil {
+		if uploadRejected(err) {
+			err = errors.Join(err, cancelUpload(saveCtx))
+		}
+		return fmt.Errorf("set VK %s %d avatar: %w", kind, targetID, err)
+	}
+	if err := s.retryOperation(saveCtx, func() error {
+		return s.avatarRepo.Save(saveCtx, kind, targetID, sourceID, avatar.PhotoID)
+	}); err != nil {
+		return fmt.Errorf("save installed VK %s %d avatar for Telegram photo %d: %w", kind, targetID, avatar.PhotoID, err)
+	}
+
 	s.log.Info("Avatar migrated", "telegram_source_id", sourceID, "vk_target_type", kind, "vk_target_id", targetID)
 	return nil
 }

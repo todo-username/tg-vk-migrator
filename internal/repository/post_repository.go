@@ -163,6 +163,9 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		    retry_after = CASE WHEN COALESCE(posts.text, '') = '' AND COALESCE(posts.media_count, 0) = 0
 		                        AND posts.poll_data IS NULL AND EXCLUDED.status = 'pending' THEN NULL ELSE posts.retry_after END
 		WHERE COALESCE(posts.vk_post_id, 0) = 0 AND posts.status NOT IN ('processing', 'skipped')
+		  AND NOT posts.vk_publication_pending
+		  AND (posts.poll_data IS NOT DISTINCT FROM EXCLUDED.poll_data
+		       OR (posts.vk_poll_attachment = '' AND NOT posts.vk_poll_pending))
 		  AND (posts.text, posts.carousel, posts.media_type, posts.media_count, posts.has_poll, posts.poll_data)
 		      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.carousel, EXCLUDED.media_type, EXCLUDED.media_count, EXCLUDED.has_poll, EXCLUDED.poll_data)
 		RETURNING id

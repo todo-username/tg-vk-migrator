@@ -22,7 +22,7 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 		if started {
 			return nil
 		}
-		if err := begin(ctx); err != nil {
+		if err := reserveVKOperation(ctx, begin, cancelUpload); err != nil {
 			return err
 		}
 		started = true
@@ -60,4 +60,21 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 			return repo.SaveCommentMediaUpload(ctx, commentID, slot, kind+id)
 		})
 	return kind + id, err
+}
+
+// reserveVKOperation releases a reservation when cancellation is observed
+// before handing the operation to the VK client.
+func reserveVKOperation(ctx context.Context, begin, release func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := begin(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return errors.Join(err, release(saveCtx))
+	}
+	return nil
 }

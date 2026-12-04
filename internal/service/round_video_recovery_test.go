@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
@@ -34,7 +35,7 @@ func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
 	}
 	creates := 0
 	var edits []int64
-	svc := &MigrationService{vkClient: &MockVKClient{
+	svc := &MigrationService{cfg: &config.Config{}, vkClient: &MockVKClient{
 		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, attachments ...string) (int64, error) {
 			creates++
 			if groupID != 9 || postID != 42 || reply != 0 || text != "" || guid == "" || !slices.Equal(attachments, []string{"photo-9_9"}) {
