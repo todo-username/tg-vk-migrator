@@ -69,6 +69,9 @@ func (m pollHTTPMedia) GetByPostID(context.Context, int64) ([]*domain.Media, err
 func TestMigratePollHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		text      string
+		wantText  string
+		noPoll    bool
 		anonymous bool
 		multiple  bool
 		media     bool
@@ -77,15 +80,17 @@ func TestMigratePollHTTP(t *testing.T) {
 		saved     bool
 		want      []string
 	}{
-		{name: "public", want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
-		{name: "anonymous", anonymous: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
-		{name: "multiple and timed with photo", multiple: true, media: true, endDate: 2100000000, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
-		{name: "error 100 with saved poll and restart", first: "reject wall", saved: true,
+		{name: "public without text", wantText: "Опрос", want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "anonymous with whitespace", text: " \t\n\u00a0", wantText: "Опрос", anonymous: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "multiple and timed with photo and caption", text: "  Выберите ответ.\nСпасибо!  ", wantText: "  Выберите ответ.\nСпасибо!  ", multiple: true, media: true, endDate: 2100000000, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "ordinary photo without text", noPoll: true, media: true, want: []string{"wall.post"}},
+		{name: "ordinary post with text", noPoll: true, text: "Обычная запись", wantText: "Обычная запись", want: []string{"wall.post"}},
+		{name: "error 100 with saved poll and restart", wantText: "Опрос", first: "reject wall", saved: true,
 			want: []string{"polls.getById", "wall.post", "polls.getById", "wall.post", "wall.getById"}},
-		{name: "wrong poll on published wall post and restart", first: "wrong poll",
+		{name: "wrong poll on published wall post and restart", wantText: "Опрос", first: "wrong poll",
 			want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById", "wall.getById"}},
 		{name: "unknown polls.create", first: "lose poll response", want: []string{"polls.create"}},
-		{name: "unknown wall.post", first: "lose wall response", want: []string{"polls.create", "polls.getById", "wall.post"}},
+		{name: "unknown wall.post", wantText: "Опрос", first: "lose wall response", want: []string{"polls.create", "polls.getById", "wall.post"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Arrange.
@@ -100,9 +105,15 @@ func TestMigratePollHTTP(t *testing.T) {
 			log := &audioUploadLog{}
 			media := pollHTTPMedia{}
 			wantAttachments := attachment
+			if tc.noPoll {
+				wantAttachments = ""
+			}
 			if tc.media {
 				media.items = []*domain.Media{{Status: domain.StatusCompleted, VKAttachmentType: "photo", VKAttachmentID: "-9_70"}}
-				wantAttachments = "photo-9_70," + attachment
+				wantAttachments = "photo-9_70"
+				if !tc.noPoll {
+					wantAttachments += "," + attachment
+				}
 			}
 			var mu sync.Mutex
 			var calls []string
@@ -148,6 +159,9 @@ func TestMigratePollHTTP(t *testing.T) {
 					fmt.Fprintf(w, `{"response":{"id":42,"owner_id":-9,"question":"Чай?","answers":[{"text":"Да, пожалуйста"},{"text":"Нет"}],"anonymous":%t,"multiple":%t,"end_date":%d}}`,
 						tc.anonymous, tc.multiple, tc.endDate)
 				case "wall.post":
+					if got := r.FormValue("message"); got != tc.wantText {
+						t.Errorf("wall.post message = %q, want %q", got, tc.wantText)
+					}
 					if r.FormValue("attachments") != wantAttachments || r.FormValue("owner_id") != "-9" ||
 						r.FormValue("from_group") != "1" || r.FormValue("guid") != guid {
 						t.Error("wall.post lost poll identity or changed the publication parameters")
@@ -176,17 +190,24 @@ func TestMigratePollHTTP(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 				}
 			}, log)
-			source := domain.Post{ID: 20, TelegramMessageID: 122, VKGroupID: 9, Poll: &domain.Poll{
-				Question: "Чай?", Options: []string{"Да, пожалуйста", "Нет"},
-				Anonymous: tc.anonymous, AllowMultiple: tc.multiple, EndDate: tc.endDate,
-			}}
+			source := domain.Post{ID: 20, TelegramMessageID: 122, VKGroupID: 9, Text: tc.text, MediaCount: len(media.items)}
+			if !tc.noPoll {
+				source.Poll = &domain.Poll{
+					Question: "Чай?", Options: []string{"Да, пожалуйста", "Нет"},
+					Anonymous: tc.anonymous, AllowMultiple: tc.multiple, EndDate: tc.endDate,
+				}
+			}
 			run := func() error {
 				service := &MigrationService{tgClient: &MockTGClient{}, vkClient: client,
 					mediaRepo: media, postRepo: repository.NewPostRepository(db),
 					commentRepo: publicationRepo(t, nil), cfg: &config.Config{RetryMaxAttempts: 1}, log: log}
 				post := source
 				post.VKPostID, post.VKPollAttachment = database.vkPostID, database.attachment
-				return service.migratePost(t.Context(), &post)
+				err := service.migratePost(t.Context(), &post)
+				if post.Text != source.Text {
+					t.Fatalf("migration changed the original Telegram text: %q", post.Text)
+				}
+				return err
 			}
 
 			// Act and assert the failure checkpoint before constructing a new service.

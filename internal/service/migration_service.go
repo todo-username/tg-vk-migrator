@@ -956,6 +956,9 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if err != nil {
 		return 0, nil, err
 	}
+	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
+		text = "Опрос"
+	}
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
 	var gifErr *vk.GIFRejection
 	confirmedGIF := false
