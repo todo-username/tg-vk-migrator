@@ -214,6 +214,7 @@ func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE posts p SET status = 'processing' WHERE p.id = $1
 		AND p.status NOT IN ('processing', 'skipped')
+		AND NOT p.vk_publication_pending
 		AND (p.status <> 'completed' OR EXISTS (
 		     SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status <> 'completed'))`, postID)
 	if err != nil {
@@ -221,7 +222,7 @@ func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error
 	}
 	updated, err := result.RowsAffected()
 	if err == nil && updated != 1 {
-		return fmt.Errorf("post %d is no longer available for processing", postID)
+		return fmt.Errorf("post %d is no longer available for processing or has an unresolved VK publication", postID)
 	}
 	return err
 }
@@ -236,18 +237,33 @@ func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg 
 	return err
 }
 
+func (r *PostRepository) BeginPostPublication(ctx context.Context, postID int64) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE posts SET vk_publication_pending = TRUE
+		WHERE id = $1 AND status = 'processing' AND COALESCE(vk_post_id, 0) = 0 AND NOT vk_publication_pending`, postID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("post %d already has a VK ID or unresolved publication, or is no longer processing", postID))
+}
+
+func (r *PostRepository) CancelPostPublication(ctx context.Context, postID int64) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE posts SET vk_publication_pending = FALSE WHERE id = $1", postID)
+	return err
+}
+
 func (r *PostRepository) MarkPublished(ctx context.Context, postID, vkPostID int64, edit *domain.PostLinkEdit) error {
 	data, err := linkEditJSON(edit)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `
+	var savedID int64
+	err = r.db.QueryRowContext(ctx, `
 		WITH published AS (
-			UPDATE posts SET vk_post_id = $2 WHERE id = $1 RETURNING id
+			UPDATE posts SET vk_post_id = $2, vk_publication_pending = FALSE WHERE id = $1 RETURNING id
+		), queued AS (
+			INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
+			SELECT id, 0, $3::jsonb FROM published WHERE $3::jsonb IS NOT NULL
+			ON CONFLICT (post_id, vk_comment_id) DO NOTHING
 		)
-		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
-		SELECT id, 0, $3::jsonb FROM published WHERE $3::jsonb IS NOT NULL
-		ON CONFLICT (post_id, vk_comment_id) DO NOTHING`, postID, vkPostID, data)
+		SELECT id FROM published`, postID, vkPostID, data).Scan(&savedID)
 	return err
 }
 

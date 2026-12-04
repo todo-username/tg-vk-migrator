@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,10 +28,18 @@ func (c *Client) CheckCommentVideos(ctx context.Context, attachments, published 
 }
 
 func (c *Client) resolveCommentVideos(ctx context.Context, attachments, published []string, timeout time.Duration) ([]string, string, error) {
-	pending := make(map[string]struct{})
+	pending := make(map[string]string)
 	for _, attachment := range attachments {
 		if id, ok := strings.CutPrefix(attachment, "video"); ok && !slices.Contains(published, attachment) {
-			pending[id] = struct{}{}
+			owner, rest, ownerOK := strings.Cut(id, "_")
+			number, key, keyed := strings.Cut(rest, "_")
+			ownerID, ownerErr := strconv.ParseInt(owner, 10, 64)
+			videoID, videoErr := strconv.ParseInt(number, 10, 64)
+			if !ownerOK || ownerErr != nil || videoErr != nil || ownerID == 0 || videoID <= 0 ||
+				strings.HasPrefix(owner, "+") || strings.HasPrefix(number, "+") || keyed && (key == "" || strings.ContainsAny(key, " ,\t\r\n")) {
+				return nil, "", fmt.Errorf("invalid VK comment video attachment %q", attachment)
+			}
+			pending[id] = fmt.Sprintf("%d_%d", ownerID, videoID)
 		}
 	}
 	if len(pending) == 0 {
@@ -59,11 +68,12 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		}
 		for _, video := range response.Items {
 			id := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
-			if _, ok := pending[id]; !ok || video.Processing != 0 {
-				continue
-			}
-			if video.Type == "short_video" || strings.TrimSpace(video.Player) != "" {
-				delete(pending, id)
+			if video.Processing == 0 && (video.Type == "short_video" || strings.TrimSpace(video.Player) != "") {
+				for requested, identity := range pending {
+					if identity == id {
+						delete(pending, requested)
+					}
+				}
 			}
 		}
 		if tick == nil {

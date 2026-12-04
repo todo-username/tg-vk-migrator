@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"fmt"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 )
@@ -38,7 +39,7 @@ func createMedia(ctx context.Context, db commentQueries, media *domain.Media) er
 func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*domain.Media, error) {
 	query := `
 		SELECT id, post_id, telegram_file_id, telegram_message_id, telegram_media_index, telegram_file_type,
-			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0)
+			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending
 		FROM media
 		WHERE post_id = $1
 		ORDER BY telegram_message_id ASC, telegram_media_index ASC, id ASC
@@ -64,6 +65,7 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 			&media.VKAttachmentID,
 			&media.Status,
 			&media.RetryCount,
+			&media.VKUploadPending,
 		)
 		if err != nil {
 			return nil, err
@@ -84,16 +86,28 @@ func (r *MediaRepository) UpdateStatus(ctx context.Context, mediaID int64, statu
 	return err
 }
 
+func (r *MediaRepository) BeginMediaUpload(ctx context.Context, mediaID int64, previousKind, previousID string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE media SET vk_upload_pending = TRUE WHERE id = $1 AND NOT vk_upload_pending
+		  AND COALESCE(vk_attachment_type, '') = $2 AND COALESCE(vk_attachment_id, '') = $3`, mediaID, previousKind, previousID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("media %d has an unresolved VK upload, changed, or is missing", mediaID))
+}
+
+func (r *MediaRepository) CancelMediaUpload(ctx context.Context, mediaID int64) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE media SET vk_upload_pending = FALSE WHERE id = $1", mediaID)
+	return err
+}
+
 func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAttachmentType, vkAttachmentID string) error {
 	query := `
 		UPDATE media
-		SET status = 'completed',
+		SET status = 'completed', vk_upload_pending = FALSE,
 		    vk_attachment_type = $1,
 		    vk_attachment_id = $2,
 		    uploaded_at = NOW(),
 		    error_message = NULL
 		WHERE id = $3
 	`
-	_, err := r.db.ExecContext(ctx, query, vkAttachmentType, vkAttachmentID, mediaID)
-	return err
+	result, err := r.db.ExecContext(ctx, query, vkAttachmentType, vkAttachmentID, mediaID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK upload for missing media %d", mediaID))
 }

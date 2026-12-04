@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 )
@@ -48,6 +50,29 @@ func (r *PostRepository) PendingLinkEdits(ctx context.Context, mapping domain.Ch
 		edits = append(edits, edit)
 	}
 	return edits, rows.Err()
+}
+
+// ReloadCommentLinkEdit loads the current edit after the post's comment lock is held.
+func (r *PostRepository) ReloadCommentLinkEdit(ctx context.Context, edit PendingPostLinkEdit) (*PendingPostLinkEdit, error) {
+	var data []byte
+	err := r.db.QueryRowContext(ctx, `
+		SELECT e.payload FROM post_link_edits e
+		WHERE e.post_id = $1 AND e.vk_comment_id = $2 AND e.next_attempt_at <= NOW()
+		  AND NOT EXISTS (
+		      SELECT 1 FROM comments c WHERE c.post_id = e.post_id AND c.vk_comment_id = e.vk_comment_id
+		        AND (c.vk_repair_attachment <> '' OR c.vk_publication_pending)
+		  )`, edit.PostID, edit.VKCommentID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	edit.PostLinkEdit = domain.PostLinkEdit{}
+	if err := json.Unmarshal(data, &edit.PostLinkEdit); err != nil {
+		return nil, err
+	}
+	return &edit, nil
 }
 
 func (r *PostRepository) RecordLinkEdit(ctx context.Context, edit PendingPostLinkEdit, unresolved bool) error {

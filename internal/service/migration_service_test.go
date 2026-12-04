@@ -130,12 +130,12 @@ func TestCommentAttachmentFormat(t *testing.T) {
 		input    string
 		expected string
 	}{
-		// Video posts format (without dash) -> comments format (with dash)
-		{"video243774281_456239116", "video-243774281_456239116"},
+		// VK owner IDs have the same sign on posts and comments.
+		{"video243774281_456239116", "video243774281_456239116"},
 		{"video-243774281_456239116", "video-243774281_456239116"},   // Already correct
-		{"video--243774281_456239116", "video--243774281_456239116"}, // Already correct (negative owner)
-		// From uploadMedia format: "{owner}_{id}" -> "video-{owner}_{id}"
-		{"243774281_456239116", "video-243774281_456239116"},
+		{"video--243774281_456239116", "video--243774281_456239116"}, // Malformed IDs are rejected at the VK API boundary.
+		// A legacy bare ID gets a prefix without changing the owner.
+		{"243774281_456239116", "video243774281_456239116"},
 		{"-243774281_456239116", "video-243774281_456239116"}, // negative owner
 		// Other attachment types unchanged
 		{"photo-123_456", "photo-123_456"},
@@ -994,7 +994,10 @@ type MockCommentRepository struct {
 	LockPostFunc                          func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachmentFunc func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
 	FindCommentParentFunc                 func(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error)
+	BeginCommentPublicationFunc           func(context.Context, int64) error
+	CancelCommentPublicationFunc          func(context.Context, int64) error
 	SaveVKCommentIDsFunc                  func(ctx context.Context, commentID int64, vkCommentIDs []int64) error
+	SaveRepairAttachmentFunc              func(context.Context, int64, string) error
 	SaveAttachmentFunc                    func(ctx context.Context, commentID int64, attachment string) error
 	MarkCompletedFunc                     func(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
 	MarkFailedFunc                        func(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
@@ -1033,9 +1036,46 @@ func (m *MockCommentRepository) FindCommentParent(ctx context.Context, postID in
 	return 0, false, false, nil
 }
 
+func (m *MockCommentRepository) BeginCommentPublication(ctx context.Context, id int64) error {
+	if m.BeginCommentPublicationFunc != nil {
+		return m.BeginCommentPublicationFunc(ctx, id)
+	}
+	return nil
+}
+
+func (m *MockCommentRepository) CancelCommentPublication(ctx context.Context, id int64) error {
+	if m.CancelCommentPublicationFunc != nil {
+		return m.CancelCommentPublicationFunc(ctx, id)
+	}
+	return nil
+}
+
 func (m *MockCommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
 	if m.SaveVKCommentIDsFunc != nil {
 		return m.SaveVKCommentIDsFunc(ctx, commentID, vkCommentIDs)
+	}
+	return nil
+}
+
+func (m *MockCommentRepository) CommentMediaUpload(context.Context, int64, string) (string, error) {
+	return "", nil
+}
+
+func (m *MockCommentRepository) BeginCommentMediaUpload(context.Context, int64, string) error {
+	return nil
+}
+
+func (m *MockCommentRepository) CancelCommentMediaUpload(context.Context, int64, string) error {
+	return nil
+}
+
+func (m *MockCommentRepository) SaveCommentMediaUpload(context.Context, int64, string, string) error {
+	return nil
+}
+
+func (m *MockCommentRepository) SaveRepairAttachment(ctx context.Context, id int64, attachment string) error {
+	if m.SaveRepairAttachmentFunc != nil {
+		return m.SaveRepairAttachmentFunc(ctx, id, attachment)
 	}
 	return nil
 }

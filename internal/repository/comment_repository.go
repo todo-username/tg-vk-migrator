@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -26,7 +27,14 @@ type CommentRepositoryInterface interface {
 	LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
 	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error)
+	BeginCommentPublication(ctx context.Context, commentID int64) error
+	CancelCommentPublication(ctx context.Context, commentID int64) error
 	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
+	CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error)
+	BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
+	CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
+	SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error
+	SaveRepairAttachment(ctx context.Context, commentID int64, attachment string) error
 	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
 	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
 	MarkFailed(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
@@ -69,14 +77,18 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 			    vk_attachment = CASE WHEN comments.telegram_album_ids <> EXCLUDED.telegram_album_ids
 			                        THEN '' ELSE comments.vk_attachment END,
 			    telegram_album_ids = EXCLUDED.telegram_album_ids
-			WHERE comments.status <> 'completed'
+			WHERE comments.status <> 'completed' AND NOT comments.vk_publication_pending
+			  AND comments.vk_media_uploads = '{}'::jsonb
+			  AND COALESCE(comments.vk_comment_id, 0) = 0 AND comments.vk_comment_ids = '[]'::jsonb
 			  AND (comments.text, comments.telegram_media_thread_id, comments.telegram_reply_to_id, comments.telegram_album_ids)
 			      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.telegram_media_thread_id, EXCLUDED.telegram_reply_to_id, EXCLUDED.telegram_album_ids)
 			RETURNING post_id, telegram_message_id, telegram_album_ids
 		)
 		DELETE FROM comments old USING stored
 		WHERE old.post_id = stored.post_id AND old.telegram_message_id <> stored.telegram_message_id
-		  AND old.status <> 'completed' AND stored.telegram_album_ids @> jsonb_build_array(old.telegram_message_id)`,
+		  AND old.status <> 'completed' AND NOT old.vk_publication_pending AND old.vk_media_uploads = '{}'::jsonb
+		  AND COALESCE(old.vk_comment_id, 0) = 0 AND old.vk_comment_ids = '[]'::jsonb
+		  AND stored.telegram_album_ids @> jsonb_build_array(old.telegram_message_id)`,
 		comment.PostID, comment.TelegramMessageID, comment.Text, comment.CreatedAt, comment.Status,
 		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album)
 	return err
@@ -91,7 +103,9 @@ func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int
 	err = r.db.QueryRowContext(ctx, `
 		SELECT telegram_message_id, telegram_album_ids = '[]'::jsonb
 		FROM comments
-		WHERE post_id = $1 AND status = 'completed'
+		WHERE post_id = $1 AND (status = 'completed' OR vk_publication_pending
+		                        OR vk_media_uploads <> '{}'::jsonb
+		                        OR COALESCE(vk_comment_id, 0) > 0 OR vk_comment_ids <> '[]'::jsonb)
 		  AND ($2::jsonb @> jsonb_build_array(telegram_message_id) OR EXISTS (
 		        SELECT 1 FROM jsonb_array_elements_text($2::jsonb) AS member(id)
 		        WHERE telegram_album_ids @> jsonb_build_array(member.id::int)
@@ -121,7 +135,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
-			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at
+			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending
 		FROM comments
 		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
@@ -153,6 +167,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			&album,
 			&vkCommentIDs,
 			&comment.CreatedAt,
+			&comment.VKPublicationPending,
 		)
 		if err != nil {
 			return nil, err
@@ -169,8 +184,62 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	return comments, rows.Err()
 }
 
+// A missing slot is unattempted, JSON null is unresolved, and a string is a saved attachment.
+func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
+	var exists bool
+	var attachment sql.NullString
+	err := r.db.QueryRowContext(ctx, `
+		SELECT vk_media_uploads ? $2::text, vk_media_uploads->>$2::text FROM comments WHERE id = $1`,
+		commentID, slot).Scan(&exists, &attachment)
+	if err != nil {
+		return "", err
+	}
+	if exists && !attachment.Valid {
+		return "", fmt.Errorf("comment %d media %s has an unresolved VK upload", commentID, slot)
+	}
+	return attachment.String, nil
+}
+
+func (r *CommentRepository) BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_media_uploads = vk_media_uploads || jsonb_build_object($2::text, 'null'::jsonb)
+		WHERE id = $1 AND NOT (vk_media_uploads ? $2::text)`, commentID, slot)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot begin upload for comment %d media %s: slot unavailable", commentID, slot))
+}
+
+func (r *CommentRepository) CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_media_uploads = vk_media_uploads - $2::text
+		WHERE id = $1 AND vk_media_uploads->$2::text = 'null'::jsonb`, commentID, slot)
+	return err
+}
+
+func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_media_uploads = vk_media_uploads || jsonb_build_object($2::text, $3::text)
+		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3)`,
+		commentID, slot, attachment)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save upload for comment %d media %s", commentID, slot))
+}
+
+func (r *CommentRepository) SaveRepairAttachment(ctx context.Context, commentID int64, attachment string) error {
+	result, err := r.db.ExecContext(ctx, "UPDATE comments SET vk_repair_attachment = $1 WHERE id = $2", attachment, commentID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save repair plan for missing comment %d", commentID))
+}
+
 func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64, attachment string) error {
-	_, err := r.db.ExecContext(ctx, "UPDATE comments SET vk_attachment = $1 WHERE id = $2", attachment, commentID)
+	_, err := r.db.ExecContext(ctx, `
+		WITH repair AS (
+			SELECT post_id, vk_comment_id FROM comments WHERE id = $2 AND vk_repair_attachment <> ''
+		), updated AS (
+			UPDATE comments SET vk_attachment = $1, vk_repair_attachment = '',
+			        vk_video_recovery_checked = vk_video_recovery_checked OR vk_repair_attachment <> ''
+			WHERE id = $2
+		)
+		UPDATE post_link_edits e SET payload = payload || jsonb_build_object(
+			'Attachments', to_jsonb((string_to_array($1, ','))[1:2]),
+			'VideoAttachments', NULL::jsonb)
+		FROM repair r WHERE e.post_id = r.post_id AND e.vk_comment_id = r.vk_comment_id`, attachment, commentID)
 	return err
 }
 
@@ -181,20 +250,10 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 	var vkID int64
 	var complete bool
 	err := r.db.QueryRowContext(ctx, `
-		SELECT COALESCE(
-			CASE WHEN telegram_message_id = $2
-				THEN CASE WHEN jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0
-					THEN (vk_comment_ids->(jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) - 1))::bigint
-					ELSE vk_comment_id END
-			ELSE CASE WHEN jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 AND telegram_album_ids @> jsonb_build_array($2::int)
-				THEN (vk_comment_ids->(jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) - 1))::bigint
-				ELSE vk_comment_id END END, 0),
-			   COALESCE(
-			       CASE WHEN telegram_message_id = $2 AND jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 THEN true
-			       WHEN telegram_album_ids @> jsonb_build_array($2::int) AND jsonb_array_length(COALESCE(vk_comment_ids, '[]'::jsonb)) > 0 THEN true
-			       ELSE false END, false)
+		SELECT COALESCE((vk_comment_ids->>-1)::bigint, vk_comment_id, 0),
+		       status = 'completed' AND NOT vk_publication_pending AND vk_repair_attachment = ''
 		FROM comments
-		WHERE post_id = $1 AND status = 'completed'
+		WHERE post_id = $1
 		  AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
 		ORDER BY (telegram_message_id = $2) DESC, id
 		LIMIT 1`,
@@ -208,15 +267,16 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
 	var id int64
 	var vkCommentID int64
-	var text string
-	var vkAttachment string
+	var comment domain.Comment
 	var vkCommentIDsJSON []byte
 
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids FROM comments
+		SELECT id, vk_comment_id, text, vk_attachment, vk_comment_ids, vk_repair_attachment,
+		       telegram_message_id, telegram_reply_to_id, vk_publication_pending FROM comments
 		WHERE post_id = $1 AND telegram_message_id = $2 AND status = 'completed'
 		  AND vk_comment_id > 0 AND vk_attachment LIKE $3`, postID, messageID, "%"+attachmentType+"%").
-		Scan(&id, &vkCommentID, &text, &vkAttachment, &vkCommentIDsJSON)
+		Scan(&id, &vkCommentID, &comment.Text, &comment.VKAttachment, &vkCommentIDsJSON,
+			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -235,13 +295,10 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 		vkCommentIDs = []int64{vkCommentID}
 	}
 
-	return &domain.Comment{
-		ID:           id,
-		VKCommentID:  vkCommentID,
-		Text:         text,
-		VKAttachment: vkAttachment,
-		VKCommentIDs: vkCommentIDs,
-	}, nil
+	comment.ID = id
+	comment.VKCommentID = vkCommentID
+	comment.VKCommentIDs = vkCommentIDs
+	return &comment, nil
 }
 
 // LockPost serializes comment publishing for a post across workers and backfill commands.
@@ -253,12 +310,10 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 	unlock := func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", -postID); err != nil {
-			// Log warning but don't mark connection as bad - lock failure is not a connection error
-			// The lock may not have been held or there was a timeout, but the connection is still healthy
-			if log, ok := r.db.(interface{ Warn(string, ...interface{}) }); ok {
-				log.Warn("Failed to release advisory lock", "post_id", -postID, "error", err)
-			}
+		var released bool
+		if err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", -postID).Scan(&released); err != nil {
+			// A connection with an unknown lock state must not return to the pool.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		conn.Close()
 	}
@@ -269,16 +324,40 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 	return &CommentRepository{db: conn, pool: r.pool}, unlock, nil
 }
 
+// BeginCommentPublication records the attempt before sending it to VK.
+func (r *CommentRepository) BeginCommentPublication(ctx context.Context, commentID int64) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_publication_pending = TRUE
+		WHERE id = $1 AND NOT vk_publication_pending`, commentID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("comment %d has an unresolved VK publication or is missing", commentID))
+}
+
+func (r *CommentRepository) CancelCommentPublication(ctx context.Context, commentID int64) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE comments SET vk_publication_pending = FALSE WHERE id = $1", commentID)
+	return err
+}
+
+func requirePublicationUpdate(result sql.Result, err error, message string) error {
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count != 1 {
+		return fmt.Errorf("%s", message)
+	}
+	return err
+}
+
 // SaveVKCommentIDs stores all VK comment IDs for a batched comment.
 func (r *CommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
 	ids, err := json.Marshal(vkCommentIDs)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `
-		UPDATE comments SET vk_comment_ids = $1 WHERE id = $2`,
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_comment_ids = $1, vk_publication_pending = FALSE WHERE id = $2`,
 		string(ids), commentID)
-	return err
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK IDs for missing comment %d", commentID))
 }
 
 func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error {
@@ -332,15 +411,15 @@ func (r *CommentRepository) MarkFailed(ctx context.Context, commentID int64, err
 func (r *CommentRepository) SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error {
 	_, err := r.db.ExecContext(ctx, `
 		WITH repaired AS (
-			UPDATE comments SET vk_attachment = $2 WHERE id = $1
+			UPDATE comments SET vk_attachment = $2, vk_video_recovery_checked = TRUE, vk_repair_attachment = '' WHERE id = $1
 			RETURNING post_id, vk_comment_id
 		)
 		UPDATE post_link_edits e SET payload = payload || jsonb_build_object(
-			'Attachments', jsonb_build_array($2::text),
+			'Attachments', to_jsonb((string_to_array($2, ','))[1:2]),
 			'VideoAttachments', NULL::jsonb,
 			'SentText', $3::text,
 			'OriginalText', CASE
-				WHEN right(payload->>'OriginalText', char_length($4)) = $4
+				WHEN $4 <> '' AND right(payload->>'OriginalText', char_length($4)) = $4
 				THEN rtrim(left(payload->>'OriginalText', -char_length($4)), chr(10))
 				ELSE payload->>'OriginalText'
 			END)

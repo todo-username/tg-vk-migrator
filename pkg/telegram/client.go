@@ -17,6 +17,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/downloader"
+	"github.com/gotd/td/telegram/downloader/fileref"
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -717,20 +718,33 @@ func (m Message) HasComments() bool { return m.Replies != nil }
 // DownloadMedia заново получает сообщение (чтобы file_reference был свежим) и скачивает его медиа.
 // Файлы больше maxSize байт (если maxSize > 0) не скачиваются, чтобы не исчерпать память.
 func (c *Client) DownloadMedia(ctx context.Context, channelID int64, messageID, index int, maxSize int64) (*DownloadedFile, error) {
-	messages, err := c.getChannelMessages(ctx, channelID, []int{messageID})
+	return c.downloadMessageMedia(ctx, messageID, index, maxSize, func(ctx context.Context) (*tg.Message, error) {
+		messages, err := c.getChannelMessages(ctx, channelID, []int{messageID})
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range messages {
+			if msg, ok := raw.(*tg.Message); ok && msg.ID == messageID {
+				return msg, nil
+			}
+		}
+		return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
+	})
+}
+
+func (c *Client) downloadMessageMedia(ctx context.Context, messageID, index int, maxSize int64, load func(context.Context) (*tg.Message, error)) (*DownloadedFile, error) {
+	loadMedia := func(ctx context.Context) (tg.MessageMediaClass, error) {
+		msg, err := load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return messageMediaAt(msg, index)
+	}
+	media, err := loadMedia(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, raw := range messages {
-		if msg, ok := raw.(*tg.Message); ok && msg.ID == messageID {
-			media, err := messageMediaAt(msg, index)
-			if err != nil {
-				return nil, err
-			}
-			return c.downloadMedia(ctx, &tg.Message{ID: msg.ID, Media: media}, maxSize)
-		}
-	}
-	return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
+	return c.downloadMedia(ctx, &tg.Message{ID: messageID, Media: media}, maxSize, loadMedia)
 }
 
 type CommentThread struct {
@@ -790,11 +804,9 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 
 // DownloadCommentMedia получает свежую ссылку на файл из ветки канала.
 func (c *Client) DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*DownloadedFile, error) {
-	msg, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
-	if err != nil {
-		return nil, err
-	}
-	return c.downloadMedia(ctx, msg, maxSize)
+	return c.downloadMessageMedia(ctx, commentID, 0, maxSize, func(ctx context.Context) (*tg.Message, error) {
+		return c.getCommentMessage(ctx, channelID, threadID, commentID)
+	})
 }
 
 func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*DownloadedFile) error) error {
@@ -811,7 +823,13 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 		if err != nil {
 			return err
 		}
-		file, err := c.downloadMedia(ctx, &tg.Message{ID: msg.ID, Media: media}, maxSize)
+		file, err := c.downloadMedia(ctx, &tg.Message{ID: msg.ID, Media: media}, maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
+			fresh, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
+			if err != nil {
+				return nil, err
+			}
+			return messageMediaAt(fresh, item.Index)
+		})
 		if err != nil {
 			return err
 		}
@@ -839,7 +857,7 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 	return nil, fmt.Errorf("comment %d of message %d not found", commentID, threadID)
 }
 
-func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int64) (*DownloadedFile, error) {
+func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int64, refresh func(context.Context) (tg.MessageMediaClass, error)) (*DownloadedFile, error) {
 	messageID := msg.ID
 	var (
 		location tg.InputFileLocationClass
@@ -881,10 +899,20 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		return nil, fmt.Errorf("message %d: unsupported media %T", messageID, msg.Media)
 	}
 
-	var buf bytes.Buffer
+	buf := mediaDownloadBuffer{maxSize: maxSize}
 	err := c.call(ctx, func(api *tg.Client) error {
 		buf.Reset()
-		_, err := c.downloader.Download(api, location).Stream(ctx, &buf)
+		download := c.downloader.Download(api, location)
+		if refresh != nil {
+			download.WithRefresh(func(ctx context.Context) (tg.InputFileLocationClass, error) {
+				media, err := refresh(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return fileref.FromMedia(location, media)
+			})
+		}
+		_, err := download.Stream(ctx, &buf)
 		return err
 	})
 	if err != nil {
@@ -898,6 +926,18 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		"size", len(file.Data))
 
 	return file, nil
+}
+
+type mediaDownloadBuffer struct {
+	bytes.Buffer
+	maxSize int64
+}
+
+func (b *mediaDownloadBuffer) Write(data []byte) (int, error) {
+	if b.maxSize > 0 && int64(len(data)) > b.maxSize-int64(b.Len()) {
+		return 0, fmt.Errorf("download exceeds file size limit of %d bytes", b.maxSize)
+	}
+	return b.Buffer.Write(data)
 }
 
 func largestPhotoSize(photo *tg.Photo) string {

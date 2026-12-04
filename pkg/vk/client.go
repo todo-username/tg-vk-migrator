@@ -111,6 +111,13 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	}
 }
 
+// PublicationRejected reports a VK response that explicitly rejected the request.
+func PublicationRejected(err error) bool {
+	return errors.Is(err, api.ErrAuth) || errors.Is(err, api.ErrPermission) ||
+		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrParam) ||
+		errors.Is(err, api.ErrTooMany) || errors.Is(err, api.ErrFlood)
+}
+
 // CreatePost публикует пост на стене сообщества. guid защищает от повторной
 // публикации одной и той же записи (VK хранит его около часа).
 func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error) {

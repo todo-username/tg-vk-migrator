@@ -126,7 +126,7 @@ func avatarFromPhoto(raw tg.PhotoClass) *Avatar {
 }
 
 func (c *Client) DownloadAvatar(ctx context.Context, avatar *Avatar) ([]byte, error) {
-	file, err := c.downloadMedia(ctx, &tg.Message{Media: &tg.MessageMediaPhoto{Photo: avatar.photo}}, 0)
+	file, err := c.downloadMedia(ctx, &tg.Message{Media: &tg.MessageMediaPhoto{Photo: avatar.photo}}, 0, nil)
 	if err != nil {
 		return nil, err
 	}

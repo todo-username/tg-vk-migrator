@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"database/sql"
 	"slices"
 	"testing"
 
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
@@ -58,5 +62,30 @@ func TestCommentAlbumFromPost4921(t *testing.T) {
 	}
 	if got := albumCommentParents(albums, telegramCommentParents(replies))[5582]; got != 0 {
 		t.Fatalf("album should be a top-level VK comment, got parent %d", got)
+	}
+}
+
+func TestForcedCommentBackfillPreservesStoredProgress(t *testing.T) {
+	var stored []*domain.Comment
+	repo := &MockCommentRepository{
+		DBFunc: func() *sql.DB {
+			t.Fatal("forced backfill took the path that deletes pending comment rows")
+			return nil
+		},
+		CreateFunc: func(_ context.Context, comment *domain.Comment) error {
+			stored = append(stored, comment)
+			return nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	svc := &MigrationService{commentRepo: repo}
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 8, Text: "caption"}}}
+
+	err := svc.storeCommentAlbums(t.Context(), 5, 6, replies, true)
+
+	if err != nil || len(stored) != 1 || stored[0].PostID != 5 || stored[0].TelegramMessageID != 8 {
+		t.Fatalf("stored comments = %v, error = %v", stored, err)
 	}
 }

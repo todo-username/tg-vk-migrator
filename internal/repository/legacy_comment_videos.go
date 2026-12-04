@@ -38,6 +38,7 @@ func (r *PostRepository) RecordLegacyCommentVideo(ctx context.Context, id int64,
 		WITH checked AS (
 			UPDATE comments SET vk_video_recovery_checked = TRUE
 			WHERE id = $1 AND NOT vk_video_recovery_checked
+			  AND vk_repair_attachment = '' AND NOT vk_publication_pending
 			RETURNING post_id, vk_comment_id
 		)
 		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)

@@ -13,11 +13,17 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	if err != nil || comment == nil {
 		return err
 	}
+	if comment.VKPublicationPending {
+		return fmt.Errorf("comment %d has an unresolved VK publication", messageID)
+	}
 
-	// Parse existing attachments from vk_attachment field
+	attachmentList := comment.VKAttachment
+	if comment.VKRepairAttachment != "" {
+		attachmentList = comment.VKRepairAttachment
+	}
 	var existingAttachments []string
-	if comment.VKAttachment != "" {
-		existingAttachments = strings.Split(comment.VKAttachment, ",")
+	if attachmentList != "" {
+		existingAttachments = strings.Split(attachmentList, ",")
 	}
 
 	// Extract video attachments from existing ones
@@ -54,51 +60,37 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 			vkCommentIDs[0], len(formattedVideos), len(preparedVideos))
 	}
 
-	// Reconstruct full attachment list: replace video attachments with prepared ones
-	// while preserving non-video attachments. Use PlanCommentAttachmentBatches
-	// for proper splitting respecting the 2-attachment limit.
-	var fullAttachments []string
+	// Replace videos at their original positions.
 	videoIdx := 0
-
-	for _, att := range existingAttachments {
+	for i, att := range existingAttachments {
 		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
-			// Replace video/clip with prepared video at same index in preparedVideos
-			if videoIdx < len(preparedVideos) {
-				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
-				videoIdx++
-			}
-		} else {
-			fullAttachments = append(fullAttachments, att)
+			existingAttachments[i] = preparedVideos[videoIdx]
+			videoIdx++
 		}
 	}
 
-	// Add any remaining prepared videos that weren't in existing attachments
-	for videoIdx < len(preparedVideos) {
-		newAtt := preparedVideos[videoIdx]
-		alreadyPresent := false
-		for _, att := range fullAttachments {
-			if att == newAtt {
-				alreadyPresent = true
-				break
-			}
-		}
-		if !alreadyPresent {
-			fullAttachments = append(fullAttachments, newAtt)
-		}
-		videoIdx++
-	}
-
-	// Use PlanCommentAttachmentBatches to split into comment parts
-	parts := PlanCommentAttachmentBatches(comment.Text, fullAttachments, 0, "")
-
-	// The loop below indexes parts by VK comment index, so the counts must
-	// match. Guard both directions: an extra VK comment would otherwise panic
-	// with an out-of-range index, and a missing one is a genuine inconsistency.
-	if len(parts) > len(vkCommentIDs) {
-		return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d)", len(parts), len(vkCommentIDs))
-	}
+	guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
+	parts := PlanCommentAttachmentBatches(comment.Text, existingAttachments, 0, guid)
 	if len(vkCommentIDs) > len(parts) {
 		return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d)", len(vkCommentIDs), len(parts))
+	}
+
+	updatedAttachment := strings.Join(existingAttachments, ",")
+	if len(vkCommentIDs) < len(parts) {
+		if err := checkCommentChronology(ctx, repo, post.ID, comment); err != nil {
+			return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d): %w", len(parts), len(vkCommentIDs), err)
+		}
+		if comment.VKRepairAttachment == "" {
+			if err := repo.SaveRepairAttachment(ctx, comment.ID, updatedAttachment); err != nil {
+				return err
+			}
+		}
+		for _, part := range parts[len(vkCommentIDs):] {
+			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment.ID, part, vkCommentIDs)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	// Edit each VK comment with the appropriate attachment batches
@@ -110,7 +102,6 @@ func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo com
 	}
 
 	// Save the repaired attachments back to DB
-	updatedAttachment := strings.Join(fullAttachments, ",")
 	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, comment.Text, ""); err != nil {
 		return err
 	}

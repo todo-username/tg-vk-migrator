@@ -7,7 +7,20 @@ import (
 	"time"
 
 	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
+
+type storyRepository interface {
+	Claim(ctx context.Context, channelID, groupID int64, storyID int) (string, bool, error)
+	PublishedID(ctx context.Context, channelID, groupID int64, storyID int) (int64, error)
+	BeginStoryUpload(ctx context.Context, channelID, groupID int64, storyID int) error
+	CancelStoryUpload(ctx context.Context, channelID, groupID int64, storyID int) error
+	SaveUpload(ctx context.Context, channelID, groupID int64, storyID int, uploadResult string) error
+	BeginStoryPublication(ctx context.Context, channelID, groupID int64, storyID int) error
+	CancelStoryPublication(ctx context.Context, channelID, groupID int64, storyID int) error
+	MarkPublished(ctx context.Context, channelID, groupID int64, storyID int, vkStoryID int64) error
+	ScheduleRetry(ctx context.Context, channelID, groupID int64, storyID int) error
+}
 
 func (s *MigrationService) SyncStories(ctx context.Context, mapping domain.ChannelMapping) error {
 	stories, err := s.tgClient.ActiveStories(ctx, mapping.TelegramChannelID)
@@ -58,20 +71,38 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 		if err != nil {
 			return 0, fmt.Errorf("prepare Telegram story %d: %w", storyID, err)
 		}
-		uploadResult, err = s.vkClient.UploadStoryMedia(ctx, groupID, data, file.Type == domain.MediaTypeVideo)
-		if err != nil {
+		if err := s.storyRepo.BeginStoryUpload(ctx, channelID, groupID, storyID); err != nil {
 			return 0, err
 		}
-		if err := s.storyRepo.SaveUpload(ctx, channelID, groupID, storyID, uploadResult); err != nil {
+		uploadResult, err = s.vkClient.UploadStoryMedia(ctx, groupID, data, file.Type == domain.MediaTypeVideo)
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if err != nil {
+			if uploadRejected(err) {
+				err = errors.Join(err, s.storyRepo.CancelStoryUpload(saveCtx, channelID, groupID, storyID))
+			}
 			return 0, err
+		}
+		if err := s.retryOperation(saveCtx, func() error {
+			return s.storyRepo.SaveUpload(saveCtx, channelID, groupID, storyID, uploadResult)
+		}); err != nil {
+			return 0, fmt.Errorf("VK story %d media was uploaded but its receipt could not be saved: %w", storyID, err)
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	if err := s.storyRepo.BeginStoryPublication(ctx, channelID, groupID, storyID); err != nil {
+		return 0, err
+	}
 	vkStoryID, err := s.vkClient.PublishStory(ctx, groupID, uploadResult)
 	if err != nil {
+		if vk.PublicationRejected(err) {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = errors.Join(err, s.storyRepo.CancelStoryPublication(saveCtx, channelID, groupID, storyID))
+		}
 		return 0, err
 	}
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

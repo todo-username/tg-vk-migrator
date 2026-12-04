@@ -1,0 +1,63 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
+)
+
+var errMediaUploadIDNotSaved = errors.New("VK upload ID not saved")
+
+// recordMediaUpload persists the intent before the first VK call and saves the
+// returned ID before another upload or publication can start.
+func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64, file *telegram.DownloadedFile,
+	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
+) (string, string, error) {
+	started := false
+	kind, id, err := s.uploadMediaWithStart(ctx, groupID, file, func() error {
+		if started {
+			return nil
+		}
+		if err := begin(ctx); err != nil {
+			return err
+		}
+		started = true
+		return nil
+	})
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err != nil {
+		if started && uploadRejected(err) {
+			err = errors.Join(err, cancelUpload(saveCtx))
+		}
+		return "", "", err
+	}
+	if err := s.retryOperation(saveCtx, func() error { return save(saveCtx, kind, id) }); err != nil {
+		return "", "", fmt.Errorf("%w for attachment %s%s: %w", errMediaUploadIDNotSaved, kind, id, err)
+	}
+	return kind, id, nil
+}
+
+func uploadRejected(err error) bool {
+	return vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
+}
+
+// commentMediaAttachment reuses the saved VK attachment even if composing or
+// storing the complete album failed in a prior run.
+func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo commentRepository, groupID, commentID int64, slot string, file *telegram.DownloadedFile) (string, error) {
+	attachment, err := repo.CommentMediaUpload(ctx, commentID, slot)
+	if err != nil || attachment != "" {
+		return attachment, err
+	}
+	kind, id, err := s.recordMediaUpload(ctx, groupID, file,
+		func(ctx context.Context) error { return repo.BeginCommentMediaUpload(ctx, commentID, slot) },
+		func(ctx context.Context) error { return repo.CancelCommentMediaUpload(ctx, commentID, slot) },
+		func(ctx context.Context, kind, id string) error {
+			return repo.SaveCommentMediaUpload(ctx, commentID, slot, kind+id)
+		})
+	return kind + id, err
+}

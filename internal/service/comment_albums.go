@@ -64,9 +64,9 @@ func resolveCommentAlbums(ctx context.Context, repo commentRepository, postID in
 			}
 			continue
 		}
-		if canonical != 0 && !force {
+		if canonical != 0 {
 			album.canonicalID = canonical
-			album.alreadySent = true
+			album.alreadySent = !force
 		}
 		resolved = append(resolved, album)
 	}
@@ -99,14 +99,6 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		return err
 	}
 	defer unlock()
-
-	if force {
-		// Reset only pending/failed comments; preserve completed ones with their IDs and progress
-		// Completed comments that were incorrectly marked as such will be restored by migrating missing parts
-		if _, err := s.commentRepo.DB().ExecContext(ctx, `DELETE FROM comments WHERE post_id = $1 AND status != 'completed'`, postID); err != nil {
-			return fmt.Errorf("delete pending/failed comments for backfill: %w", err)
-		}
-	}
 
 	albums, err := resolveCommentAlbums(ctx, repo, postID, replies, force)
 	if err != nil {

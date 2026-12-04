@@ -79,6 +79,7 @@ func RunMigrations(db *sql.DB) error {
 			retry_count INTEGER DEFAULT 0
 		)`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_media_index INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS id BIGSERIAL`,
 		`DO $$
@@ -107,6 +108,7 @@ func RunMigrations(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_comments_post_id ON comments(post_id)`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_photo_thread_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_media_uploads JSONB NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_media_thread_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_reply_to_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_album_ids JSONB NOT NULL DEFAULT '[]'`,
@@ -119,6 +121,8 @@ func RunMigrations(db *sql.DB) error {
 				ALTER TABLE comments ADD CONSTRAINT comments_pkey PRIMARY KEY (id);
 			END IF;
 		END $$`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_repair_attachment TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_video_recovery_checked BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE INDEX IF NOT EXISTS idx_comments_status ON comments(status)`,
@@ -158,6 +162,9 @@ func RunMigrations(db *sql.DB) error {
 			next_attempt_at TIMESTAMPTZ NOT NULL,
 			PRIMARY KEY (telegram_channel_id, vk_group_id, telegram_story_id)
 		)`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE stories ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE stories ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE TABLE IF NOT EXISTS avatars (
 			target_kind TEXT NOT NULL,
 			target_id BIGINT NOT NULL,

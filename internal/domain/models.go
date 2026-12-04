@@ -36,6 +36,7 @@ type Media struct {
 	TelegramFileType   string // photo, video, document, audio
 	VKAttachmentType   string
 	VKAttachmentID     string
+	VKUploadPending    bool
 	Status             string // pending, downloading, uploading, completed, failed
 	RetryCount         int
 }
@@ -50,6 +51,8 @@ type Comment struct {
 	VKAttachment          string
 	VKCommentID           int64   // Первый VK comment ID (для обратной совместимости)
 	VKCommentIDs          []int64 // Все VK comment IDs (для разбитых комментариев)
+	VKPublicationPending  bool
+	VKRepairAttachment    string
 	Text                  string
 	CreatedAt             time.Time
 	Status                string

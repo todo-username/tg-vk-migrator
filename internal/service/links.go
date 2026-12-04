@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
@@ -152,31 +153,47 @@ func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.Cha
 		return errors.Join(result, err)
 	}
 	for _, edit := range edits {
-		text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
-		attachments := edit.Attachments
-		var videoLinks string
-		if err == nil && len(edit.VideoAttachments) > 0 {
-			attachments, videoLinks, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
-			text = commentTextWithVideoLinks(text, videoLinks)
-		}
-		if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
-			if edit.VKCommentID > 0 {
-				err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
-			} else {
-				err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
-			}
-		}
-		if err != nil {
-			result = errors.Join(result, fmt.Errorf("update VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
-				s.postRepo.RecordLinkEdit(ctx, edit, true))
-			continue
-		}
-		edit.SentText = text
-		edit.Attachments = attachments
-		if videoLinks == "" {
-			edit.VideoAttachments = nil
-		}
-		result = errors.Join(result, s.postRepo.RecordLinkEdit(ctx, edit, unresolved || videoLinks != ""))
+		result = errors.Join(result, s.syncLinkEdit(ctx, mapping, edit))
 	}
 	return result
+}
+
+func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.ChannelMapping, edit repository.PendingPostLinkEdit) error {
+	if edit.VKCommentID > 0 {
+		_, unlock, err := s.commentRepo.LockPost(ctx, edit.PostID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		fresh, err := s.postRepo.ReloadCommentLinkEdit(ctx, edit)
+		if err != nil || fresh == nil {
+			return err
+		}
+		edit = *fresh
+	}
+
+	text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
+	attachments := edit.Attachments
+	var videoLinks string
+	if err == nil && len(edit.VideoAttachments) > 0 {
+		attachments, videoLinks, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
+		text = commentTextWithVideoLinks(text, videoLinks)
+	}
+	if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
+		if edit.VKCommentID > 0 {
+			err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
+		} else {
+			err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
+		}
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("update VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
+			s.postRepo.RecordLinkEdit(ctx, edit, true))
+	}
+	edit.SentText = text
+	edit.Attachments = attachments
+	if videoLinks == "" {
+		edit.VideoAttachments = nil
+	}
+	return s.postRepo.RecordLinkEdit(ctx, edit, unresolved || videoLinks != "")
 }
