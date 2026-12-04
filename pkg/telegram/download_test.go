@@ -19,6 +19,10 @@ func TestDownloadMediaRefreshesExpiredReference(t *testing.T) {
 		if err != nil || file == nil || string(file.Data) != "abc" || counts.reads != 2 || counts.downloads != 2 {
 			t.Fatalf("download = %+v, reads=%d, downloads=%d, error=%v", file, counts.reads, counts.downloads, err)
 		}
+		want := AudioMetadata{Voice: true, DurationSeconds: 12, Title: "Title", Performer: "Artist", Source: "Channel"}
+		if file.Type != "audio" || file.MimeType != "audio/ogg" || file.FileName != "recording.ogg" || file.Audio != want {
+			t.Fatalf("downloaded audio metadata = %+v", file)
+		}
 	})
 	t.Run("server sends more data than declared", func(t *testing.T) {
 		client, _ := newReferenceTestClient(t)
@@ -38,14 +42,20 @@ func newReferenceTestClient(t *testing.T) (*Client, *telegramDownloadCounts) {
 		ready:      make(chan struct{}),
 		log:        logger.NewLogger(),
 		downloader: downloader.NewDownloader(),
-		channels:   map[int64]*channelInfo{12: {input: &tg.InputChannel{ChannelID: 12, AccessHash: 34}}},
+		channels:   map[int64]*channelInfo{12: {title: "Channel", input: &tg.InputChannel{ChannelID: 12, AccessHash: 34}}},
 		api: tg.NewClient(testInvoker(func(_ context.Context, in bin.Encoder, out bin.Decoder) error {
 			switch req := in.(type) {
 			case *tg.ChannelsGetMessagesRequest:
 				counts.reads++
 				out.(*tg.MessagesMessagesBox).Messages = &tg.MessagesMessages{
 					Messages: []tg.MessageClass{&tg.Message{ID: 5, Media: &tg.MessageMediaDocument{
-						Document: &tg.Document{ID: 9, Size: 1, MimeType: "application/octet-stream", FileReference: []byte{byte(counts.reads)}},
+						Document: &tg.Document{
+							ID: 9, Size: 1, MimeType: "audio/ogg", FileReference: []byte{byte(counts.reads)},
+							Attributes: []tg.DocumentAttributeClass{
+								&tg.DocumentAttributeFilename{FileName: "recording.ogg"},
+								&tg.DocumentAttributeAudio{Voice: true, Duration: 12, Title: "Title", Performer: "Artist"},
+							},
+						},
 					}}},
 				}
 			case *tg.UploadGetFileRequest:
@@ -67,4 +77,24 @@ func newReferenceTestClient(t *testing.T) (*Client, *telegramDownloadCounts) {
 	close(client.ready)
 
 	return client, counts
+}
+
+func TestDocumentAudioMetadata(t *testing.T) {
+	for _, voice := range []bool{false, true} {
+		doc := &tg.Document{MimeType: "application/octet-stream", Attributes: []tg.DocumentAttributeClass{
+			&tg.DocumentAttributeFilename{FileName: "recording.ogg"},
+			&tg.DocumentAttributeAudio{Voice: voice, Duration: 12, Title: "Title", Performer: "Artist"},
+		}}
+		if kind := documentType(doc); kind != "audio" {
+			t.Fatalf("document type = %q", kind)
+		}
+		want := AudioMetadata{Voice: voice, DurationSeconds: 12, Title: "Title", Performer: "Artist", Source: "Channel"}
+		if got := documentAudioMetadata(doc, "Channel"); got != want {
+			t.Fatalf("metadata = %+v, want %+v", got, want)
+		}
+	}
+	doc := &tg.Document{MimeType: "audio/ogg"}
+	if got := documentAudioMetadata(doc, "Channel"); got != (AudioMetadata{Source: "Channel"}) {
+		t.Fatalf("metadata-less Ogg = %+v", got)
+	}
 }

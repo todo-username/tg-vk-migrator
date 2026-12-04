@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
 func TestMediaConversions(t *testing.T) {
@@ -40,24 +42,7 @@ func TestMediaConversions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("не удалось создать Ogg/Opus для теста: %v", err)
 	}
-	mp3, err := audioAsMP3(ctx, voice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kind := http.DetectContentType(mp3); kind != "audio/mpeg" {
-		t.Fatalf("ожидался MP3, получено %s", kind)
-	}
-	m4a, err := audioAsM4A(ctx, voice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	audioCheck := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-loglevel", "error", "-i", "pipe:0",
-		"-map", "0:a:0", "-f", "null", "-")
-	audioCheck.Stdin = bytes.NewReader(m4a)
-	if logs, err := audioCheck.CombinedOutput(); err != nil {
-		t.Fatalf("M4A должен содержать звук: %v: %s", err, logs)
-	}
-	video, err := audioAsVideo(ctx, voice)
+	video, err := audioAsVideo(ctx, &telegram.DownloadedFile{Data: voice, Audio: telegram.AudioMetadata{Voice: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

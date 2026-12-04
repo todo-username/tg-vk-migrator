@@ -9,32 +9,9 @@ import (
 	"strings"
 )
 
-const supportedAudioFormats = "ogg,mp3,wav,flac,aac,mov,matroska,webm,aiff,amr"
-
 func webPAsPNG(ctx context.Context, data []byte) ([]byte, error) {
 	return convertMedia(ctx, data, ".png", []string{"-f", "webp_pipe"},
 		[]string{"-frames:v", "1", "-pix_fmt", "rgba", "-threads", "1"})
-}
-
-func audioAsVideo(ctx context.Context, data []byte) ([]byte, error) {
-	return convertMedia(ctx, data, ".mp4",
-		[]string{"-format_whitelist", supportedAudioFormats},
-		[]string{
-			"-f", "lavfi", "-i", "color=c=black:s=320x240:r=10",
-			"-map", "1:v:0", "-map", "0:a:0",
-			"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads:v", "1",
-			"-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart",
-		})
-}
-
-func audioAsMP3(ctx context.Context, data []byte) ([]byte, error) {
-	return convertMedia(ctx, data, ".mp3", []string{"-format_whitelist", supportedAudioFormats},
-		[]string{"-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", "3"})
-}
-
-func audioAsM4A(ctx context.Context, data []byte) ([]byte, error) {
-	return convertMedia(ctx, data, ".m4a", []string{"-format_whitelist", supportedAudioFormats},
-		[]string{"-map", "0:a:0", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"})
 }
 
 const gifPaletteFilter = "format=rgba,split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse=alpha_threshold=128"

@@ -17,7 +17,7 @@ RUN go build -mod=readonly -o /out/migrator ./cmd/migrator \
 
 FROM alpine:latest
 
-RUN apk add --no-cache ca-certificates ffmpeg lottieconverter tzdata
+RUN apk add --no-cache ca-certificates ffmpeg font-dejavu lottieconverter tzdata
 WORKDIR /root
 COPY --from=builder /out/ ./
 

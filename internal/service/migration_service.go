@@ -1128,47 +1128,13 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 	case domain.MediaTypeDocument:
 		return send(s.vkClient.UploadDocument, file.Data, file.FileName)
 	case domain.MediaTypeAudio:
-		mp3 := file.Data
-		if http.DetectContentType(mp3) != "audio/mpeg" {
-			var err error
-			mp3, err = audioAsMP3(ctx, file.Data)
-			if err != nil {
-				return "", "", fmt.Errorf("convert audio to MP3: %w", err)
-			}
-		}
-		kind, id, err := send(s.uploadAudioDocument, mp3, mediaFileName(file.FileName, ".mp3"))
-		if vk.IsDocumentFormatRejected(err) {
-			m4a, convertErr := audioAsM4A(ctx, file.Data)
-			if convertErr != nil {
-				return "", "", errors.Join(err, fmt.Errorf("convert audio to M4A: %w", convertErr))
-			}
-			kind, id, err = send(s.uploadAudioDocument, m4a, mediaFileName(file.FileName, ".m4a"))
-		}
-		if !errors.Is(err, vk.ErrDocumentTransfer) && !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
-			return kind, id, err
-		}
-		if ctx.Err() != nil {
-			return "", "", err
-		}
-		data, convertErr := audioAsVideo(ctx, file.Data)
-		if convertErr != nil {
-			return "", "", errors.Join(err, fmt.Errorf("convert audio to MP4: %w", convertErr))
+		data, err := audioAsVideo(ctx, file)
+		if err != nil {
+			return "", "", fmt.Errorf("convert audio to MP4: %w", err)
 		}
 		return send(s.vkClient.UploadVideo, data, mediaFileName(file.FileName, ".mp4"))
 	default:
 		return "", "", fmt.Errorf("unsupported media type: %s", file.Type)
-	}
-}
-
-func (s *MigrationService) uploadAudioDocument(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {
-	// Retry only a timeout before docs.save, using a fresh upload-server request.
-	for attempt := 0; ; attempt++ {
-		uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		kind, id, err := s.vkClient.UploadDocument(uploadCtx, groupID, data, name)
-		cancel()
-		if attempt == 1 || ctx.Err() != nil || !errors.Is(err, vk.ErrDocumentTransferTimeout) {
-			return kind, id, err
-		}
 	}
 }
 

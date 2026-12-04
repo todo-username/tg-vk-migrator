@@ -84,6 +84,15 @@ type DownloadedFile struct {
 	Data     []byte
 	FileName string
 	MimeType string
+	Audio    AudioMetadata
+}
+
+type AudioMetadata struct {
+	Voice           bool
+	DurationSeconds int
+	Title           string
+	Performer       string
+	Source          string
 }
 
 func NewClient(sessionStorage session.Storage, apiID int, apiHash string, rateLimiter *ratelimiter.RateLimiter, log logger.Logger) (*Client, error) {
@@ -729,7 +738,7 @@ func (m Message) HasComments() bool { return m.Replies != nil }
 // DownloadMedia заново получает сообщение (чтобы file_reference был свежим) и скачивает его медиа.
 // Файлы больше maxSize байт (если maxSize > 0) не скачиваются, чтобы не исчерпать память.
 func (c *Client) DownloadMedia(ctx context.Context, channelID int64, messageID, index int, maxSize int64) (*DownloadedFile, error) {
-	return c.downloadMessageMedia(ctx, messageID, index, maxSize, func(ctx context.Context) (*tg.Message, error) {
+	return c.downloadMessageMedia(ctx, channelID, messageID, index, maxSize, func(ctx context.Context) (*tg.Message, error) {
 		messages, err := c.getChannelMessages(ctx, channelID, []int{messageID})
 		if err != nil {
 			return nil, err
@@ -743,19 +752,22 @@ func (c *Client) DownloadMedia(ctx context.Context, channelID int64, messageID, 
 	})
 }
 
-func (c *Client) downloadMessageMedia(ctx context.Context, messageID, index int, maxSize int64, load func(context.Context) (*tg.Message, error)) (*DownloadedFile, error) {
-	loadMedia := func(ctx context.Context) (tg.MessageMediaClass, error) {
-		msg, err := load(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return messageMediaAt(msg, index)
-	}
-	media, err := loadMedia(ctx)
+func (c *Client) downloadMessageMedia(ctx context.Context, channelID int64, messageID, index int, maxSize int64, load func(context.Context) (*tg.Message, error)) (*DownloadedFile, error) {
+	msg, err := load(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return c.downloadMedia(ctx, &tg.Message{ID: messageID, Media: media}, maxSize, loadMedia)
+	media, err := messageMediaAt(msg, index)
+	if err != nil {
+		return nil, err
+	}
+	return c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
+		fresh, err := load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return messageMediaAt(fresh, index)
+	})
 }
 
 type CommentThread struct {
@@ -815,7 +827,7 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 
 // DownloadCommentMedia получает свежую ссылку на файл из ветки канала.
 func (c *Client) DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*DownloadedFile, error) {
-	return c.downloadMessageMedia(ctx, commentID, 0, maxSize, func(ctx context.Context) (*tg.Message, error) {
+	return c.downloadMessageMedia(ctx, channelID, commentID, 0, maxSize, func(ctx context.Context) (*tg.Message, error) {
 		return c.getCommentMessage(ctx, channelID, threadID, commentID)
 	})
 }
@@ -834,7 +846,7 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 		if err != nil {
 			return err
 		}
-		file, err := c.downloadMedia(ctx, &tg.Message{ID: msg.ID, Media: media}, maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
+		file, err := c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
 			fresh, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
 			if err != nil {
 				return nil, err
@@ -866,6 +878,20 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 		}
 	}
 	return nil, fmt.Errorf("comment %d of message %d not found", commentID, threadID)
+}
+
+func (c *Client) downloadMediaMessage(msg *tg.Message, media tg.MessageMediaClass, channelID int64) *tg.Message {
+	source := msg.PostAuthor
+	if document, ok := media.(*tg.MessageMediaDocument); ok {
+		if doc, ok := document.Document.(*tg.Document); ok && documentType(doc) == "audio" && strings.TrimSpace(source) == "" {
+			c.channelsMu.Lock()
+			if channel := c.channels[RawChannelID(channelID)]; channel != nil {
+				source = channel.title
+			}
+			c.channelsMu.Unlock()
+		}
+	}
+	return &tg.Message{ID: msg.ID, Media: media, PostAuthor: source}
 }
 
 func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int64, refresh func(context.Context) (tg.MessageMediaClass, error)) (*DownloadedFile, error) {
@@ -906,6 +932,9 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		file.Type = documentType(doc)
 		file.MimeType = doc.MimeType
 		file.FileName = documentFileName(doc, messageID)
+		if file.Type == "audio" {
+			file.Audio = documentAudioMetadata(doc, msg.PostAuthor)
+		}
 	default:
 		return nil, fmt.Errorf("message %d: unsupported media %T", messageID, msg.Media)
 	}
@@ -966,6 +995,18 @@ func largestPhotoSize(photo *tg.Photo) string {
 		}
 	}
 	return best
+}
+
+func documentAudioMetadata(doc *tg.Document, source string) AudioMetadata {
+	for _, attr := range doc.Attributes {
+		if audio, ok := attr.(*tg.DocumentAttributeAudio); ok {
+			return AudioMetadata{
+				Voice: audio.Voice, DurationSeconds: audio.Duration,
+				Title: audio.Title, Performer: audio.Performer, Source: source,
+			}
+		}
+	}
+	return AudioMetadata{Source: source}
 }
 
 func documentFileName(doc *tg.Document, messageID int) string {
