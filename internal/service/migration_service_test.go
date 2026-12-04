@@ -837,6 +837,7 @@ func (m *MockTGClient) DownloadCommentAttachments(ctx context.Context, channelID
 
 // MockVKClient реализует частичную реализацию VK Client для тестов
 type MockVKClient struct {
+	VerifyCommentFunc            func(context.Context, int64, int64, int64, ...string) error
 	CreatePostFunc               func(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
 	EditPostTextFunc             func(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
 	CreateCommentFunc            func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error)
@@ -845,8 +846,8 @@ type MockVKClient struct {
 	UploadVideoFunc              func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadDocumentFunc           func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	CreatePollFunc               func(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
-	PrepareCommentVideosFunc     func(ctx context.Context, attachments []string) ([]string, string, error)
-	CheckCommentVideosFunc       func(ctx context.Context, attachments, published []string) ([]string, string, error)
+	PrepareCommentVideosFunc     func(ctx context.Context, attachments []string) ([]string, error)
+	CheckCommentVideosFunc       func(ctx context.Context, attachments, published []string) ([]string, error)
 	CommentWithOnlyVideoLinkFunc func(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
 	UploadStoryMediaFunc         func(ctx context.Context, groupID int64, data []byte, video bool) (string, error)
 	PublishStoryFunc             func(ctx context.Context, groupID int64, uploadResult string) (int64, error)
@@ -878,7 +879,15 @@ func (m *MockVKClient) EditPostText(ctx context.Context, groupID, postID int64, 
 	return nil
 }
 
-func (m *MockVKClient) VerifyComment(context.Context, int64, int64, int64) error { return nil }
+func (m *MockVKClient) VerifyComment(ctx context.Context, groupID, postID, id int64, expected ...string) error {
+	if m.VerifyCommentFunc != nil {
+		return m.VerifyCommentFunc(ctx, groupID, postID, id, expected...)
+	}
+	return nil
+}
+func (m *MockVKClient) RestoreCommentAttachments(ctx context.Context, groupID, postID, id int64, previousText, text string, expected ...string) error {
+	return m.EditComment(ctx, groupID, id, text, expected...)
+}
 
 func (m *MockVKClient) EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 	if m.EditCommentFunc != nil {
@@ -887,18 +896,18 @@ func (m *MockVKClient) EditComment(ctx context.Context, groupID, commentID int64
 	return nil
 }
 
-func (m *MockVKClient) PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, string, error) {
+func (m *MockVKClient) PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error) {
 	if m.PrepareCommentVideosFunc != nil {
 		return m.PrepareCommentVideosFunc(ctx, attachments)
 	}
-	return attachments, "", nil
+	return attachments, nil
 }
 
-func (m *MockVKClient) CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, string, error) {
+func (m *MockVKClient) CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error) {
 	if m.CheckCommentVideosFunc != nil {
 		return m.CheckCommentVideosFunc(ctx, attachments, published)
 	}
-	return attachments, "", nil
+	return attachments, nil
 }
 
 func (m *MockVKClient) CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error) {
@@ -1170,8 +1179,8 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 
 		// Мок для PrepareCommentVideos - возвращаетAttachments без изменений
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-			return attachments, "", nil
+		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+			return attachments, nil
 		}
 
 		// Мок для EditComment - успешно редактирует
@@ -1278,8 +1287,8 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			return existingComment, nil
 		}
 
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-			return attachments, "", nil
+		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+			return attachments, nil
 		}
 
 		// EditComment возвращает ошибку на втором вызове
@@ -1375,9 +1384,9 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			return existingComment, nil
 		}
 
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
+		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
 			// Вернем 3 подготовленных вложения
-			return []string{"video-999_888", "video-888_777", "video-777_666"}, "", nil
+			return []string{"video-999_888", "video-888_777", "video-777_666"}, nil
 		}
 
 		// Мок для EditComment не нужен — ошибка будет до вызова
@@ -1436,8 +1445,8 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
 		return existingComment, nil
 	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 
 	svc := &MigrationService{vkClient: mockVKClient}
@@ -1527,8 +1536,8 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		return nil
 	}
 
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 
 	var uploadCount int
@@ -1686,8 +1695,8 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 		return nil
 	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 
 	// Mock GetAllByPostID: only the current comment (no blocking later comments).
@@ -1837,8 +1846,8 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 		editCallIDs = append(editCallIDs, commentID)
 		return nil
 	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 		return "video", "-999_888", nil
@@ -2170,8 +2179,8 @@ func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *te
 		editCallCount++
 		return nil
 	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 	var uploadCount int
 	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
@@ -2414,8 +2423,8 @@ func TestRepairCommentAnimationsAllPartsExistEditMode(t *testing.T) {
 		editCallCount++
 		return nil
 	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, string, error) {
-		return attachments, "", nil
+	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
+		return attachments, nil
 	}
 	var uploadCount int
 	mockVKClient.UploadPhotoFunc = func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {

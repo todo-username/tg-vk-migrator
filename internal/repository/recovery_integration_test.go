@@ -230,6 +230,79 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("video receipt and historical repair survive repository restart", func(t *testing.T) {
+		const attachment = "video-9_43_fixture_key"
+		mapping := domain.ChannelMapping{TelegramChannelID: -123, VKGroupID: 9}
+		var videoPostID int64
+		if err := db.QueryRowContext(ctx, `
+            INSERT INTO posts (telegram_channel_id, telegram_message_id, vk_group_id, vk_post_id, status, created_at)
+            VALUES (-123, 942, 9, 553, 'completed', now()) RETURNING id`).Scan(&videoPostID); err != nil {
+			t.Fatal(err)
+		}
+		repo := NewCommentRepository(db)
+		var id int64
+		if err := db.QueryRowContext(ctx, `
+            INSERT INTO comments (post_id, telegram_message_id, created_at, status, text, telegram_header)
+            VALUES ($1, 942, now(), 'pending', 'caption', 'Author (@author)') RETURNING id`, videoPostID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SaveAttachment(ctx, id, attachment); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.BeginCommentPublication(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SaveVKCommentIDs(ctx, id, []int64{944}); err != nil {
+			t.Fatal(err)
+		}
+		repo = NewCommentRepository(db)
+		pending, err := repo.GetPendingByPostID(ctx, videoPostID)
+		if err != nil || len(pending) != 1 || pending[0].VKAttachment != attachment || pending[0].VKPublicationPending ||
+			len(pending[0].VKCommentIDs) != 1 || pending[0].VKCommentIDs[0] != 944 {
+			t.Fatalf("unverified publication receipt after reopen: %+v, %v", pending, err)
+		}
+
+		// Recreate a historical row already marked complete while its native video is pending.
+		edit := &domain.PostLinkEdit{
+			OriginalText: "Author (@author)\ncaption", SentText: "Author (@author)\ncaption\nhttps://vk.ru/" + attachment,
+			VideoAttachments: []string{attachment},
+		}
+		if err := repo.MarkCompleted(ctx, id, 944, edit, []int64{944}); err != nil {
+			t.Fatal(err)
+		}
+		postRepo := NewPostRepository(db)
+		edits, err := postRepo.PendingLinkEdits(ctx, mapping)
+		if err != nil || len(edits) != 1 || len(edits[0].VideoAttachments) != 1 || edits[0].VideoAttachments[0] != attachment {
+			t.Fatalf("historical recovery after reopen: %+v, %v", edits, err)
+		}
+		assertParent := func(wantComplete bool) {
+			t.Helper()
+			vkID, found, complete, err := repo.FindCommentParent(ctx, videoPostID, 942)
+			if err != nil || !found || vkID != 944 || complete != wantComplete {
+				t.Fatalf("parent id=%d found=%t complete=%t error=%v", vkID, found, complete, err)
+			}
+		}
+		assertParent(false)
+		if err := postRepo.RecordLinkEdit(ctx, edits[0], true); err != nil {
+			t.Fatal(err)
+		}
+		assertParent(false)
+		if err := postRepo.RecordLinkEdit(ctx, edits[0], false); err != nil {
+			t.Fatal(err)
+		}
+		assertParent(true)
+
+		if _, err := db.ExecContext(ctx, `
+            UPDATE comments SET vk_video_recovery_checked = false, vk_attachment = 'video-9_43'
+            WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := postRepo.LegacyCommentVideos(ctx, mapping)
+		if err != nil || len(legacy) != 1 || legacy[0].VKCommentID != 944 || legacy[0].Text != "caption" || legacy[0].TelegramHeader != "Author (@author)" {
+			t.Fatalf("legacy video recovery candidate: %+v, %v", legacy, err)
+		}
+	})
+
 	t.Run("lookup album comment by member and acquire advisory lock", func(t *testing.T) {
 		comments := NewCommentRepository(db)
 		var commentID int64

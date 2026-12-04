@@ -28,10 +28,22 @@ func (s *MigrationService) checkLegacyCommentVideos(ctx context.Context, mapping
 			result = errors.Join(result, err)
 			continue
 		}
+		if link == "" {
+			result = errors.Join(result, s.postRepo.RecordLegacyCommentVideo(ctx, comment.ID, nil))
+			continue
+		}
 		var edit *domain.PostLinkEdit
-		if link != "" {
+		original := commentTextWithHeader(comment.TelegramHeader, comment.Text)
+		// The fallback must be an extra line after the source text. A URL
+		// typed in Telegram can itself match the uploaded video.
+		rendered, _, err := s.rewritePostLinks(ctx, mapping, original)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if text == strings.TrimSpace(original) || text == strings.TrimSpace(rendered) {
 			edit = &domain.PostLinkEdit{
-				OriginalText: comment.Text, SentText: commentTextWithVideoLinks(text, link),
+				OriginalText: original, SentText: commentTextWithVideoLinks(text, link),
 				VideoAttachments: []string{comment.VKAttachment},
 			}
 		}

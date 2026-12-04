@@ -273,7 +273,13 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 	err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE((vk_comment_ids->>-1)::bigint, vk_comment_id, 0),
 		       status = 'completed' AND NOT vk_publication_pending AND vk_repair_attachment = ''
-		FROM comments
+                   AND NOT EXISTS (
+                       SELECT 1 FROM post_link_edits e
+                       WHERE e.post_id = c.post_id AND e.vk_comment_id = c.vk_comment_id
+                         AND CASE WHEN jsonb_typeof(e.payload->'VideoAttachments') = 'array'
+                                  THEN jsonb_array_length(e.payload->'VideoAttachments') > 0 ELSE FALSE END
+                   )
+		FROM comments c
 		WHERE post_id = $1
 		  AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
 		ORDER BY (telegram_message_id = $2) DESC, id

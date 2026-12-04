@@ -89,7 +89,8 @@ type VKClient interface {
 	CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
 	EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
 	CreateComment(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error)
-	VerifyComment(ctx context.Context, groupID, postID, commentID int64) error
+	VerifyComment(ctx context.Context, groupID, postID, commentID int64, expected ...string) error
+	RestoreCommentAttachments(ctx context.Context, groupID, postID, commentID int64, previousText, text string, attachments ...string) error
 	EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error
 	UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
@@ -97,8 +98,8 @@ type VKClient interface {
 	DocumentAccessKey(ctx context.Context, id string) (string, error)
 	UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
-	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, string, error)
-	CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, string, error)
+	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error)
+	CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error)
 	CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
 	UploadStoryMedia(ctx context.Context, groupID int64, data []byte, video bool) (string, error)
 	PublishStory(ctx context.Context, groupID int64, uploadResult string) (int64, error)
@@ -587,12 +588,12 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		}
 
 		// Use PrepareCommentVideos to get the correct attachment format for comments
-		attachments, fallback, err := s.vkClient.PrepareCommentVideos(ctx, fullAttachments)
+		attachments, err := s.vkClient.PrepareCommentVideos(ctx, fullAttachments)
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("prepare comment videos for VK comment %d: %w", comment.TelegramMessageID, err))
 			continue
 		}
-		if fallback != "" || len(attachments) != len(fullAttachments) {
+		if len(attachments) != len(fullAttachments) {
 			result = errors.Join(result, fmt.Errorf("VK did not return all attachable media for comment %d", comment.TelegramMessageID))
 			continue
 		}
@@ -716,8 +717,18 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 			}
 
+			if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
+				result = errors.Join(result, fmt.Errorf("verify VK comment %d before repair: %w", vkID, err))
+				allEditsSucceeded = false
+				break
+			}
 			if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, batch...); err != nil {
 				result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", vkID, err))
+				allEditsSucceeded = false
+				break
+			}
+			if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID, batch...); err != nil {
+				result = errors.Join(result, fmt.Errorf("verify repaired VK comment %d: %w", vkID, err))
 				allEditsSucceeded = false
 				break
 			}
@@ -1208,17 +1219,11 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			vkCommentIDs = []int64{comment.VKCommentID}
 		}
 
-		var attachments, ready []string
-		var links string
+		firstUpload := comment.VKAttachment == ""
+		var attachments []string
 		err = s.retryOperation(ctx, func() error {
 			var err error
 			attachments, err = s.commentAttachments(ctx, repo, post, comment)
-			if err != nil {
-				return err
-			}
-			if len(attachments) <= vkMaxAttachmentsPerComment {
-				ready, links, err = s.vkClient.PrepareCommentVideos(ctx, attachments)
-			}
 			return err
 		})
 		if err != nil {
@@ -1230,20 +1235,13 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
 		}
 
-		split := len(attachments) > vkMaxAttachmentsPerComment
-		if split {
-			// Assign parts before checking readiness so a missing video
-			// cannot move later attachments into an earlier part.
-			ready = attachments
-		}
-		message := commentTextWithVideoLinks(text, links)
-		if strings.TrimSpace(commentTextWithHeader(comment.TelegramHeader, message)) == "" && len(ready) == 0 && len(vkCommentIDs) == 0 {
+		if strings.TrimSpace(commentTextWithHeader(comment.TelegramHeader, text)) == "" && len(attachments) == 0 && len(vkCommentIDs) == 0 {
 			if err := repo.MarkCompleted(ctx, comment.ID, 0, nil, nil); err != nil {
 				return err
 			}
 			continue
 		}
-		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, message, ready, replyToVKID, guid)
+		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, attachments, replyToVKID, guid)
 		if len(vkCommentIDs) > len(parts) {
 			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID)
 		}
@@ -1252,49 +1250,56 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				return err
 			}
 		}
-		if !split && links == "" && slices.ContainsFunc(attachments, func(attachment string) bool {
-			return strings.HasPrefix(attachment, "video")
-		}) {
-			// A previous run may have created these parts with temporary video links.
-			for i, id := range vkCommentIDs {
-				part := parts[i]
-				if err := s.vkClient.EditComment(ctx, post.VKGroupID, id, part.Text, part.Attachments...); err != nil {
+		for i, part := range parts {
+			if i < len(vkCommentIDs) {
+				id := vkCommentIDs[i]
+				err := s.vkClient.VerifyComment(ctx, post.VKGroupID, vkPostID, id, part.Attachments...)
+				if err == nil {
+					continue
+				}
+				if !errors.Is(err, vk.ErrCommentAttachmentsMissing) {
+					return fmt.Errorf("verify saved VK comment %d: %w", id, err)
+				}
+			}
+
+			var prepared []string
+			if len(parts) == 1 && firstUpload {
+				prepared, err = s.vkClient.PrepareCommentVideos(ctx, part.Attachments)
+			} else {
+				prepared, err = s.vkClient.CheckCommentVideos(ctx, part.Attachments, nil)
+			}
+			// Persist recovered keys even when another upload in this part is still processing.
+			if len(prepared) == len(part.Attachments) && !slices.Equal(part.Attachments, prepared) {
+				copy(part.Attachments, prepared)
+				value := strings.Join(attachments, ",")
+				if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {
+					return fmt.Errorf("save resolved video attachments for comment %d: %w", comment.ID, err)
+				}
+				comment.VKAttachment = value
+			}
+			if errors.Is(err, vk.ErrCommentVideosProcessing) || err == nil && len(prepared) != len(part.Attachments) {
+				return fmt.Errorf("Telegram comment %d is waiting for videos in part %d of %d: %w",
+					comment.TelegramMessageID, i+1, len(parts), vk.ErrCommentVideosProcessing)
+			}
+			if err != nil {
+				return fmt.Errorf("check videos for Telegram comment %d part %d: %w", comment.TelegramMessageID, i+1, err)
+			}
+			if i < len(vkCommentIDs) {
+				id := vkCommentIDs[i]
+				if err := s.vkClient.RestoreCommentAttachments(ctx, post.VKGroupID, vkPostID, id, part.Text, part.Text, part.Attachments...); err != nil {
 					return fmt.Errorf("restore native attachments in VK comment %d: %w", id, err)
 				}
+				continue
 			}
-		}
-		for i := len(vkCommentIDs); i < len(parts); i++ {
-			part := &parts[i]
-			if split {
-				prepared, fallback, err := s.vkClient.CheckCommentVideos(ctx, part.Attachments, nil)
-				if err != nil {
-					return fmt.Errorf("check videos for Telegram comment %d part %d: %w", comment.TelegramMessageID, i+1, err)
-				}
-				if fallback != "" || len(prepared) != len(part.Attachments) {
-					return fmt.Errorf("Telegram comment %d is waiting for videos in part %d of %d",
-						comment.TelegramMessageID, i+1, len(parts))
-				}
-				if !slices.Equal(part.Attachments, prepared) {
-					copy(part.Attachments, prepared)
-					value := strings.Join(attachments, ",")
-					if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {
-						return fmt.Errorf("save resolved video attachments for comment %d: %w", comment.ID, err)
-					}
-					comment.VKAttachment = value
-				}
-			}
-			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment, *part, vkCommentIDs)
+			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment, part, vkCommentIDs)
 			if err != nil {
 				return err
 			}
 		}
 
 		var edit *domain.PostLinkEdit
-		if unresolved || links != "" {
+		if unresolved {
 			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, comment.Text), SentText: parts[0].Text, Attachments: parts[0].Attachments}
-			if links != "" {
-				edit.VideoAttachments = attachments
-			}
 		}
 		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentIDs[0], edit, vkCommentIDs); err != nil {
 			return fmt.Errorf("save published VK comment %d: %w", vkCommentIDs[0], err)
@@ -1349,7 +1354,7 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 	verifyCtx, finishVerification := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	var conflict error
 	err = s.retryOperation(verifyCtx, func() error {
-		err := s.vkClient.VerifyComment(verifyCtx, groupID, postID, id)
+		err := s.vkClient.VerifyComment(verifyCtx, groupID, postID, id, part.Attachments...)
 		if errors.Is(err, vk.ErrCommentPublicationConflict) {
 			conflict = err
 			return nil
@@ -1357,18 +1362,24 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 		return err
 	})
 	finishVerification()
-	if err = errors.Join(err, conflict); err != nil {
+	err = errors.Join(err, conflict)
+	if errors.Is(err, vk.ErrCommentPublicationConflict) {
 		s.log.Warn("VK comment publication could not be verified", append(fields, "error", err)...)
 		return ids, fmt.Errorf("verify VK comment %d for post %d: %w", id, postID, err)
 	}
-	s.log.Info("VK comment publication verified", fields...)
-
+	// Preserve the confirmed write receipt even when the independent read is
+	// inconclusive. The next cycle must verify this ID before advancing.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	updated := append(ids, id)
-	if err := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) }); err != nil {
-		return ids, fmt.Errorf("VK comment %d published but local ID could not be saved: %w", id, err)
+	if saveErr := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) }); saveErr != nil {
+		return ids, fmt.Errorf("VK comment %d acknowledged but local ID could not be saved: %w", id, errors.Join(err, saveErr))
 	}
+	if err != nil {
+		s.log.Warn("VK comment publication could not be verified", append(fields, "error", err)...)
+		return updated, fmt.Errorf("verify VK comment %d for post %d: %w", id, postID, err)
+	}
+	s.log.Info("VK comment publication verified", fields...)
 	return updated, nil
 }
 

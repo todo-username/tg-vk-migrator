@@ -1,6 +1,7 @@
 package vk
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,10 +20,10 @@ func TestCheckCommentVideosPreservesKeyAndMatchesReturnedID(t *testing.T) {
 	})
 	attachments := []string{"photo-20_7", "video-20_30_key", "video21_31"}
 
-	got, links, err := client.CheckCommentVideos(t.Context(), attachments, nil)
+	got, err := client.CheckCommentVideos(t.Context(), attachments, nil)
 
-	if err != nil || links != "" || !slices.Equal(got, attachments) {
-		t.Fatalf("attachments = %v, links = %q, err = %v", got, links, err)
+	if err != nil || !slices.Equal(got, attachments) {
+		t.Fatalf("attachments = %v, err = %v", got, err)
 	}
 }
 
@@ -32,7 +33,7 @@ func TestCheckCommentVideosRejectsMalformedIDBeforeCallingVK(t *testing.T) {
 		writeJSON(w, `{"response":{"items":[]}}`)
 	})
 
-	_, _, err := client.CheckCommentVideos(t.Context(), []string{"video--20_30"}, nil)
+	_, err := client.CheckCommentVideos(t.Context(), []string{"video--20_30"}, nil)
 
 	if err == nil {
 		t.Fatal("expected invalid attachment error")
@@ -75,10 +76,10 @@ func TestCheckCommentVideosHandlesIncompleteResponseAndProcessing(t *testing.T) 
 	client.log = log
 	full := []string{"video-20_30", "video-20_31_key", "photo-20_7", "video-20_32"}
 
-	ready, links, err := client.CheckCommentVideos(t.Context(), full, nil)
-	if err != nil || !slices.Equal(ready, []string{"video-20_30_recovered", "photo-20_7"}) ||
-		links != "https://vk.ru/video-20_31_key\nhttps://vk.ru/video-20_32" {
-		t.Fatalf("first check: ready=%v links=%q err=%v", ready, links, err)
+	ready, err := client.CheckCommentVideos(t.Context(), full, nil)
+	if !errors.Is(err, ErrCommentVideosProcessing) ||
+		!slices.Equal(ready, []string{"video-20_30_recovered", "video-20_31_key", "photo-20_7", "video-20_32"}) {
+		t.Fatalf("first check: ready=%v err=%v", ready, err)
 	}
 
 	if len(log.warnings) != 2 ||
@@ -89,10 +90,10 @@ func TestCheckCommentVideosHandlesIncompleteResponseAndProcessing(t *testing.T) 
 		t.Fatalf("unexpected readiness diagnostics: %v", log.warnings)
 	}
 
-	ready, links, err = client.CheckCommentVideos(t.Context(), full, ready)
+	ready, err = client.CheckCommentVideos(t.Context(), ready, ready[:1])
 
 	want := []string{"video-20_30_recovered", "video-20_31_key", "photo-20_7", "video-20_32"}
-	if calls != 2 || err != nil || links != "" || !slices.Equal(ready, want) {
-		t.Fatalf("second check: calls=%d ready=%v links=%q err=%v", calls, ready, links, err)
+	if calls != 2 || err != nil || !slices.Equal(ready, want) {
+		t.Fatalf("second check: calls=%d ready=%v err=%v", calls, ready, err)
 	}
 }

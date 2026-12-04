@@ -55,11 +55,11 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	// Prepare video attachments (handle conversion, fallback detection)
-	preparedVideos, fallback, err := s.vkClient.PrepareCommentVideos(ctx, formattedVideos)
+	preparedVideos, err := s.vkClient.PrepareCommentVideos(ctx, formattedVideos)
 	if err != nil {
 		return err
 	}
-	if fallback != "" || len(preparedVideos) != len(formattedVideos) {
+	if len(preparedVideos) != len(formattedVideos) {
 		return fmt.Errorf("VK did not return all attachable videos for comment %d (expected %d, got %d)",
 			vkCommentIDs[0], len(formattedVideos), len(preparedVideos))
 	}
@@ -120,8 +120,14 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 			continue
 		}
 		part := parts[i]
+		if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
+			return fmt.Errorf("verify VK comment %d before round video repair: %w", vkID, err)
+		}
 		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)
+		}
+		if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID, part.Attachments...); err != nil {
+			return fmt.Errorf("verify repaired VK comment %d: %w", vkID, err)
 		}
 	}
 

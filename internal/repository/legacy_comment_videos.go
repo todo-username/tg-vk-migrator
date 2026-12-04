@@ -8,7 +8,7 @@ import (
 
 func (r *PostRepository) LegacyCommentVideos(ctx context.Context, mapping domain.ChannelMapping) ([]domain.Comment, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT c.id, c.vk_comment_id, c.vk_attachment, c.text
+		SELECT c.id, c.vk_comment_id, c.vk_attachment, c.text, c.telegram_header
 		FROM comments c JOIN posts p ON p.id = c.post_id
 		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2
 		  AND c.status = 'completed' AND c.vk_comment_id > 0 AND NOT c.vk_video_recovery_checked
@@ -21,7 +21,7 @@ func (r *PostRepository) LegacyCommentVideos(ctx context.Context, mapping domain
 	var comments []domain.Comment
 	for rows.Next() {
 		var comment domain.Comment
-		if err := rows.Scan(&comment.ID, &comment.VKCommentID, &comment.VKAttachment, &comment.Text); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.VKCommentID, &comment.VKAttachment, &comment.Text, &comment.TelegramHeader); err != nil {
 			return nil, err
 		}
 		comments = append(comments, comment)

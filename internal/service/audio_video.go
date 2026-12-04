@@ -18,10 +18,12 @@ import (
 const supportedAudioFormats = "ogg,mp3,wav,flac,aac,mov,matroska,webm,aiff,amr"
 
 type audioStream struct {
-	Codec    string `json:"codec_name"`
-	Profile  string `json:"profile"`
-	Channels int    `json:"channels"`
-	Duration string `json:"duration"`
+	Type       string `json:"codec_type"`
+	Codec      string `json:"codec_name"`
+	Profile    string `json:"profile"`
+	Channels   int    `json:"channels"`
+	SampleRate string `json:"sample_rate"`
+	Duration   string `json:"duration"`
 }
 
 type audioCard struct {
@@ -70,36 +72,23 @@ func audioAsVideo(ctx context.Context, file *telegram.DownloadedFile) ([]byte, e
 		return nil, err
 	}
 
-	probe := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
-		"-format_whitelist", supportedAudioFormats, "-select_streams", "a:0", "-show_entries",
-		"stream=codec_name,profile,channels,duration:format=duration", "-of", "json", "input")
-	probe.Dir = dir
-	data, err := probe.Output()
+	input, err := probeAudioVideo(ctx, dir, "input", supportedAudioFormats, "a:0")
 	if err != nil {
-		if failure, ok := err.(*exec.ExitError); ok {
-			return nil, fmt.Errorf("ffprobe: %w: %s", err, strings.TrimSpace(string(failure.Stderr)))
-		}
-		return nil, fmt.Errorf("ffprobe: %w", err)
+		return nil, err
 	}
-	var info struct {
-		Streams []audioStream
-		Format  struct{ Duration string }
-	}
-	if err := json.Unmarshal(data, &info); err != nil {
-		return nil, fmt.Errorf("read ffprobe audio metadata: %w", err)
-	}
-	if len(info.Streams) == 0 {
+	if len(input.Streams) == 0 {
 		return nil, fmt.Errorf("input has no audio stream")
 	}
-
-	stream := info.Streams[0]
+	stream := input.Streams[0]
+	sourceDuration := mediaDuration(stream.Duration, input.Format.Duration)
 	duration := file.Audio.DurationSeconds
 	if duration <= 0 {
-		for _, raw := range []string{stream.Duration, info.Format.Duration} {
-			if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 && seconds < math.MaxInt32 {
-				duration = int(math.Ceil(seconds))
-				break
-			}
+		duration = int(math.Ceil(sourceDuration))
+	}
+	if sourceDuration == 0 {
+		sourceDuration, err = probeAudioSamples(ctx, dir, stream.SampleRate)
+		if err != nil {
+			return nil, err
 		}
 	}
 	card := makeAudioCard(file, duration)
@@ -129,7 +118,96 @@ func audioAsVideo(ctx context.Context, file *telegram.DownloadedFile) ([]byte, e
 	if logs, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(string(logs)))
 	}
+	output, err := probeAudioVideo(ctx, dir, "output.mp4", "mov", "")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkAudioVideoDuration(sourceDuration, output); err != nil {
+		return nil, err
+	}
 	return os.ReadFile(filepath.Join(dir, "output.mp4"))
+}
+
+type audioVideoProbe struct {
+	Streams []audioStream
+	Format  struct{ Duration string }
+}
+
+func probeAudioVideo(ctx context.Context, dir, name, formats, selection string) (audioVideoProbe, error) {
+	args := []string{"-v", "error", "-protocol_whitelist", "file", "-format_whitelist", formats}
+	if selection != "" {
+		args = append(args, "-select_streams", selection)
+	}
+	args = append(args, "-show_entries", "stream=codec_type,codec_name,profile,channels,sample_rate,duration:format=duration", "-of", "json", name)
+	probe := exec.CommandContext(ctx, "ffprobe", args...)
+	probe.Dir = dir
+	var info audioVideoProbe
+	data, err := probe.Output()
+	if err != nil {
+		if failure, ok := err.(*exec.ExitError); ok {
+			return info, fmt.Errorf("ffprobe %s: %w: %s", name, err, strings.TrimSpace(string(failure.Stderr)))
+		}
+		return info, fmt.Errorf("ffprobe %s: %w", name, err)
+	}
+	if err := json.Unmarshal(data, &info); err != nil {
+		return info, fmt.Errorf("read ffprobe metadata for %s: %w", name, err)
+	}
+	return info, nil
+}
+
+// Streamed containers may have no duration in their headers.
+func probeAudioSamples(ctx context.Context, dir, sampleRate string) (float64, error) {
+	rate, err := strconv.Atoi(sampleRate)
+	if err != nil || rate <= 0 {
+		return 0, fmt.Errorf("ffprobe could not determine the source audio sample rate")
+	}
+	probe := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+		"-format_whitelist", supportedAudioFormats, "-select_streams", "a:0",
+		"-show_entries", "frame=nb_samples", "-of", "csv=p=0", "input")
+	probe.Dir = dir
+	data, err := probe.Output()
+	if err != nil {
+		return 0, fmt.Errorf("ffprobe source audio samples: %w", err)
+	}
+	var samples int64
+	for line := range strings.SplitSeq(string(data), "\n") {
+		raw, _, _ := strings.Cut(line, ",")
+		count, err := strconv.ParseInt(raw, 10, 64)
+		if err == nil && count > 0 {
+			samples += count
+		}
+	}
+	if samples == 0 {
+		return 0, fmt.Errorf("ffprobe could not determine the source audio duration")
+	}
+	return float64(samples) / float64(rate), nil
+}
+
+func mediaDuration(values ...string) float64 {
+	for _, raw := range values {
+		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 && seconds < math.MaxInt32 {
+			return seconds
+		}
+	}
+	return 0
+}
+
+func checkAudioVideoDuration(source float64, output audioVideoProbe) error {
+	var audio, video float64
+	for _, stream := range output.Streams {
+		switch stream.Type {
+		case "audio":
+			audio = mediaDuration(stream.Duration)
+		case "video":
+			video = mediaDuration(stream.Duration)
+		}
+	}
+	// Container estimates, AAC padding and the final video frame can differ.
+	const tolerance = 0.25
+	if audio == 0 || video == 0 || math.Abs(source-audio) > tolerance || math.Abs(source-video) > tolerance {
+		return fmt.Errorf("MP4 duration differs from source audio: source %.3fs, audio %.3fs, video %.3fs", source, audio, video)
+	}
+	return nil
 }
 
 func (card audioCard) videoFilter(dir string) (string, error) {

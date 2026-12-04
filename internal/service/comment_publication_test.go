@@ -12,6 +12,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 func TestMigrateCommentsProtectsChronologyWithLegacyID(t *testing.T) {
@@ -172,6 +173,7 @@ func TestMigrateCommentsRestoresExistingPartWhenVideoBecomesReady(t *testing.T) 
 		return repo, func() {}, nil
 	}
 	svc := &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: &MockVKClient{
+		VerifyCommentFunc: func(context.Context, int64, int64, int64, ...string) error { return vk.ErrCommentAttachmentsMissing },
 		EditCommentFunc: func(_ context.Context, groupID, vkID int64, text string, attachments ...string) error {
 			edits++
 			if groupID != 9 || vkID != 40 || text != "caption" || !slices.Equal(attachments, []string{"photo-9_7", "video-9_8"}) {
@@ -339,20 +341,20 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 
 	stalled := true
 	var checks []string
-	check := func(_ context.Context, attachments []string) ([]string, string, error) {
+	check := func(_ context.Context, attachments []string) ([]string, error) {
 		checks = append(checks, strings.Join(attachments, ","))
 		if stalled && slices.Contains(attachments, "video-9_6") {
-			return []string{"video-9_7"}, "https://vk.ru/video-9_6", nil
+			return attachments, vk.ErrCommentVideosProcessing
 		}
 		if slices.Equal(attachments, []string{"video-9_4", "video-9_5"}) {
-			return []string{"video-9_4_fixture_key", "video-9_5"}, "", nil
+			return []string{"video-9_4_fixture_key", "video-9_5"}, nil
 		}
-		return attachments, "", nil
+		return attachments, nil
 	}
 	var calls []commentCall
 	client := &MockVKClient{
 		PrepareCommentVideosFunc: check,
-		CheckCommentVideosFunc: func(ctx context.Context, attachments, _ []string) ([]string, string, error) {
+		CheckCommentVideosFunc: func(ctx context.Context, attachments, _ []string) ([]string, error) {
 			return check(ctx, attachments)
 		},
 		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, media ...string) (int64, error) {

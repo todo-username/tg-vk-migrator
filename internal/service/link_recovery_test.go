@@ -21,8 +21,10 @@ func (c linkEditConnector) Connect(context.Context) (driver.Conn, error) { retur
 
 type linkEditSQLConn struct {
 	driver.Conn
-	t      *testing.T
-	locked *bool
+	t       *testing.T
+	locked  *bool
+	payload []byte
+	writes  func(string, []driver.NamedValue)
 }
 
 func (c *linkEditSQLConn) Close() error { return nil }
@@ -31,17 +33,23 @@ func (c *linkEditSQLConn) QueryContext(_ context.Context, _ string, args []drive
 	if !*c.locked || len(args) != 2 || args[0].Value != int64(2) || args[1].Value != int64(40) {
 		c.t.Fatalf("reload outside lock or with wrong row: locked=%v args=%v", *c.locked, args)
 	}
-	return &linkEditSQLRow{}, nil
+	return &linkEditSQLRow{payload: c.payload}, nil
 }
 
-func (c *linkEditSQLConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+func (c *linkEditSQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if !*c.locked {
 		c.t.Fatal("stored edit result outside lock")
+	}
+	if c.writes != nil {
+		c.writes(query, args)
 	}
 	return driver.RowsAffected(1), nil
 }
 
-type linkEditSQLRow struct{ read bool }
+type linkEditSQLRow struct {
+	read    bool
+	payload []byte
+}
 
 func (*linkEditSQLRow) Columns() []string { return []string{"payload"} }
 func (*linkEditSQLRow) Close() error      { return nil }
@@ -50,6 +58,10 @@ func (r *linkEditSQLRow) Next(values []driver.Value) error {
 		return io.EOF
 	}
 	r.read = true
+	if r.payload != nil {
+		values[0] = r.payload
+		return nil
+	}
 	values[0] = []byte(`{"OriginalText":"caption","SentText":"stale rendered caption","Attachments":["photo-9_7","video-9_8"]}`)
 	return nil
 }

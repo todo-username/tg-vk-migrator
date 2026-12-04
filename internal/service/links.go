@@ -13,6 +13,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 var textURL = regexp.MustCompile("(?i)(?:https?://|tg://|(?:www\\.)?(?:t\\.me|telegram\\.me)/)[^\\s<>()\\[\\]{}\\x22«»“”]+")
@@ -174,14 +175,24 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
 	attachments := edit.Attachments
-	var videoLinks string
 	if err == nil && len(edit.VideoAttachments) > 0 {
-		attachments, videoLinks, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
-		text = commentTextWithVideoLinks(text, videoLinks)
-	}
-	if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
+		attachments, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
+		complete := len(attachments) == len(edit.VideoAttachments)
+		if complete {
+			edit.VideoAttachments = attachments
+		}
+		if errors.Is(err, vk.ErrCommentVideosProcessing) || err == nil && !complete {
+			return s.postRepo.RecordLinkEdit(ctx, edit, true)
+		}
+		if err == nil {
+			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
+		}
+	} else if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
 		if edit.VKCommentID > 0 {
 			err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
+			if err == nil {
+				err = s.vkClient.VerifyComment(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, attachments...)
+			}
 		} else {
 			err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
 		}
@@ -192,8 +203,6 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 	}
 	edit.SentText = text
 	edit.Attachments = attachments
-	if videoLinks == "" {
-		edit.VideoAttachments = nil
-	}
-	return s.postRepo.RecordLinkEdit(ctx, edit, unresolved || videoLinks != "")
+	edit.VideoAttachments = nil
+	return s.postRepo.RecordLinkEdit(ctx, edit, unresolved)
 }

@@ -184,7 +184,9 @@ func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
 				return
 			}
 			item := byID[id]
-			response(map[string]any{"items": []map[string]int64{{"id": id, "post_id": item.post, "owner_id": -9}}})
+			response(map[string]any{"items": []map[string]any{{
+				"id": id, "post_id": item.post, "owner_id": -9, "attachments": publicationAttachments(t, item.media),
+			}}})
 		default:
 			t.Errorf("unexpected API request, including repeated upload: %s", r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -240,7 +242,7 @@ func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(postsTried) != 3 || postsTried[0] != postsTried[1] || postsTried[1] == postsTried[2] ||
-		len(inserted) != 18 || len(commentsTried) != 19 || len(comments) != 18 || reads != 19 || replays != 0 ||
+		len(inserted) != 18 || len(commentsTried) != 19 || len(comments) != 18 || reads != 20 || replays != 0 ||
 		rejectedGUID == "" || commentsTried[10] != rejectedGUID || commentsTried[11] != rejectedGUID {
 		t.Fatalf("posts=%v comments=%v inserted=%d reads=%d replays=%d", postsTried, commentsTried, len(inserted), reads, replays)
 	}
@@ -267,16 +269,42 @@ func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
 	}
 }
 
+func publicationAttachments(t *testing.T, media string) []map[string]any {
+	t.Helper()
+	var result []map[string]any
+	for _, attachment := range strings.Split(media, ",") {
+		if attachment == "" {
+			continue
+		}
+		start := strings.IndexAny(attachment, "-0123456789")
+		if start < 0 {
+			t.Errorf("malformed fixture attachment %q", attachment)
+			continue
+		}
+		kind := attachment[:start]
+		tokens := strings.Split(attachment[start:], "_")
+		owner, ownerErr := strconv.Atoi(tokens[0])
+		id, idErr := strconv.Atoi(tokens[1])
+		if ownerErr != nil || idErr != nil {
+			t.Errorf("malformed fixture attachment %q", attachment)
+		}
+		result = append(result, map[string]any{"type": kind, kind: map[string]int{"owner_id": owner, "id": id}})
+	}
+	return result
+}
+
 func TestUnverifiedVKCommentNeverBecomesCompleted(t *testing.T) {
 	for _, tc := range []struct {
 		name, readResponse, want string
 		reads                    int
+		keepPending, noReceipt   bool
 	}{
-		{"foreign post", `{"response":{"items":[{"id":420,"post_id":409}]}}`, "post_id=409", 1},
-		{"deleted", `{"response":{"items":[{"id":420,"deleted":1}]}}`, "is deleted", 1},
-		{"not found", `{"error":{"error_code":104}}`, "not found", 2},
-		{"transient", `{"error":{"error_code":10}}`, "VK API error 10", 2},
-		{"empty read", `{"response":{"items":[]}}`, "not visible", 2},
+		{"foreign post", `{"response":{"items":[{"id":420,"post_id":409}]}}`, "post_id=409", 1, true, false},
+		{"deleted", `{"response":{"items":[{"id":420,"deleted":1}]}}`, "is deleted", 1, true, false},
+		{"not found", `{"error":{"error_code":104}}`, "not found", 3, false, false},
+		{"transient", `{"error":{"error_code":10}}`, "VK API error 10", 3, false, false},
+		{"unknown write", "", "no published comment ID", 0, true, true},
+		{"empty read", `{"response":{"items":[]}}`, "not visible", 3, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -289,6 +317,10 @@ func TestUnverifiedVKCommentNeverBecomesCompleted(t *testing.T) {
 				switch r.URL.Path {
 				case "/method/wall.createComment":
 					writes++
+					if tc.noReceipt {
+						fmt.Fprint(w, `{"response":{}}`)
+						return
+					}
 					fmt.Fprint(w, `{"response":{"comment_id":420}}`)
 				case "/method/wall.getComment":
 					reads++
@@ -313,8 +345,12 @@ func TestUnverifiedVKCommentNeverBecomesCompleted(t *testing.T) {
 
 			mu.Lock()
 			defer mu.Unlock()
+			var ids []int64
+			if !tc.keepPending {
+				ids = []int64{420}
+			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) || resumed == nil ||
-				!row.VKPublicationPending || row.Status == domain.StatusCompleted || len(row.VKCommentIDs) != 0 || writes != 1 || reads != tc.reads {
+				row.VKPublicationPending != tc.keepPending || row.Status == domain.StatusCompleted || !slices.Equal(row.VKCommentIDs, ids) || writes != 1 || reads != tc.reads {
 				t.Fatalf("err=%v resumed=%v state=%+v writes=%d reads=%d", err, resumed, row, writes, reads)
 			}
 		})

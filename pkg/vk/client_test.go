@@ -113,9 +113,9 @@ func TestCreateCommentReplyWaitsForVideoPlayer(t *testing.T) {
 			t.Errorf("unexpected API method: %s", r.URL.Path)
 		}
 	})
-	attachments, links, err := c.PrepareCommentVideos(t.Context(), []string{"video20_30"})
-	if err != nil || links != "" {
-		t.Fatalf("prepare videos = %v, %q, %v", attachments, links, err)
+	attachments, err := c.PrepareCommentVideos(t.Context(), []string{"video20_30"})
+	if err != nil {
+		t.Fatalf("prepare videos = %v, %v", attachments, err)
 	}
 	if id, err := c.CreateComment(t.Context(), 10, 67, 42, "", "nested-8", attachments...); err != nil || id != 43 {
 		t.Fatalf("reply ID = %d, error = %v", id, err)
@@ -135,12 +135,11 @@ func TestPrepareCommentVideosKeepsNativeClipWithoutPlayer(t *testing.T) {
 			{"owner_id":-20,"id":32,"player":"https://example.com/player"}
 		]}}`)
 	})
-	attachments, links, err := c.prepareCommentVideos(t.Context(), []string{
+	attachments, err := c.prepareCommentVideos(t.Context(), []string{
 		"photo20_1", "video-20_30", "video-20_31", "video-20_32",
 	}, 200*time.Millisecond)
-	if err != nil || strings.Join(attachments, ",") != "photo20_1,video-20_30,video-20_32" ||
-		links != "https://vk.ru/video-20_31" {
-		t.Fatalf("prepare videos = %v, %q, %v", attachments, links, err)
+	if !errors.Is(err, ErrCommentVideosProcessing) || strings.Join(attachments, ",") != "photo20_1,video-20_30,video-20_31,video-20_32" {
+		t.Fatalf("prepare videos = %v, %v", attachments, err)
 	}
 	if checks.Load() != 1 {
 		t.Fatalf("video.get calls = %d", checks.Load())

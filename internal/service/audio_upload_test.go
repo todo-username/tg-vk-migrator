@@ -3,7 +3,9 @@ package service
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,5 +109,58 @@ func TestAudioCopiesAACLC(t *testing.T) {
 	before, after := runAudioTool(t, aac, "ffprobe", args...), runAudioTool(t, mp4, "ffprobe", args...)
 	if len(before) == 0 || !bytes.Equal(before, after) {
 		t.Fatalf("AAC packet hashes differ (before=%d bytes, after=%d bytes)", len(before), len(after))
+	}
+}
+
+func TestAudioVideoKeepsLongRecording(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.m4a")
+	runAudioTool(t, nil, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=187", "-c:a", "aac", "-b:a", "192k", source)
+	input, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp4, err := audioAsVideo(t.Context(), &telegram.DownloadedFile{
+		Data: input, FileName: "music.m4a",
+		Audio: telegram.AudioMetadata{Title: "Track", Performer: "Artist", DurationSeconds: 187},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "full.mp4")
+	if err := os.WriteFile(output, mp4, 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe := runAudioTool(t, nil, "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration",
+		"-of", "csv=p=0", output)
+	durations := map[string]float64{}
+	for _, line := range strings.Split(strings.TrimSpace(string(probe)), "\n") {
+		kind, raw, _ := strings.Cut(line, ",")
+		durations[kind], err = strconv.ParseFloat(raw, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{"audio", "video"} {
+		if duration := durations[kind]; duration < 186.8 || duration > 187.2 {
+			t.Fatalf("%s duration = %.3f, expected 187 seconds", kind, duration)
+		}
+	}
+	t.Logf("187-second source: audio=%.3fs video=%.3fs", durations["audio"], durations["video"])
+
+	runAudioTool(t, nil, "ffmpeg", "-v", "error", "-i", output, "-t", "61", "-c", "copy", filepath.Join(dir, "cut.mp4"))
+	shortened, err := probeAudioVideo(t.Context(), dir, "cut.mp4", "mov", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAudioVideoDuration(187, shortened); err == nil {
+		t.Fatal("61-second output passed the duration check")
+	}
+}
+
+func TestAudioVideoDurationWithStreamedWebM(t *testing.T) {
+	input := audioFixture(t, "-c:a", "libopus", "-f", "webm", "pipe:1")
+	if _, err := audioAsVideo(t.Context(), &telegram.DownloadedFile{Data: input, FileName: "audio.webm"}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -58,3 +58,42 @@ func TestCreateCommentParameterErrorRetainsOnlySafeHints(t *testing.T) {
 		t.Fatalf("id=%d error=%v", id, err)
 	}
 }
+
+func TestVerifyCommentRequiresEveryAttachmentIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, attachments string
+		wantMissing       bool
+	}{
+		{"complete", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"video","video":{"owner_id":-9,"id":2}}]`, false},
+		{"wrong owner", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"video","video":{"owner_id":-8,"id":2}}]`, true},
+		{"wrong type", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"doc","doc":{"owner_id":-9,"id":2}}]`, true},
+		{"one missing", `[{"type":"photo","photo":{"owner_id":-9,"id":1}}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/method/wall.getComment" {
+					t.Errorf("unexpected method %s", r.URL.Path)
+				}
+				writeJSON(w, `{"response":{"items":[{"id":42,"post_id":469,"attachments":`+tc.attachments+`}]}}`)
+			})
+			err := client.VerifyComment(t.Context(), 9, 469, 42, "photo-9_1", "video-9_2_fixture_key")
+			if tc.wantMissing && !errors.Is(err, ErrCommentAttachmentsMissing) || !tc.wantMissing && err != nil {
+				t.Fatalf("VerifyComment: %v", err)
+			}
+		})
+	}
+}
+
+func TestRestoreCommentAttachmentsRejectsExternallyEditedText(t *testing.T) {
+	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/method/wall.getComment" {
+			t.Errorf("unexpected write to edited comment: %s", r.URL.Path)
+		}
+		writeJSON(w, `{"response":{"items":[{"id":42,"post_id":469,"text":"Changed by a user"}]}}`)
+	})
+	err := client.RestoreCommentAttachments(t.Context(), 9, 469, 42,
+		"Author\nOriginal text\nhttps://vk.ru/video-9_2", "Author\nOriginal text", "video-9_2")
+	if !errors.Is(err, ErrCommentPublicationConflict) {
+		t.Fatalf("RestoreCommentAttachments: %v", err)
+	}
+}
