@@ -23,17 +23,9 @@ func (c *Client) CheckPoll(ctx context.Context, groupID int64, attachment, quest
 	if err != nil {
 		return err
 	}
-	poll, err := c.api.PollsGetByID(api.Params{
-		"owner_id": -groupID, "poll_id": pollID, "is_board": false,
-	}.WithContext(ctx))
+	poll, err := c.readWallPoll(ctx, groupID, pollID)
 	if err != nil {
-		return fmt.Errorf("polls.getById owner_id=%d poll_id=%d v=%s: %w", -groupID, pollID, c.api.Version, err)
-	}
-	c.log.Info("Read VK poll", "owner_id", poll.OwnerID, "poll_id", poll.ID,
-		"closed", poll.Closed, "is_board", poll.IsBoard, "end_date", poll.EndDate,
-		"anonymous", poll.Anonymous, "multiple", poll.Multiple, "answer_count", len(poll.Answers))
-	if int64(poll.OwnerID) != -groupID || int64(poll.ID) != pollID || bool(poll.IsBoard) {
-		return fmt.Errorf("polls.getById did not confirm wall poll %s", attachment)
+		return err
 	}
 	if poll.Question != question || bool(poll.Multiple) != multiple || bool(poll.Anonymous) != anonymous ||
 		int64(poll.EndDate) != endDate || len(poll.Answers) != len(options) {
@@ -45,6 +37,22 @@ func (c *Client) CheckPoll(ctx context.Context, groupID int64, attachment, quest
 		}
 	}
 	return nil
+}
+
+func (c *Client) readWallPoll(ctx context.Context, groupID, pollID int64) (api.PollsGetByIDResponse, error) {
+	poll, err := c.api.PollsGetByID(api.Params{
+		"owner_id": -groupID, "poll_id": pollID, "is_board": false,
+	}.WithContext(ctx))
+	if err != nil {
+		return poll, fmt.Errorf("polls.getById owner_id=%d poll_id=%d v=%s: %w", -groupID, pollID, c.api.Version, err)
+	}
+	c.log.Info("Read VK poll", "owner_id", poll.OwnerID, "poll_id", poll.ID,
+		"closed", poll.Closed, "is_board", poll.IsBoard, "end_date", poll.EndDate,
+		"anonymous", poll.Anonymous, "multiple", poll.Multiple, "answer_count", len(poll.Answers))
+	if int64(poll.OwnerID) != -groupID || int64(poll.ID) != pollID || bool(poll.IsBoard) {
+		return poll, fmt.Errorf("polls.getById did not confirm wall poll %d_%d", -groupID, pollID)
+	}
+	return poll, nil
 }
 
 func (c *Client) VerifyWallPoll(ctx context.Context, groupID, postID int64, attachment string) error {

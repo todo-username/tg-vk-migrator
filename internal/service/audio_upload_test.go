@@ -45,15 +45,34 @@ func TestAudioUploadTemplates(t *testing.T) {
 		seconds                                                int
 		metadata                                               telegram.AudioMetadata
 	}{
-		{"voice", "same.wav", "Telegram", "Голосовое сообщение", "Канал", "0:07", "0x65DECA", 7,
-			telegram.AudioMetadata{Voice: true, Source: "Канал", DurationSeconds: 7}},
-		{"music", "same.wav", "Музыка", "Песня %{literal}: 'тест'", "Исполнитель", "0:02", "0xC4A5FF", 2,
-			telegram.AudioMetadata{Title: "Песня %{literal}: 'тест'", Performer: "Исполнитель"}},
+		{"voice", "same.wav", "Голосовое", "Голосовое сообщение", "Канал Telegram", "0:07", "0x65DECA", 7,
+			telegram.AudioMetadata{Voice: true, Source: "Канал Telegram", DurationSeconds: 7}},
+		{"music", "same.wav", "Музыка", "Telegram %{literal}: 'тест'", "Исполнитель Telegram", "0:02", "0xC4A5FF", 2,
+			telegram.AudioMetadata{Title: "Telegram %{literal}: 'тест'", Performer: "Исполнитель Telegram"}},
+		{"title alone", "same.wav", "Аудио", "Запись Telegram", "", "0:02", "0xC4A5FF", 2,
+			telegram.AudioMetadata{Title: "Запись Telegram"}},
 		{"file name fallback", "Запись.wav", "Аудио", "Запись", "", "0:02", "0xC4A5FF", 2, telegram.AudioMetadata{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := &telegram.DownloadedFile{Type: domain.MediaTypeAudio, MimeType: "audio/wav", FileName: tc.filename, Data: wav, Audio: tc.metadata}
 			card := makeAudioCard(file, tc.seconds)
+			filterDir := t.TempDir()
+			filter, err := card.videoFilter(filterDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]string{"label": tc.label, "title": tc.title, "detail": tc.detail, "duration": tc.duration} {
+				if want == "" {
+					continue
+				}
+				got, err := os.ReadFile(filepath.Join(filterDir, name))
+				if err != nil || string(got) != want {
+					t.Fatalf("rendered %s = %q, want %q, err = %v", name, got, want, err)
+				}
+			}
+			if !strings.Contains(filter, "s=640x360:r=25") || !strings.Contains(filter, "showwaves=s=536x88") {
+				t.Fatalf("card canvas or waveform changed: %s", filter)
+			}
 			if card.label != tc.label || card.title != tc.title || card.detail != tc.detail || card.duration != tc.duration || card.accent != tc.accent {
 				t.Fatalf("unexpected card: %+v", card)
 			}

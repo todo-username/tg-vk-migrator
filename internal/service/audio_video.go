@@ -49,7 +49,7 @@ func makeAudioCard(file *telegram.DownloadedFile, duration int) audioCard {
 		}
 	}
 	if file.Audio.Voice {
-		card.label, card.title = "Telegram", "Голосовое сообщение"
+		card.label, card.title = "Голосовое", "Голосовое сообщение"
 		card.detail = strings.TrimSpace(file.Audio.Source)
 		card.background, card.panel, card.accent = "0x10232C", "0x193641", "0x65DECA"
 	}

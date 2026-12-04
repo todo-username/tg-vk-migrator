@@ -20,6 +20,7 @@ import (
 )
 
 type Client struct {
+	pollProbe   bool
 	api         *api.VK
 	tokens      TokenProvider
 	rateLimiter *ratelimiter.RateLimiter
@@ -121,6 +122,11 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 				err = rejected
 			} else if method == "wall.post" {
 				err = wallPostAPIError(responseErr)
+				if hasPollAttachment(params) {
+					err = pollAPIError(method, responseErr, err, token)
+				}
+			} else if c.pollProbe {
+				err = pollAPIError(method, responseErr, responseErr.Code, token)
 			} else if method == "wall.createComment" {
 				err = commentAPIError(responseErr)
 			} else {
@@ -136,6 +142,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			token, refreshed = updated, true
 			c.log.Info("VK token refreshed after authorization error")
 			continue
+		}
+		if c.pollProbe {
+			return resp, err
 		}
 		if !isHTTPRateLimit && !errors.Is(err, api.ErrTooMany) && !errors.Is(err, api.ErrFlood) {
 			return resp, err
