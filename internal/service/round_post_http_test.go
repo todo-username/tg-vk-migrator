@@ -1,0 +1,176 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/ratelimiter"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
+)
+
+type roundPostConnector struct {
+	driver.Connector
+	conn *roundPostSQL
+}
+
+func (c roundPostConnector) Connect(context.Context) (driver.Conn, error) { return c.conn, nil }
+
+type roundPostSQL struct {
+	driver.Conn
+	t         *testing.T
+	vkPostID  int64
+	completed bool
+}
+
+func (*roundPostSQL) Close() error { return nil }
+
+func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	switch {
+	case strings.Contains(query, "SET status = 'processing'"), strings.Contains(query, "SET status = 'failed'"):
+	case strings.Contains(query, "SET vk_publication_pending = TRUE"):
+		if c.vkPostID != 0 {
+			c.t.Fatal("already published post reserved a second time")
+		}
+	case strings.Contains(query, "SET status = 'completed'"):
+		if args[0].Value != c.vkPostID {
+			c.t.Fatalf("completed the wrong post: %v", args)
+		}
+		c.completed = true
+	default:
+		c.t.Fatalf("unexpected SQL: %s", query)
+	}
+	return driver.RowsAffected(1), nil
+}
+
+func (c *roundPostSQL) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if !strings.Contains(query, "SET vk_post_id = $2") || c.vkPostID != 0 {
+		c.t.Fatalf("unexpected post publication save: %s, %v", query, args)
+	}
+	c.vkPostID = args[1].Value.(int64)
+	return &roundPostRow{id: args[0].Value.(int64)}, nil
+}
+
+type roundPostRow struct{ id int64 }
+
+func (*roundPostRow) Columns() []string { return []string{"id"} }
+func (*roundPostRow) Close() error      { return nil }
+func (r *roundPostRow) Next(values []driver.Value) error {
+	if r.id == 0 {
+		return io.EOF
+	}
+	values[0], r.id = r.id, 0
+	return nil
+}
+
+func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
+	var saves, transfers, wallPosts, automaticPosts atomic.Int32
+	var suppressWallPost atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/method/video.save":
+			saves.Add(1)
+			suppressWallPost.Store(r.FormValue("wallpost") == "0")
+			if r.FormValue("group_id") != "9" {
+				t.Error("unexpected video owner")
+			}
+			fmt.Fprint(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload","owner_id":-9,"video_id":203,"access_key":"round_key"}}`, r.Host))
+		case "/upload":
+			transfers.Add(1)
+			if !suppressWallPost.Load() {
+				automaticPosts.Add(1)
+			}
+			file, header, err := r.FormFile("video_file")
+			if err != nil {
+				t.Errorf("missing video_file: %v", err)
+			} else {
+				defer file.Close()
+				if header.Filename != "round.mp4" {
+					t.Errorf("filename = %q", header.Filename)
+				}
+			}
+			fmt.Fprint(w, `{"video_id":203}`)
+		case "/method/wall.post":
+			wallPosts.Add(1)
+			if r.FormValue("attachments") != "video-9_203_round_key" || r.FormValue("owner_id") != "-9" {
+				t.Error("wall.post lost video identity or access key")
+			}
+			fmt.Fprint(w, `{"response":{"post_id":390}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	original := http.DefaultTransport
+	http.DefaultTransport = localVKTransport{target: target, transport: transport, shouldStall: func(string) bool { return false }}
+	defer func() { http.DefaultTransport = original }()
+
+	log := &audioUploadLog{}
+	client := vk.NewClient(vk.StaticToken("fixture-token"), ratelimiter.New(100), log)
+	database := &roundPostSQL{t: t}
+	db := sql.OpenDB(roundPostConnector{conn: database})
+	defer db.Close()
+	media := &postMediaState{media: domain.Media{ID: 1, TelegramMessageID: 22, TelegramFileType: domain.MediaTypeVideo}}
+	downloads, discussionReads := 0, 0
+	tg := &MockTGClient{
+		DownloadMediaFunc: func(_ context.Context, _ int64, sourceID, _ int, _ int64) (*telegram.DownloadedFile, error) {
+			downloads++
+			if sourceID != 22 {
+				t.Fatalf("unexpected Telegram video source %d", sourceID)
+			}
+			return &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "round.mp4", Data: []byte("round-video")}, nil
+		},
+		GetCommentThreadsFunc: func(context.Context, int64, []int) (map[int]telegram.CommentThread, error) {
+			discussionReads++
+			if discussionReads == 1 {
+				return nil, errors.New("discussion temporarily unavailable")
+			}
+			return nil, nil
+		},
+	}
+	repo := &MockCommentRepository{}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	newService := func() *MigrationService {
+		return &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
+			commentRepo: repo, cfg: &config.Config{}, log: log}
+	}
+	post := domain.Post{ID: 7, TelegramMessageID: 22, VKGroupID: 9, MediaCount: 1}
+	first := post
+
+	err = newService().migratePost(t.Context(), &first)
+	if err == nil || !strings.Contains(err.Error(), "discussion temporarily unavailable") || database.vkPostID != 390 {
+		t.Fatalf("first run: err=%v saved VK post=%d", err, database.vkPostID)
+	}
+	post.VKPostID = database.vkPostID
+	err = newService().migratePost(t.Context(), &post)
+
+	if err != nil || !database.completed || downloads != 1 || discussionReads != 2 || saves.Load() != 1 ||
+		transfers.Load() != 1 || wallPosts.Load() != 1 || automaticPosts.Load() != 0 ||
+		media.media.VKAttachmentID != "-9_203_round_key" || strings.Contains(log.messages.String(), "round_key") {
+		t.Fatalf("resumed post: err=%v completed=%t downloads=%d discussions=%d saves=%d transfers=%d wall posts=%d simulated automatic posts=%d",
+			err, database.completed, downloads, discussionReads, saves.Load(), transfers.Load(), wallPosts.Load(), automaticPosts.Load())
+	}
+}

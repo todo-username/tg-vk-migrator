@@ -304,6 +304,9 @@ func TestMediaTransferFailureRespectsSaveBoundary(t *testing.T) {
 			client := newTestClient(t, StaticToken("fixture-token"), func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case tc.method:
+					if tc.name == "video" && r.FormValue("wallpost") != "0" {
+						t.Error("video.save must explicitly disable wall publication")
+					}
 					writeJSON(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload?signature=secret","owner_id":-9,"video_id":42}}`, r.Host))
 				case "/upload":
 					w.WriteHeader(http.StatusBadGateway)

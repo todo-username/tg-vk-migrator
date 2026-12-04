@@ -285,3 +285,131 @@ func TestPublishPostRejectsOverflowBeforeMediaUpload(t *testing.T) {
 		t.Fatalf("publish = %d, %v, %v", id, edit, err)
 	}
 }
+
+func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
+	// Arrange four saved Telegram groups. Video 6 is unavailable on the first run.
+	comments := []*domain.Comment{
+		{ID: 1, TelegramMessageID: 157, TelegramMediaThreadID: 109, Text: "first", TelegramAlbumIDs: []int{157, 158, 159},
+			VKAttachment: "video-9_1,video-9_2,video-9_3"},
+		{ID: 2, TelegramMessageID: 160, TelegramMediaThreadID: 109, Text: "second", TelegramReplyToID: 159,
+			VKAttachment: "video-9_4,video-9_5,video-9_6,video-9_7,video-9_8"},
+		{ID: 3, TelegramMessageID: 165, TelegramMediaThreadID: 109, Text: "third", VKAttachment: "video-9_9"},
+		{ID: 4, TelegramMessageID: 166, TelegramMediaThreadID: 109, Text: "fourth",
+			VKAttachment: "video-9_10,video-9_11,video-9_12,video-9_13,video-9_14"},
+	}
+	all := func(context.Context, int64) ([]*domain.Comment, error) {
+		rows := make([]*domain.Comment, 0, len(comments))
+		for _, comment := range comments {
+			row := *comment
+			row.VKCommentIDs = slices.Clone(comment.VKCommentIDs)
+			rows = append(rows, &row)
+		}
+		return rows, nil
+	}
+	repo := &MockCommentRepository{
+		GetPendingByPostIDFunc: all,
+		GetAllByPostIDFunc:     all,
+		FindCommentParentFunc: func(_ context.Context, _ int64, sourceID int) (int64, bool, bool, error) {
+			parent := comments[0]
+			if sourceID != 159 || parent.Status != domain.StatusCompleted || !slices.Equal(parent.VKCommentIDs, []int64{501, 502}) {
+				t.Fatalf("reply resolved before the parent album finished: %+v", parent)
+			}
+			return 502, true, true, nil
+		},
+		SaveVKCommentIDsFunc: func(_ context.Context, id int64, ids []int64) error {
+			comments[id-1].VKCommentIDs = slices.Clone(ids)
+			return nil
+		},
+		MarkCompletedFunc: func(_ context.Context, id, vkID int64, edit *domain.PostLinkEdit, ids []int64) error {
+			comment := comments[id-1]
+			if edit != nil || len(ids) == 0 || vkID != ids[0] || !slices.Equal(comment.VKCommentIDs, ids) {
+				t.Fatalf("unexpected completion: id=%d vkID=%d edit=%v ids=%v", id, vkID, edit, ids)
+			}
+			comment.Status = domain.StatusCompleted
+			return nil
+		},
+		SaveAttachmentFunc: func(_ context.Context, id int64, attachments string) error {
+			comments[id-1].VKAttachment = attachments
+			return nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+
+	stalled := true
+	var checks []string
+	check := func(_ context.Context, attachments []string) ([]string, string, error) {
+		checks = append(checks, strings.Join(attachments, ","))
+		if stalled && slices.Contains(attachments, "video-9_6") {
+			return []string{"video-9_7"}, "https://vk.ru/video-9_6", nil
+		}
+		if slices.Equal(attachments, []string{"video-9_4", "video-9_5"}) {
+			return []string{"video-9_4_fixture_key", "video-9_5"}, "", nil
+		}
+		return attachments, "", nil
+	}
+	type published struct {
+		reply int64
+		text  string
+		media string
+	}
+	var calls []published
+	client := &MockVKClient{
+		PrepareCommentVideosFunc: check,
+		CheckCommentVideosFunc: func(ctx context.Context, attachments, _ []string) ([]string, string, error) {
+			return check(ctx, attachments)
+		},
+		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, _ string, media ...string) (int64, error) {
+			if groupID != 9 || postID != 409 {
+				t.Fatalf("wrong target: group=%d post=%d", groupID, postID)
+			}
+			calls = append(calls, published{reply, text, strings.Join(media, ",")})
+			return int64(500 + len(calls)), nil
+		},
+		EditCommentFunc: func(context.Context, int64, int64, string, ...string) error {
+			t.Fatal("already published part edited during resume")
+			return nil
+		},
+		UploadVideoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
+			t.Fatal("saved video uploaded again")
+			return "", "", nil
+		},
+	}
+	newService := func() *MigrationService {
+		return &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: client}
+	}
+	post := &domain.Post{ID: 14, VKGroupID: 9}
+	want := []published{
+		{0, "first", "video-9_1,video-9_2"}, {0, "", "video-9_3"},
+		{502, "second", "video-9_4_fixture_key,video-9_5"}, {0, "", "video-9_6,video-9_7"}, {0, "", "video-9_8"},
+		{0, "third", "video-9_9"},
+		{0, "fourth", "video-9_10,video-9_11"}, {0, "", "video-9_12,video-9_13"}, {0, "", "video-9_14"},
+	}
+
+	// Act and assert partial progress, then restart with the same stored state.
+	err := newService().migrateComments(t.Context(), post, 409, false, false)
+	if err == nil || !strings.Contains(err.Error(), "160 is waiting for videos in part 2 of 3") ||
+		!slices.Equal(calls, want[:3]) || !slices.Equal(comments[1].VKCommentIDs, []int64{503}) ||
+		comments[1].Status == domain.StatusCompleted || !strings.HasPrefix(comments[1].VKAttachment, "video-9_4_fixture_key,") {
+		t.Fatalf("first run: err=%v publications=%v second group=%+v", err, calls, comments[1])
+	}
+	stalled = false
+	err = newService().migrateComments(t.Context(), post, 409, false, false)
+
+	if err != nil || !slices.Equal(calls, want) {
+		t.Fatalf("resumed run: err=%v publications=%v", err, calls)
+	}
+	wantChecks := []string{
+		"video-9_1,video-9_2", "video-9_3", "video-9_4,video-9_5", "video-9_6,video-9_7",
+		"video-9_6,video-9_7", "video-9_8", "video-9_9", "video-9_10,video-9_11", "video-9_12,video-9_13", "video-9_14",
+	}
+	if !slices.Equal(checks, wantChecks) {
+		t.Fatalf("readiness checks = %v", checks)
+	}
+	for i, comment := range comments {
+		if comment.Status != domain.StatusCompleted || len(comment.VKCommentIDs) != []int{2, 3, 1, 3}[i] {
+			t.Fatalf("group %d incomplete: %+v", i+1, comment)
+		}
+	}
+}

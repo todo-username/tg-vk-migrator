@@ -319,6 +319,7 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	builder := params.NewVideoSaveBuilder()
 	builder.GroupID(int(groupID))
 	builder.Name(fileName)
+	builder.Wallpost(false)
 
 	videoSave, err := c.api.VideoSave(builder.Params.WithContext(ctx))
 	if err != nil {
@@ -370,7 +371,10 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	attachmentID := fmt.Sprintf("%d_%d", videoSave.OwnerID, videoSave.VideoID)
 
 	c.log.Info("Video uploaded to VK",
-		"attachment", attachmentID)
+		"attachment", attachmentID, "has_access_key", videoSave.AccessKey != "")
+	if videoSave.AccessKey != "" {
+		attachmentID += "_" + videoSave.AccessKey
+	}
 
 	return attachmentType, attachmentID, nil
 }

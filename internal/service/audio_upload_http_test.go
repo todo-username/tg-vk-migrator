@@ -109,7 +109,7 @@ func TestAudioDocumentStagesOverHTTP(t *testing.T) {
 		{name: "one preliminary timeout then document success", timeouts: 1, want: "doc-9_42", transfers: 2, saves: 1},
 		{name: "bounded retries then MP4 fallback", timeouts: 2, want: "video-9_43", transfers: 2, videos: 1},
 		{name: "HTTP 504 falls back", status: http.StatusGatewayTimeout, want: "video-9_43", transfers: 1, videos: 1},
-		{name: "HTTP 405 falls back", status: http.StatusMethodNotAllowed, want: "video-9_43", transfers: 1, videos: 1},
+		{name: "HTTP 405 falls back and stores access key", status: http.StatusMethodNotAllowed, want: "video-9_43_fixture_key", transfers: 1, videos: 1},
 		{name: "upload refusal code 0 falls back", transferError: "fixture-refusal", want: "video-9_43", transfers: 1, videos: 1},
 		{name: "missing receipt falls back", emptyReceipt: true, want: "video-9_43", transfers: 1, videos: 1},
 		{name: "302 cannot rewrite upload POST to GET", redirect: http.StatusFound, want: "video-9_43", transfers: 1, videos: 1},
@@ -211,7 +211,11 @@ func TestAudioDocumentStagesOverHTTP(t *testing.T) {
 						<-r.Context().Done()
 						return
 					}
-					reply(map[string]any{"response": map[string]any{"upload_url": uploadURL("/video"), "owner_id": -9, "video_id": 43}})
+					data := map[string]any{"upload_url": uploadURL("/video"), "owner_id": -9, "video_id": 43}
+					if tc.status == http.StatusMethodNotAllowed {
+						data["access_key"] = "fixture_key"
+					}
+					reply(map[string]any{"response": data})
 				case "/video":
 					videoTransfers.Add(1)
 					part, header, err := r.FormFile("video_file")
@@ -297,7 +301,7 @@ func TestAudioDocumentStagesOverHTTP(t *testing.T) {
 				}
 			}
 			diagnostics := log.messages.String() + fmt.Sprint(err)
-			if strings.Contains(diagnostics, secret) || strings.Contains(diagnostics, "local-token") {
+			if strings.Contains(diagnostics, secret) || strings.Contains(diagnostics, "local-token") || strings.Contains(diagnostics, "fixture_key") {
 				t.Fatal("credentials in logs or propagated error")
 			}
 			wantServers, wantVideoTransfers := tc.transfers, tc.videos

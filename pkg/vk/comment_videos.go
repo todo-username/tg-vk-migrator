@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/SevereCloud/vksdk/v3/api"
+	"github.com/SevereCloud/vksdk/v3/object"
 )
 
-// PrepareCommentVideos keeps clips as native attachments. Ordinary videos
-// without a player by the deadline are shared by link.
+// PrepareCommentVideos waits for VK to report the uploaded videos. Videos
+// that are still processing or missing at the deadline are shared by link.
 func (c *Client) PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, string, error) {
 	return c.prepareCommentVideos(ctx, attachments, 90*time.Second)
 }
@@ -29,7 +30,8 @@ func (c *Client) CheckCommentVideos(ctx context.Context, attachments, published 
 
 func (c *Client) resolveCommentVideos(ctx context.Context, attachments, published []string, timeout time.Duration) ([]string, string, error) {
 	pending := make(map[string]string)
-	for _, attachment := range attachments {
+	resolved := make(map[string]string)
+	for i, attachment := range attachments {
 		if id, ok := strings.CutPrefix(attachment, "video"); ok && !slices.Contains(published, attachment) {
 			owner, rest, ownerOK := strings.Cut(id, "_")
 			number, key, keyed := strings.Cut(rest, "_")
@@ -37,12 +39,23 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 			videoID, videoErr := strconv.ParseInt(number, 10, 64)
 			if !ownerOK || ownerErr != nil || videoErr != nil || ownerID == 0 || videoID <= 0 ||
 				strings.HasPrefix(owner, "+") || strings.HasPrefix(number, "+") || keyed && (key == "" || strings.ContainsAny(key, " ,\t\r\n")) {
-				return nil, "", fmt.Errorf("invalid VK comment video attachment %q", attachment)
+				return nil, "", fmt.Errorf("invalid VK comment video attachment at position %d", i+1)
 			}
-			pending[id] = fmt.Sprintf("%d_%d", ownerID, videoID)
+			if !keyed {
+				// A previous check may have added a key to a legacy attachment.
+				for _, sent := range published {
+					if strings.HasPrefix(sent, attachment+"_") {
+						resolved[attachment] = sent
+						break
+					}
+				}
+			}
+			if resolved[attachment] == "" {
+				pending[id] = fmt.Sprintf("%d_%d", ownerID, videoID)
+			}
 		}
 	}
-	if len(pending) == 0 {
+	if len(pending) == 0 && len(resolved) == 0 {
 		return attachments, "", nil
 	}
 
@@ -56,6 +69,8 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		defer ticker.Stop()
 		tick = ticker.C
 	}
+	observed := make(map[string]object.VideoVideo)
+	var checkErr error
 	for len(pending) > 0 && waitCtx.Err() == nil {
 		ids := make([]string, 0, len(pending))
 		for id := range pending {
@@ -64,16 +79,25 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		slices.Sort(ids)
 		response, err := c.api.VideoGet(api.Params{"videos": strings.Join(ids, ",")}.WithContext(waitCtx))
 		if err != nil && waitCtx.Err() == nil {
-			return nil, "", fmt.Errorf("check VK comment video: %w", err)
+			checkErr = err
+			break
 		}
 		for _, video := range response.Items {
-			id := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
-			if video.Processing == 0 && (video.Type == "short_video" || strings.TrimSpace(video.Player) != "") {
-				for requested, identity := range pending {
-					if identity == id {
-						delete(pending, requested)
-					}
+			identity := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
+			observed[identity] = video
+			// Player is optional metadata. Match the requested identity and
+			// wait only while VK reports processing or omits the item.
+			if video.Processing != 0 {
+				continue
+			}
+			for requested, id := range pending {
+				if identity != id {
+					continue
 				}
+				if requested == id && video.AccessKey != "" {
+					resolved["video"+requested] = "video" + requested + "_" + video.AccessKey
+				}
+				delete(pending, requested)
 			}
 		}
 		if tick == nil {
@@ -94,11 +118,27 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 	ready := make([]string, 0, len(attachments))
 	for _, attachment := range attachments {
 		id, video := strings.CutPrefix(attachment, "video")
-		if _, waiting := pending[id]; video && waiting {
+		if identity, waiting := pending[id]; video && waiting {
+			ownerID, videoID, _ := strings.Cut(identity, "_")
+			item, found := observed[identity]
+			var processing any
+			if found {
+				processing = item.Processing
+			}
+			c.log.Warn("VK comment video is not ready",
+				"owner_id", ownerID, "video_id", videoID, "returned", found,
+				"processing", processing, "type", item.Type, "has_player", strings.TrimSpace(item.Player) != "",
+				"has_access_key", item.AccessKey != "", "request_has_access_key", id != identity)
 			links = append(links, "https://vk.ru/video"+id)
 			continue
 		}
+		if updated := resolved[attachment]; updated != "" {
+			attachment = updated
+		}
 		ready = append(ready, attachment)
+	}
+	if checkErr != nil {
+		return nil, "", fmt.Errorf("check VK comment video: %w", checkErr)
 	}
 	return ready, strings.Join(links, "\n"), nil
 }

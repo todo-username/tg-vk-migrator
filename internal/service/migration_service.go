@@ -1075,7 +1075,7 @@ func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) 
 
 		s.log.Info("Media uploaded",
 			"media_id", media.ID,
-			"vk_attachment", vkAttachmentType+vkAttachmentID)
+			"vk_attachment_type", vkAttachmentType)
 	}
 
 	return attachments, nil
@@ -1244,7 +1244,9 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			if err != nil {
 				return err
 			}
-			ready, links, err = s.vkClient.PrepareCommentVideos(ctx, attachments)
+			if len(attachments) <= vkMaxAttachmentsPerComment {
+				ready, links, err = s.vkClient.PrepareCommentVideos(ctx, attachments)
+			}
 			return err
 		})
 		if err != nil {
@@ -1256,10 +1258,11 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
 		}
 
-		// Deferred edits currently target only the first VK comment. Wait for
-		// videos in split comments to keep their part assignments stable.
-		if links != "" && len(attachments) > vkMaxAttachmentsPerComment {
-			return fmt.Errorf("Telegram comment %d is waiting for videos in a split comment", comment.TelegramMessageID)
+		split := len(attachments) > vkMaxAttachmentsPerComment
+		if split {
+			// Assign parts before checking readiness so a missing video
+			// cannot move later attachments into an earlier part.
+			ready = attachments
 		}
 		message := commentTextWithVideoLinks(text, links)
 		if strings.TrimSpace(message) == "" && len(ready) == 0 && len(vkCommentIDs) == 0 {
@@ -1281,7 +1284,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				return err
 			}
 		}
-		if links == "" && slices.ContainsFunc(attachments, func(attachment string) bool {
+		if !split && links == "" && slices.ContainsFunc(attachments, func(attachment string) bool {
 			return strings.HasPrefix(attachment, "video")
 		}) {
 			// A previous run may have created these parts with temporary video links.
@@ -1292,8 +1295,27 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				}
 			}
 		}
-		for _, part := range parts[len(vkCommentIDs):] {
-			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment.ID, part, vkCommentIDs)
+		for i := len(vkCommentIDs); i < len(parts); i++ {
+			part := &parts[i]
+			if split {
+				prepared, fallback, err := s.vkClient.CheckCommentVideos(ctx, part.Attachments, nil)
+				if err != nil {
+					return fmt.Errorf("check videos for Telegram comment %d part %d: %w", comment.TelegramMessageID, i+1, err)
+				}
+				if fallback != "" || len(prepared) != len(part.Attachments) {
+					return fmt.Errorf("Telegram comment %d is waiting for videos in part %d of %d",
+						comment.TelegramMessageID, i+1, len(parts))
+				}
+				if !slices.Equal(part.Attachments, prepared) {
+					copy(part.Attachments, prepared)
+					value := strings.Join(attachments, ",")
+					if err := repo.SaveAttachment(ctx, comment.ID, value); err != nil {
+						return fmt.Errorf("save resolved video attachments for comment %d: %w", comment.ID, err)
+					}
+					comment.VKAttachment = value
+				}
+			}
+			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment.ID, *part, vkCommentIDs)
 			if err != nil {
 				return err
 			}

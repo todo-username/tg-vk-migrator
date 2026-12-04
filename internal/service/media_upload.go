@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 	"github.com/telegram-vk-migrator/pkg/vk"
@@ -44,7 +46,12 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 		return "", "", err
 	}
 	if err := s.retryOperation(saveCtx, func() error { return save(saveCtx, kind, id) }); err != nil {
-		return "", "", fmt.Errorf("%w for attachment %s%s: %w", errMediaUploadIDNotSaved, kind, id, err)
+		safeID := id
+		if kind == domain.MediaTypeVideo {
+			parts := strings.SplitN(id, "_", 3)
+			safeID = strings.Join(parts[:min(len(parts), 2)], "_")
+		}
+		return "", "", fmt.Errorf("%w for attachment %s%s: %w", errMediaUploadIDNotSaved, kind, safeID, err)
 	}
 	return kind, id, nil
 }
