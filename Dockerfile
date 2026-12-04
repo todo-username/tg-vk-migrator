@@ -12,7 +12,8 @@ COPY pkg ./pkg
 ENV CGO_ENABLED=0
 RUN go build -mod=readonly -o /out/migrator ./cmd/migrator \
     && go build -mod=readonly -o /out/create_session ./cmd/create_session \
-    && go build -mod=readonly -o /out/vk_auth ./cmd/vk_auth
+    && go build -mod=readonly -o /out/vk_auth ./cmd/vk_auth \
+    && go build -mod=readonly -o /out/vk_audio_probe ./cmd/vk_audio_probe
 
 FROM alpine:latest
 
