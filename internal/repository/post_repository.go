@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -246,11 +247,17 @@ func (r *PostRepository) MarkUploadBlocked(ctx context.Context, postID int64, re
 	return err
 }
 
-func (r *PostRepository) BeginPostPublication(ctx context.Context, postID int64) error {
-	result, err := r.db.ExecContext(ctx, `
+func (r *PostRepository) BeginPostPublication(ctx context.Context, postID int64) (string, error) {
+	var guid string
+	err := r.db.QueryRowContext(ctx, `
 		UPDATE posts SET vk_publication_pending = TRUE
-		WHERE id = $1 AND status = 'processing' AND COALESCE(vk_post_id, 0) = 0 AND NOT vk_publication_pending`, postID)
-	return requirePublicationUpdate(result, err, fmt.Sprintf("post %d already has a VK ID or unresolved publication, or is no longer processing", postID))
+		WHERE id = $1 AND status = 'processing' AND COALESCE(vk_post_id, 0) = 0 AND NOT vk_publication_pending
+		RETURNING COALESCE(replace(vk_publication_guid::text, '-', ''), 'tg' || to_hex(id) || '_' || to_hex(vk_group_id))`,
+		postID).Scan(&guid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("post %d already has a VK ID or unresolved publication, or is no longer processing", postID)
+	}
+	return guid, err
 }
 
 func (r *PostRepository) CancelPostPublication(ctx context.Context, postID int64) error {

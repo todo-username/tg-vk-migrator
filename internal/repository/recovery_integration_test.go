@@ -50,6 +50,58 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("publication keys survive schema upgrade and repository restart", func(t *testing.T) {
+		// Recreate the absence of the columns on this isolated database.
+		if _, err := db.ExecContext(ctx, `ALTER TABLE posts DROP COLUMN vk_publication_guid;
+			ALTER TABLE comments DROP COLUMN vk_publication_guid`); err != nil {
+			t.Fatal(err)
+		}
+		if err := RunMigrations(db); err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := postRepo.BeginPostPublication(ctx, postID)
+		if err != nil || legacy != fmt.Sprintf("tg%x_9", postID) {
+			t.Fatalf("legacy GUID = %q, err = %v", legacy, err)
+		}
+		if _, err := NewPostRepository(db).BeginPostPublication(ctx, postID); err == nil {
+			t.Fatal("unresolved legacy publication reserved again")
+		}
+		if err := postRepo.CancelPostPublication(ctx, postID); err != nil {
+			t.Fatal(err)
+		}
+		createGeneration := func(messageID int) string {
+			t.Helper()
+			var id int64
+			if err := db.QueryRowContext(ctx, `INSERT INTO posts (id,telegram_channel_id,telegram_message_id,vk_group_id,status,created_at)
+				VALUES (990,-123,$1,9,'processing',now()) RETURNING id`, messageID).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if _, err := db.ExecContext(ctx, "DELETE FROM posts WHERE id = $1", id); err != nil {
+					t.Error(err)
+				}
+			}()
+			guid, err := postRepo.BeginPostPublication(ctx, id)
+			if err != nil || len(guid) != 32 {
+				t.Fatalf("new GUID = %q, err = %v", guid, err)
+			}
+			if err := postRepo.CancelPostPublication(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := RunMigrations(db); err != nil {
+				t.Fatal(err)
+			}
+			retry, err := NewPostRepository(db).BeginPostPublication(ctx, id)
+			if err != nil || retry != guid {
+				t.Fatalf("restart GUID = %q, want %q, err = %v", retry, guid, err)
+			}
+			return guid
+		}
+		if first, second := createGeneration(990), createGeneration(990); first == second {
+			t.Fatal("independent rows with the same internal ID shared a GUID")
+		}
+	})
+
 	t.Run("concurrent poll reservation and saved ID", func(t *testing.T) {
 		results := make(chan error, 2)
 		var workers sync.WaitGroup
@@ -132,7 +184,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 				break
 			}
 		}
-		if saved == nil || saved.TelegramHeader != source.TelegramHeader || saved.Text != source.Text || saved.TelegramReplyToID != 10 {
+		if saved == nil || saved.VKPublicationGUID == "" || saved.TelegramHeader != source.TelegramHeader || saved.Text != source.Text || saved.TelegramReplyToID != 10 {
 			t.Fatalf("stored comment = %+v", saved)
 		}
 		if err := comments.SaveAttachment(ctx, saved.ID, "video-9_901"); err != nil {
@@ -142,7 +194,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := comments.GetPublishedCommentWithAttachment(ctx, postID, 901, "video")
-		if err != nil || got == nil || got.TelegramHeader != source.TelegramHeader || got.Text != source.Text ||
+		if err != nil || got == nil || got.VKPublicationGUID != saved.VKPublicationGUID || got.TelegramHeader != source.TelegramHeader || got.Text != source.Text ||
 			got.TelegramReplyToID != 10 || got.VKCommentID != 901 {
 			t.Fatalf("repair load = %+v, error = %v", got, err)
 		}

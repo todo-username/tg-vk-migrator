@@ -73,7 +73,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		}
 	}
 
-	guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
+	guid := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
 	mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 	text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
 	if err != nil {
@@ -107,7 +107,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 			}
 		}
 		for _, part := range parts[len(vkCommentIDs):] {
-			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment.ID, part, vkCommentIDs)
+			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment, part, vkCommentIDs)
 			if err != nil {
 				return err
 			}

@@ -45,10 +45,10 @@ func TestRepairRoundVideoAppendsOnlyMissingPart(t *testing.T) {
 	creates := 0
 	var edits []int64
 	var editTexts []string
-	svc := &MigrationService{cfg: &config.Config{}, vkClient: &MockVKClient{
+	svc := &MigrationService{log: nopLogger{}, cfg: &config.Config{}, vkClient: &MockVKClient{
 		CreateCommentFunc: func(_ context.Context, groupID, postID, reply int64, text, guid string, attachments ...string) (int64, error) {
 			creates++
-			if groupID != 9 || postID != 42 || reply != 39 || text != "Alex → Max" || guid != "tgc1_9_1" || !slices.Equal(attachments, []string{"photo-9_9"}) {
+			if groupID != 9 || postID != 42 || reply != 39 || text != "Alex → Max" || guid != "33911c30b6abb57d46851f8a_1" || !slices.Equal(attachments, []string{"photo-9_9"}) {
 				t.Fatalf("unexpected missing part: %d/%d reply=%d text=%q guid=%q attachments=%v", groupID, postID, reply, text, guid, attachments)
 			}
 			return 41, nil

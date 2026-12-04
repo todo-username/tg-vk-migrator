@@ -376,15 +376,15 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 	}
 	post := &domain.Post{ID: 14, VKGroupID: 9}
 	want := []commentCall{
-		{0, "Ivan (@ivan)\nfirst", "video-9_1,video-9_2", "tgc1_9_0"},
-		{0, "Ivan (@ivan)", "video-9_3", "tgc1_9_1"},
-		{502, "→ Ivan (@ivan)\nsecond", "video-9_4_fixture_key,video-9_5", "tgc2_9_0"},
-		{502, "→ Ivan (@ivan)", "video-9_6,video-9_7", "tgc2_9_1"},
-		{502, "→ Ivan (@ivan)", "video-9_8", "tgc2_9_2"},
-		{0, "Alex\nthird", "video-9_9", "tgc3_9_0"},
-		{0, "Max\nfourth", "video-9_10,video-9_11", "tgc4_9_0"},
-		{0, "Max", "video-9_12,video-9_13", "tgc4_9_1"},
-		{0, "Max", "video-9_14", "tgc4_9_2"},
+		{0, "Ivan (@ivan)\nfirst", "video-9_1,video-9_2", "4a81e89f2f94c612e5fc35cb_0"},
+		{0, "Ivan (@ivan)", "video-9_3", "4a81e89f2f94c612e5fc35cb_1"},
+		{502, "→ Ivan (@ivan)\nsecond", "video-9_4_fixture_key,video-9_5", "f28059e71e9adf54c145dbe3_0"},
+		{502, "→ Ivan (@ivan)", "video-9_6,video-9_7", "f28059e71e9adf54c145dbe3_1"},
+		{502, "→ Ivan (@ivan)", "video-9_8", "f28059e71e9adf54c145dbe3_2"},
+		{0, "Alex\nthird", "video-9_9", "2234b57992abd4f1985393b6_0"},
+		{0, "Max\nfourth", "video-9_10,video-9_11", "14bf59fa223a1edca932e479_0"},
+		{0, "Max", "video-9_12,video-9_13", "14bf59fa223a1edca932e479_1"},
+		{0, "Max", "video-9_14", "14bf59fa223a1edca932e479_2"},
 	}
 
 	// Act and assert partial progress, then restart with the same stored state.

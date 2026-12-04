@@ -137,7 +137,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, telegram_header, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
-			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending
+			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending, COALESCE(vk_publication_guid::text, '')
 		FROM comments
 		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
@@ -171,6 +171,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			&vkCommentIDs,
 			&comment.CreatedAt,
 			&comment.VKPublicationPending,
+			&comment.VKPublicationGUID,
 		)
 		if err != nil {
 			return nil, err
@@ -292,12 +293,13 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 
 	err := r.db.QueryRowContext(ctx, `
 		SELECT id, vk_comment_id, text, telegram_header, vk_attachment, vk_comment_ids, vk_repair_attachment,
-		       telegram_message_id, telegram_reply_to_id, vk_publication_pending, telegram_album_ids FROM comments
+		       telegram_message_id, telegram_reply_to_id, vk_publication_pending, telegram_album_ids,
+		       COALESCE(vk_publication_guid::text, '') FROM comments
 		WHERE post_id = $1 AND (telegram_message_id = $2 OR telegram_album_ids @> jsonb_build_array($2::int))
 		  AND status = 'completed' AND vk_comment_id > 0 AND vk_attachment LIKE $3
 		ORDER BY (telegram_message_id = $2) DESC, id LIMIT 1`, postID, messageID, "%"+attachmentType+"%").
 		Scan(&id, &vkCommentID, &comment.Text, &comment.TelegramHeader, &comment.VKAttachment, &vkCommentIDsJSON,
-			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending, &albumJSON)
+			&comment.VKRepairAttachment, &comment.TelegramMessageID, &comment.TelegramReplyToID, &comment.VKPublicationPending, &albumJSON, &comment.VKPublicationGUID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

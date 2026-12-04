@@ -33,6 +33,8 @@ type roundPostSQL struct {
 	driver.Conn
 	t         *testing.T
 	vkPostID  int64
+	guid      string
+	pending   bool
 	completed bool
 }
 
@@ -41,10 +43,8 @@ func (*roundPostSQL) Close() error { return nil }
 func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	switch {
 	case strings.Contains(query, "SET status = 'processing'"), strings.Contains(query, "SET status = 'failed'"):
-	case strings.Contains(query, "SET vk_publication_pending = TRUE"):
-		if c.vkPostID != 0 {
-			c.t.Fatal("already published post reserved a second time")
-		}
+	case strings.Contains(query, "SET vk_publication_pending = FALSE"):
+		c.pending = false
 	case strings.Contains(query, "SET status = 'completed'"):
 		if args[0].Value != c.vkPostID {
 			c.t.Fatalf("completed the wrong post: %v", args)
@@ -57,22 +57,30 @@ func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []drive
 }
 
 func (c *roundPostSQL) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "SET vk_publication_pending = TRUE") {
+		if c.vkPostID != 0 || c.pending {
+			c.t.Fatal("already published or pending post reserved a second time")
+		}
+		c.pending = true
+		return &roundPostRow{value: c.guid}, nil
+	}
 	if !strings.Contains(query, "SET vk_post_id = $2") || c.vkPostID != 0 {
 		c.t.Fatalf("unexpected post publication save: %s, %v", query, args)
 	}
 	c.vkPostID = args[1].Value.(int64)
-	return &roundPostRow{id: args[0].Value.(int64)}, nil
+	c.pending = false
+	return &roundPostRow{value: args[0].Value}, nil
 }
 
-type roundPostRow struct{ id int64 }
+type roundPostRow struct{ value driver.Value }
 
 func (*roundPostRow) Columns() []string { return []string{"id"} }
 func (*roundPostRow) Close() error      { return nil }
 func (r *roundPostRow) Next(values []driver.Value) error {
-	if r.id == 0 {
+	if r.value == nil {
 		return io.EOF
 	}
-	values[0], r.id = r.id, 0
+	values[0], r.value = r.value, nil
 	return nil
 }
 
@@ -106,7 +114,7 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 			fmt.Fprint(w, `{"video_id":203}`)
 		case "/method/wall.post":
 			wallPosts.Add(1)
-			if r.FormValue("attachments") != "video-9_203_round_key" || r.FormValue("owner_id") != "-9" {
+			if r.FormValue("attachments") != "video-9_203_round_key" || r.FormValue("owner_id") != "-9" || r.FormValue("guid") != "d68bebd0de574e759eaa816456abb89d" {
 				t.Error("wall.post lost video identity or access key")
 			}
 			fmt.Fprint(w, `{"response":{"post_id":390}}`)
@@ -128,7 +136,7 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 
 	log := &audioUploadLog{}
 	client := vk.NewClient(vk.StaticToken("fixture-token"), ratelimiter.New(100), log)
-	database := &roundPostSQL{t: t}
+	database := &roundPostSQL{t: t, guid: "d68bebd0de574e759eaa816456abb89d"}
 	db := sql.OpenDB(roundPostConnector{conn: database})
 	defer db.Close()
 	media := &postMediaState{media: domain.Media{ID: 1, TelegramMessageID: 22, TelegramFileType: domain.MediaTypeVideo}}

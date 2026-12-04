@@ -114,7 +114,11 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			err = uploadTransportError(requestErr)
 		case errors.As(err, &responseErr):
 			// Error text and request parameters may echo upload credentials.
-			err = fmt.Errorf("VK API error %d: %w", responseErr.Code, responseErr.Code)
+			if method == "wall.createComment" {
+				err = commentAPIError(responseErr)
+			} else {
+				err = fmt.Errorf("VK API error %d: %w", responseErr.Code, responseErr.Code)
+			}
 		}
 
 		if errors.Is(err, api.ErrAuth) && !refreshed {
@@ -518,11 +522,6 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 	if response.CommentID <= 0 {
 		return 0, errors.New("VK returned no published comment ID")
 	}
-
-	c.log.Info("VK comment created",
-		"group_id", groupID,
-		"post_id", postID,
-		"comment_id", response.CommentID)
 
 	return int64(response.CommentID), nil
 }

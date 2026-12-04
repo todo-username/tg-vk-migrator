@@ -28,6 +28,9 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_group_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_post_id BIGINT`,
+		// Existing rows retain the legacy operation key; only new rows get a UUID.
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_publication_guid UUID`,
+		`ALTER TABLE posts ALTER COLUMN vk_publication_guid SET DEFAULT gen_random_uuid()`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS text TEXT`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_type VARCHAR(50)`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_count INTEGER DEFAULT 0`,
@@ -125,6 +128,8 @@ func RunMigrations(db *sql.DB) error {
 			END IF;
 		END $$`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_publication_guid UUID`,
+		`ALTER TABLE comments ALTER COLUMN vk_publication_guid SET DEFAULT gen_random_uuid()`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_repair_attachment TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS retry_after TIMESTAMPTZ`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_video_recovery_checked BOOLEAN NOT NULL DEFAULT FALSE`,

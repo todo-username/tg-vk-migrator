@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -87,6 +89,7 @@ type VKClient interface {
 	CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
 	EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
 	CreateComment(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error)
+	VerifyComment(ctx context.Context, groupID, postID, commentID int64) error
 	EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error
 	UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
@@ -600,7 +603,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 		// Use PlanCommentAttachmentBatches to plan comment parts
 		// GUID must be unique for each part: baseGUID_partIndex
-		baseGUID := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
+		baseGUID := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
 		// For repairs, we need to determine replyTo based on whether this is a reply to another comment
 		var replyTo int64
 		if comment.TelegramReplyToID > 0 {
@@ -661,7 +664,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 					continue
 				}
 
-				newVKCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment.ID, part, newVKCommentIDs)
+				newVKCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment, part, newVKCommentIDs)
 				if err != nil {
 					partCreateErr = err
 					result = errors.Join(result, err)
@@ -920,9 +923,13 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if err != nil {
 		return 0, nil, err
 	}
-	guid := fmt.Sprintf("tg%x_%x", post.ID, post.VKGroupID)
+	var guid string
 	if err := reserveVKOperation(ctx,
-		func(ctx context.Context) error { return s.postRepo.BeginPostPublication(ctx, post.ID) },
+		func(ctx context.Context) error {
+			var err error
+			guid, err = s.postRepo.BeginPostPublication(ctx, post.ID)
+			return err
+		},
 		func(ctx context.Context) error { return s.postRepo.CancelPostPublication(ctx, post.ID) }); err != nil {
 		return 0, nil, err
 	}
@@ -1188,7 +1195,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			return fmt.Errorf("Telegram comment %d retry scheduled for %s: %s",
 				comment.TelegramMessageID, comment.RetryAfter.Format(time.RFC3339), comment.ErrorMessage)
 		}
-		guid := fmt.Sprintf("tgc%x_%x", comment.ID, post.VKGroupID)
+		guid := commentPublicationGUID(post.VKGroupID, vkPostID, comment)
 
 		var replyToVKID int64
 		if comment.TelegramReplyToID > 0 {
@@ -1251,10 +1258,6 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		if len(vkCommentIDs) > len(parts) {
 			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID)
 		}
-		// Preserve the GUID historically used for text-only comments.
-		if len(ready) == 0 {
-			parts[0].GUID = guid
-		}
 		if len(vkCommentIDs) < len(parts) {
 			if err := checkCommentChronology(ctx, repo, post.ID, comment); err != nil {
 				return err
@@ -1291,7 +1294,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 					comment.VKAttachment = value
 				}
 			}
-			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment.ID, *part, vkCommentIDs)
+			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment, *part, vkCommentIDs)
 			if err != nil {
 				return err
 			}
@@ -1316,26 +1319,65 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 	return nil
 }
 
-func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRepository, groupID, postID, commentID int64, part CommentAttachmentPartInfo, ids []int64) ([]int64, error) {
+func commentPublicationGUID(groupID, postID int64, comment *domain.Comment) string {
+	key := fmt.Sprintf("comment:%d:%d:%d", groupID, postID, comment.ID)
+	if comment.VKPublicationGUID != "" {
+		key += ":" + comment.VKPublicationGUID
+	}
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("%x", sum[:12])
+}
+
+func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRepository, groupID, postID int64, comment *domain.Comment, part CommentAttachmentPartInfo, ids []int64) ([]int64, error) {
 	if err := reserveVKOperation(ctx,
-		func(ctx context.Context) error { return repo.BeginCommentPublication(ctx, commentID) },
-		func(ctx context.Context) error { return repo.CancelCommentPublication(ctx, commentID) }); err != nil {
+		func(ctx context.Context) error { return repo.BeginCommentPublication(ctx, comment.ID) },
+		func(ctx context.Context) error { return repo.CancelCommentPublication(ctx, comment.ID) }); err != nil {
 		return ids, err
 	}
 	id, err := s.vkClient.CreateComment(ctx, groupID, postID, part.ReplyToID, part.Text, part.GUID, part.Attachments...)
+	fields := []any{"post_id", postID, "telegram_message_id", comment.TelegramMessageID,
+		"comment_id", comment.ID, "part_index", part.PartIndex, "reply_to_comment", part.ReplyToID,
+		"guid", part.GUID, "vk_comment_id", id}
+	if err != nil {
+		var code api.ErrorType
+		if errors.As(err, &code) {
+			fields = append(fields, "vk_error_code", int(code))
+		}
+		if vk.PublicationRejected(err) {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = errors.Join(err, repo.CancelCommentPublication(saveCtx, comment.ID))
+		}
+		s.log.Warn("VK rejected or did not confirm comment publication", append(fields, "error", err)...)
+		return ids, fmt.Errorf("create VK comment %d part %d: %w", comment.ID, part.PartIndex, err)
+	}
+	if id <= 0 || slices.Contains(ids, id) {
+		s.log.Warn("VK returned an invalid or repeated comment ID", fields...)
+		return ids, fmt.Errorf("VK returned invalid or repeated ID %d for comment %d part %d", id, comment.ID, part.PartIndex)
+	}
+
+	// Retry only the read. An inconclusive read must never authorize a second write.
+	verifyCtx, finishVerification := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	var conflict error
+	err = s.retryOperation(verifyCtx, func() error {
+		err := s.vkClient.VerifyComment(verifyCtx, groupID, postID, id)
+		if errors.Is(err, vk.ErrCommentPublicationConflict) {
+			conflict = err
+			return nil
+		}
+		return err
+	})
+	finishVerification()
+	if err = errors.Join(err, conflict); err != nil {
+		s.log.Warn("VK comment publication could not be verified", append(fields, "error", err)...)
+		return ids, fmt.Errorf("verify VK comment %d for post %d: %w", id, postID, err)
+	}
+	s.log.Info("VK comment publication verified", fields...)
+
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err != nil {
-		if vk.PublicationRejected(err) {
-			err = errors.Join(err, repo.CancelCommentPublication(saveCtx, commentID))
-		}
-		return ids, fmt.Errorf("create VK comment %d part %d: %w", commentID, part.PartIndex, err)
-	}
-	if id <= 0 {
-		return ids, fmt.Errorf("VK returned no ID for comment %d part %d", commentID, part.PartIndex)
-	}
 	updated := append(ids, id)
-	if err := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, commentID, updated) }); err != nil {
+	if err := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) }); err != nil {
 		return ids, fmt.Errorf("VK comment %d published but local ID could not be saved: %w", id, err)
 	}
 	return updated, nil

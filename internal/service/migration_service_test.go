@@ -878,6 +878,8 @@ func (m *MockVKClient) EditPostText(ctx context.Context, groupID, postID int64, 
 	return nil
 }
 
+func (m *MockVKClient) VerifyComment(context.Context, int64, int64, int64) error { return nil }
+
 func (m *MockVKClient) EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 	if m.EditCommentFunc != nil {
 		return m.EditCommentFunc(ctx, groupID, commentID, text, attachments...)
@@ -1533,7 +1535,7 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
 		createIdx++
 		wantMedia := []string{"c,d", "e"}
-		wantGUID := []string{"tgc1_7b_1", "tgc1_7b_2"}
+		wantGUID := []string{"825cd21830b5cdee8471338a_1", "825cd21830b5cdee8471338a_2"}
 		if createIdx > len(wantGUID) || groupID != 123 || postID != 456 || replyToCommentID != 199 ||
 			text != "Test → Max" || guid != wantGUID[createIdx-1] || strings.Join(attachments, ",") != wantMedia[createIdx-1] {
 			t.Fatalf("unexpected repair creation: group=%d post=%d reply=%d text=%q guid=%q attachments=%v",
@@ -1743,8 +1745,8 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 		t.Fatalf("ожидался 1 вызов CreateComment, получено %d", len(createCommentsCalls))
 	}
 	// Проверка GUID: должна соответствовать part index 2 → baseGUID_2
-	if createCommentsCalls[0].guid != fmt.Sprintf("tgc%x_%x_2", existingComment.ID, post.VKGroupID) {
-		t.Errorf("ожидается GUID %q, получено %q", fmt.Sprintf("tgc%x_%x_2", existingComment.ID, post.VKGroupID), createCommentsCalls[0].guid)
+	if createCommentsCalls[0].guid != "825cd21830b5cdee8471338a_2" {
+		t.Errorf("ожидается GUID %q, получено %q", "825cd21830b5cdee8471338a_2", createCommentsCalls[0].guid)
 	}
 
 	// SaveVKCommentIDs должен быть вызван ровно 1 раз (для newly созданного комментария).

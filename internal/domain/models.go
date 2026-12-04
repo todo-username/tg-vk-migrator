@@ -52,6 +52,7 @@ type Comment struct {
 	VKCommentID           int64   // Первый VK comment ID (для обратной совместимости)
 	VKCommentIDs          []int64 // Все VK comment IDs (для разбитых комментариев)
 	VKPublicationPending  bool
+	VKPublicationGUID     string
 	VKRepairAttachment    string
 	TelegramHeader        string
 	Text                  string
