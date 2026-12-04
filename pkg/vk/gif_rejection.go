@@ -61,10 +61,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 	}
 
 	message := vkErrorMessageForDiagnosis(response.Message)
-	if method == "wall.post" && (strings.Contains(message, "access_key") &&
-		(strings.Contains(message, "missing access_key") || strings.Contains(message, "invalid access_key") ||
-			strings.Contains(message, "access_key is required")) ||
-		strings.Contains(message, "access key is required") || strings.Contains(message, "invalid access key")) {
+	if method == "wall.post" && wallPostAccessFailure(message) {
 		return nil
 	}
 	if !strings.Contains(message, "wrong_gif_file") &&

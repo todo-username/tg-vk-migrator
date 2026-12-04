@@ -167,36 +167,46 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 }
 
 // refreshSavedGIFKeys repairs older unkeyed receipts after a definite wall
-// rejection. A missing key never authorizes switching formats.
-func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain.Post, attachments []string) (bool, error) {
+// rejection. When checking a single attachment for fallback, it verifies the
+// saved document even if the receipt already has a key.
+func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain.Post, attachments []string, checkKeyed bool) (updated, confirmed bool, err error) {
 	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	updated := false
 	for _, media := range mediaList {
 		id := media.VKAttachmentID
 		if media.Status != domain.StatusCompleted || media.VKUploadPending || media.VKAttachmentType != "doc" ||
-			!isTelegramAnimation(media.TelegramFileType) || strings.Count(id, "_") != 1 {
+			!isTelegramAnimation(media.TelegramFileType) {
+			continue
+		}
+		parts := strings.SplitN(id, "_", 3)
+		if len(parts) < 2 || len(parts) == 3 && !checkKeyed {
 			continue
 		}
 		i := slices.Index(attachments, "doc"+id)
 		if i < 0 {
 			continue
 		}
-		key, err := s.vkClient.DocumentAccessKey(ctx, id)
+		bareID := strings.Join(parts[:2], "_")
+		key, err := s.vkClient.DocumentAccessKey(ctx, bareID)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
-		if key == "" {
-			continue
+		// If VK omits the key for an already keyed receipt, we cannot
+		// confirm that we sent the right key.
+		confirmed = len(attachments) == 1 && (id == bareID || key != "")
+		keyedID := bareID + "_" + key
+		changed := key != "" && keyedID != id
+		if changed {
+			if err := s.mediaRepo.SaveDocumentAccessKey(ctx, media.ID, id, keyedID); err != nil {
+				return false, false, fmt.Errorf("save VK document key for media %d: %w", media.ID, err)
+			}
+			attachments[i] = "doc" + keyedID
+			updated = true
 		}
-		keyedID := id + "_" + key
-		if err := s.mediaRepo.SaveDocumentAccessKey(ctx, media.ID, id, keyedID); err != nil {
-			return false, fmt.Errorf("save VK document key for media %d: %w", media.ID, err)
-		}
-		attachments[i] = "doc" + keyedID
-		updated = true
+		s.log.Info("Checked saved wall GIF key", "post_id", post.ID, "media_id", media.ID,
+			"document_id", bareID, "had_access_key", id != bareID, "has_access_key", key != "", "key_updated", changed)
 	}
-	return updated, nil
+	return updated, confirmed, nil
 }

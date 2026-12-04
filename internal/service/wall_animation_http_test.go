@@ -255,7 +255,7 @@ func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 					case tc.failure == "wall unknown":
 						refuse(10, "internal error")
 					case tc.failure == "wall parameter":
-						refuse(100, "attachments is invalid")
+						refuse(100, "parameter owner_id is invalid")
 					case tc.failure == "wall permission":
 						refuse(7, "unsupported GIF")
 					default:
@@ -506,7 +506,10 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 	const bareID = "-243774281_708480251"
 	const key = "test-key-not-for-log"
-	for _, outcome := range []string{"success", "unknown", "gif refusal"} {
+	const attachmentError = "One of the parameters specified was missing or invalid: attachments"
+	for _, outcome := range []string{"success", "unknown", "gif refusal", "contextual", "contextual no key",
+		"already keyed", "lookup access denied", "missing document", "wrong document", "unknown format",
+		"wall access denied", "parameter access denied", "other parameter", "multiple attachments", "ordinary document", "release failed"} {
 		t.Run(outcome, func(t *testing.T) {
 			var mu sync.Mutex
 			var calls, payloads, guids []string
@@ -524,7 +527,22 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 					if r.FormValue("docs") != bareID {
 						t.Error("did not read saved GIF identity")
 					}
-					response([]map[string]any{{"owner_id": -243774281, "id": 708480251, "ext": "gif", "access_key": key}})
+					doc := map[string]any{"owner_id": -243774281, "id": 708480251, "ext": "gif", "access_key": key}
+					switch outcome {
+					case "lookup access denied":
+						refuse(15, "Access denied")
+						return
+					case "missing document":
+						response([]any{})
+						return
+					case "wrong document":
+						doc["id"] = 708480252
+					case "unknown format":
+						delete(doc, "ext")
+					case "contextual no key", "parameter access denied", "other parameter", "multiple attachments":
+						delete(doc, "access_key")
+					}
+					response([]map[string]any{doc})
 				case "/method/wall.post":
 					attachment := r.FormValue("attachments")
 					payloads = append(payloads, attachment)
@@ -533,14 +551,28 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 						t.Error("invalid wall parameters")
 					}
 					switch attachment {
-					case "doc" + bareID:
-						refuse(100, "Invalid attachments: access key is required; access_key="+key+" https://example.test/?sig=private-url")
+					case "doc" + bareID, "doc" + bareID + ",photo-243774281_9":
+						switch outcome {
+						case "contextual", "contextual no key", "lookup access denied", "missing document", "wrong document", "unknown format",
+							"multiple attachments", "ordinary document", "release failed":
+							refuse(100, attachmentError)
+						case "wall access denied":
+							refuse(15, "Access denied: attachments")
+						case "parameter access denied":
+							refuse(100, "Access denied: attachments")
+						case "other parameter":
+							refuse(100, "One of the parameters specified was missing or invalid: owner_id")
+						default:
+							refuse(100, "Invalid attachments: access key is required; access_key="+key+" https://example.test/?sig=private-url")
+						}
 					case "doc" + bareID + "_" + key:
 						switch outcome {
 						case "unknown":
 							refuse(10, "internal server error")
 						case "gif refusal":
 							refuse(100, "GIF attachments are not supported: "+attachment)
+						case "contextual", "already keyed":
+							refuse(100, attachmentError)
 						default:
 							response(map[string]int{"post_id": 510})
 						}
@@ -550,7 +582,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 						t.Error("unexpected attachment")
 					}
 				case "/method/video.save":
-					if outcome != "gif refusal" || r.FormValue("wallpost") != "0" {
+					if outcome != "gif refusal" && outcome != "contextual" && outcome != "contextual no key" && outcome != "already keyed" || r.FormValue("wallpost") != "0" {
 						t.Error("unexpected fallback video.save")
 					}
 					response(map[string]any{"owner_id": -243774281, "video_id": 7, "upload_url": "http://" + r.Host + "/video"})
@@ -562,12 +594,23 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 				}
 			}, log)
 			dbState := &roundPostSQL{t: t, guid: "unchanged-post-16-guid"}
+			if outcome == "release failed" {
+				dbState.cancelError = errors.New("publication reservation could not be released")
+			}
 			db := sql.OpenDB(roundPostConnector{conn: dbState})
 			defer db.Close()
 			media := &wallAnimationMediaState{postMediaState: postMediaState{media: domain.Media{
 				ID: 56, TelegramMessageID: 118, TelegramFileType: domain.MediaTypeAnimation,
 				Status: domain.StatusCompleted, VKAttachmentType: "doc", VKAttachmentID: bareID,
 			}}}
+			switch outcome {
+			case "already keyed":
+				media.media.VKAttachmentID += "_" + key
+			case "ordinary document":
+				media.media.TelegramFileType = domain.MediaTypeDocument
+			case "multiple attachments":
+				media.extra = []*domain.Media{{ID: 57, Status: domain.StatusCompleted, VKAttachmentType: "photo", VKAttachmentID: "-243774281_9"}}
+			}
 			repo := &MockCommentRepository{}
 			repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
 				return repo, func() {}, nil
@@ -581,26 +624,49 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 				return &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
 					commentRepo: repo, cfg: &config.Config{}, log: log}
 			}
-			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 243774281, MediaCount: 1}
+			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 243774281, MediaCount: 1 + len(media.extra)}
 
 			err := newService().migratePost(t.Context(), &post)
 			// A fresh service resumes using the same persisted post and media state.
 			post.VKPostID = dbState.vkPostID
-			resumed := newService().migratePost(t.Context(), &post)
+			success := outcome == "success" || outcome == "gif refusal" || outcome == "contextual" || outcome == "contextual no key" || outcome == "already keyed"
+			pending := outcome == "unknown" || outcome == "release failed"
+			var resumed error
+			if success || pending {
+				resumed = newService().migratePost(t.Context(), &post)
+			}
 
 			mu.Lock()
 			defer mu.Unlock()
 			wantCalls := []string{"/method/wall.post", "/method/docs.getById", "/method/wall.post"}
 			wantPayloads := []string{"doc" + bareID, "doc" + bareID + "_" + key}
 			wantID, wantDownloads := bareID+"_"+key, 0
-			if outcome == "gif refusal" {
+			switch outcome {
+			case "contextual no key":
+				wantCalls = wantCalls[:2]
+				wantPayloads = wantPayloads[:1]
+			case "already keyed":
+				wantCalls = wantCalls[:2]
+				wantPayloads = wantPayloads[1:]
+			case "lookup access denied", "missing document", "wrong document", "unknown format", "parameter access denied", "other parameter", "multiple attachments":
+				wantCalls = wantCalls[:2]
+				wantPayloads = wantPayloads[:1]
+				wantID = bareID
+			case "wall access denied", "ordinary document", "release failed":
+				wantCalls = wantCalls[:1]
+				wantPayloads = wantPayloads[:1]
+				wantID = bareID
+			}
+			if outcome == "multiple attachments" {
+				wantPayloads[0] += ",photo-243774281_9"
+			}
+			if outcome == "gif refusal" || outcome == "contextual" || outcome == "contextual no key" || outcome == "already keyed" {
 				wantCalls = append(wantCalls, "/method/video.save", "/video", "/method/wall.post")
 				wantPayloads = append(wantPayloads, "video-243774281_7")
 				wantID, wantDownloads = "-243774281_7", 1
 			}
-			unknown := outcome == "unknown"
-			if (err != nil) != unknown || (resumed != nil) != unknown || dbState.pending != unknown ||
-				dbState.completed == unknown || media.media.VKAttachmentID != wantID || downloads != wantDownloads ||
+			if (err == nil) != success || (resumed != nil) != pending || dbState.pending != pending ||
+				dbState.completed != success || media.media.VKAttachmentID != wantID || downloads != wantDownloads ||
 				!slices.Equal(calls, wantCalls) || !slices.Equal(payloads, wantPayloads) {
 				t.Fatalf("migration=%v resume=%v completed=%t pending=%t downloads=%d calls=%v", err, resumed, dbState.completed, dbState.pending, downloads, calls)
 			}

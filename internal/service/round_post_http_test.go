@@ -31,11 +31,12 @@ func (c roundPostConnector) Connect(context.Context) (driver.Conn, error) { retu
 
 type roundPostSQL struct {
 	driver.Conn
-	t         *testing.T
-	vkPostID  int64
-	guid      string
-	pending   bool
-	completed bool
+	t           *testing.T
+	vkPostID    int64
+	guid        string
+	pending     bool
+	cancelError error
+	completed   bool
 }
 
 func (*roundPostSQL) Close() error { return nil }
@@ -48,6 +49,9 @@ func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []drive
 		}
 	case strings.Contains(query, "SET status = 'failed'"):
 	case strings.Contains(query, "SET vk_publication_pending = FALSE"):
+		if c.cancelError != nil {
+			return nil, c.cancelError
+		}
 		c.pending = false
 	case strings.Contains(query, "SET status = 'completed'"):
 		if args[0].Value != c.vkPostID {

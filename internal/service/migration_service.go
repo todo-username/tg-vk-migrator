@@ -928,8 +928,11 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	}
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
 	var gifErr *vk.GIFRejection
+	confirmedGIF := false
+	contextual := len(attachments) == 1 && vk.WallPostAttachmentRejected(err)
 	if rejected && ctx.Err() == nil && errors.Is(err, api.ErrParam) && !errors.As(err, &gifErr) {
-		refreshed, refreshErr := s.refreshSavedGIFKeys(ctx, post, attachments)
+		refreshed, confirmed, refreshErr := s.refreshSavedGIFKeys(ctx, post, attachments, contextual)
+		confirmedGIF = confirmed
 		if refreshErr != nil {
 			return 0, nil, errors.Join(err, refreshErr)
 		}
@@ -937,7 +940,12 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 			vkPostID, rejected, err = s.submitWallPost(ctx, post, text, attachments)
 		}
 	}
-	if rejected && ctx.Err() == nil && errors.As(err, &gifErr) {
+	if rejected && ctx.Err() == nil {
+		if !errors.As(err, &gifErr) && contextual && confirmedGIF && vk.WallPostAttachmentRejected(err) {
+			gifErr = &vk.GIFRejection{Stage: "wall.post attachments for verified single GIF", Code: api.ErrParam}
+		}
+	}
+	if rejected && ctx.Err() == nil && gifErr != nil {
 		replaced, replaceErr := s.replaceRejectedWallGIF(ctx, post, attachments, gifErr)
 		if replaceErr != nil {
 			return 0, nil, errors.Join(err, replaceErr)
