@@ -114,7 +114,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			err = uploadTransportError(requestErr)
 		case errors.As(err, &responseErr):
 			// Error text and request parameters may echo upload credentials.
-			if method == "wall.createComment" {
+			if rejected := gifAPIRejection(method, responseErr, params); rejected != nil {
+				err = rejected
+			} else if method == "wall.createComment" {
 				err = commentAPIError(responseErr)
 			} else {
 				err = fmt.Errorf("VK API error %d: %w", responseErr.Code, responseErr.Code)
@@ -401,12 +403,13 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	writer := multipart.NewWriter(body)
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", multipart.FileContentDisposition("file", fileName))
+	isGIF := strings.HasSuffix(strings.ToLower(fileName), ".gif")
 	contentType := "application/octet-stream"
 	if strings.HasSuffix(strings.ToLower(fileName), ".mp3") {
 		contentType = "audio/mpeg"
 	} else if strings.HasSuffix(strings.ToLower(fileName), ".m4a") {
 		contentType = "audio/mp4"
-	} else if strings.HasSuffix(strings.ToLower(fileName), ".gif") {
+	} else if isGIF {
 		contentType = "image/gif"
 	}
 	header.Set("Content-Type", contentType)
@@ -447,6 +450,9 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	}
 	defer resp.Body.Close()
 
+	if isGIF && resp.StatusCode == http.StatusUnsupportedMediaType {
+		return "", "", beforeMediaSave(&GIFRejection{Stage: "document transfer (HTTP 415)"})
+	}
 	if resp.StatusCode != http.StatusOK {
 		statusErr := fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode)
 		switch resp.StatusCode {
@@ -467,6 +473,9 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 		return "", "", fmt.Errorf("read VK document transfer response: %w", documentTransferError(err))
 	}
 	if uploadResp.Err != "" || uploadResp.Code != 0 {
+		if isGIF && uploadResp.Err == "wrong_gif_file" {
+			return "", "", beforeMediaSave(&GIFRejection{Stage: "document transfer (wrong_gif_file)"})
+		}
 		if IsDocumentFormatRejected(&uploadResp.UploadError) {
 			return "", "", documentTransferFailure(&uploadResp.UploadError)
 		}

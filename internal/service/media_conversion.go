@@ -49,6 +49,17 @@ func animationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]byte,
 		[]string{"-an", "-vf", "fps=15,scale=w='min(480,iw)':h=-1:flags=lanczos," + gifPaletteFilter, "-gifflags", "0"})
 }
 
+// wallAnimationAsGIF keeps the source frame timing and visible proportions.
+func wallAnimationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]byte, error) {
+	inputArgs := []string{"-format_whitelist", "mov,matroska,webm"}
+	if webmSticker {
+		inputArgs = append(inputArgs, "-c:v", "libvpx-vp9")
+	}
+	const squarePixels = "scale=w='max(1,round(iw*if(gt(sar,0),sar,1)))':h=ih,setsar=1,"
+	return convertMedia(ctx, data, ".gif", inputArgs,
+		[]string{"-an", "-vf", squarePixels + gifPaletteFilter, "-fps_mode", "passthrough", "-gifflags", "0"})
+}
+
 func animationAsMP4(ctx context.Context, data []byte) ([]byte, error) {
 	return convertMedia(ctx, data, ".mp4", []string{"-format_whitelist", "gif,mov,matroska,webm"},
 		[]string{"-map", "0:v:0", "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",

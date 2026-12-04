@@ -294,3 +294,24 @@ func TestDocumentTypeStaticSticker(t *testing.T) {
 		t.Fatalf("ordinary WebP document type = %q, want document", got)
 	}
 }
+
+func TestDocumentTypeUsesTelegramAnimationMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, mime, want string
+		attributes       []tg.DocumentAttributeClass
+	}{
+		{"silent MP4 with GIF in filename", "video/mp4", "video", []tg.DocumentAttributeClass{
+			&tg.DocumentAttributeFilename{FileName: "clip.gif.mp4"}, &tg.DocumentAttributeVideo{Nosound: true},
+		}},
+		{"round MP4", "video/mp4", "video", []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{RoundMessage: true}}},
+		{"ordinary WebM", "video/webm", "video", []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{}}},
+		{"WebM sticker", "video/webm", "animation", []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{}}},
+		{"static WebP sticker", "image/webp", "photo", []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := documentType(&tg.Document{MimeType: tc.mime, Attributes: tc.attributes}); got != tc.want {
+				t.Errorf("document type = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

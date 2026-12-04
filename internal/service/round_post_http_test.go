@@ -42,7 +42,11 @@ func (*roundPostSQL) Close() error { return nil }
 
 func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	switch {
-	case strings.Contains(query, "SET status = 'processing'"), strings.Contains(query, "SET status = 'failed'"):
+	case strings.Contains(query, "SET status = 'processing'"):
+		if c.pending {
+			return driver.RowsAffected(0), nil
+		}
+	case strings.Contains(query, "SET status = 'failed'"):
 	case strings.Contains(query, "SET vk_publication_pending = FALSE"):
 		c.pending = false
 	case strings.Contains(query, "SET status = 'completed'"):

@@ -923,6 +923,31 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if err != nil {
 		return 0, nil, err
 	}
+	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
+	var gifErr *vk.GIFRejection
+	if rejected && ctx.Err() == nil && errors.As(err, &gifErr) {
+		replaced, replaceErr := s.replaceRejectedWallGIF(ctx, post, attachments, gifErr)
+		if replaceErr != nil {
+			return 0, nil, errors.Join(err, replaceErr)
+		}
+		if replaced {
+			vkPostID, _, err = s.submitWallPost(ctx, post, text, attachments)
+		}
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+
+	var edit *domain.PostLinkEdit
+	if unresolved {
+		edit = &domain.PostLinkEdit{OriginalText: post.Text, SentText: text, Attachments: attachments, Carousel: post.Carousel}
+	}
+	return vkPostID, edit, nil
+}
+
+// submitWallPost permits changing attachments only after a definite refusal
+// and successful release of the original publication reservation.
+func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post, text string, attachments []string) (int64, bool, error) {
 	var guid string
 	if err := reserveVKOperation(ctx,
 		func(ctx context.Context) error {
@@ -931,23 +956,21 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 			return err
 		},
 		func(ctx context.Context) error { return s.postRepo.CancelPostPublication(ctx, post.ID) }); err != nil {
-		return 0, nil, err
+		return 0, false, err
 	}
 	vkPostID, err := s.vkClient.CreatePost(ctx, post.VKGroupID, text, attachments, guid, post.Carousel)
-	if err != nil {
-		if vk.PublicationRejected(err) {
-			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			err = errors.Join(err, s.postRepo.CancelPostPublication(saveCtx, post.ID))
-		}
-		return 0, nil, fmt.Errorf("failed to create VK post: %w", err)
+	if err == nil {
+		return vkPostID, false, nil
 	}
-
-	var edit *domain.PostLinkEdit
-	if unresolved {
-		edit = &domain.PostLinkEdit{OriginalText: post.Text, SentText: text, Attachments: attachments, Carousel: post.Carousel}
+	rejected := vk.PublicationRejected(err)
+	if rejected {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		cancelErr := s.postRepo.CancelPostPublication(saveCtx, post.ID)
+		rejected = cancelErr == nil
+		err = errors.Join(err, cancelErr)
 	}
-	return vkPostID, edit, nil
+	return 0, rejected, fmt.Errorf("failed to create VK post: %w", err)
 }
 
 func (s *MigrationService) retryOperation(ctx context.Context, operation func() error) error {
@@ -1012,44 +1035,24 @@ func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) 
 		if media.VKUploadPending {
 			return nil, fmt.Errorf("media %d has an %w", media.ID, repository.ErrVKUploadPending)
 		}
-		animationAsWallVideo := strings.TrimSpace(post.Text) == "" &&
-			(media.TelegramFileType == domain.MediaTypeAnimation || media.TelegramFileType == domain.MediaTypeTGS)
-		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" &&
-			(!animationAsWallVideo || media.VKAttachmentType == domain.MediaTypeVideo) {
+		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" {
 			attachments = append(attachments, media.VKAttachmentType+media.VKAttachmentID)
 			continue
 		}
 
-		file, err := s.tgClient.DownloadMedia(ctx, post.TelegramChannelID, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
+		file, err := s.downloadPostMedia(ctx, post, media)
 		if err != nil {
-			s.mediaRepo.UpdateStatus(ctx, media.ID, domain.StatusFailed, err.Error())
-			return nil, fmt.Errorf("download media %d (message %d): %w", media.ID, media.TelegramMessageID, err)
+			return nil, err
 		}
-
-		if animationAsWallVideo {
-			if file.Type == domain.MediaTypeTGS {
-				file.Data, err = tgsAsGIF(ctx, file.Data)
-				if err != nil {
-					return nil, err
-				}
+		if isTelegramAnimation(file.Type) {
+			vkAttachment, err := s.uploadWallAnimation(ctx, post, media, file)
+			if err != nil {
+				return nil, fmt.Errorf("upload animation %d: %w", media.ID, err)
 			}
-			if http.DetectContentType(file.Data) != "video/mp4" {
-				file.Data, err = animationAsMP4(ctx, file.Data)
-				if err != nil {
-					return nil, fmt.Errorf("convert animation %d to MP4: %w", media.ID, err)
-				}
-			}
-			file.Type = domain.MediaTypeVideo
-			file.FileName = mediaFileName(file.FileName, ".mp4")
+			attachments = append(attachments, vkAttachment)
+			continue
 		}
-		vkAttachmentType, vkAttachmentID, err := s.recordMediaUpload(ctx, post.VKGroupID, file,
-			func(ctx context.Context) error {
-				return s.mediaRepo.BeginMediaUpload(ctx, media.ID, media.VKAttachmentType, media.VKAttachmentID)
-			},
-			func(ctx context.Context) error { return s.mediaRepo.CancelMediaUpload(ctx, media.ID) },
-			func(ctx context.Context, kind, id string) error {
-				return s.mediaRepo.MarkUploaded(ctx, media.ID, kind, id)
-			})
+		vkAttachmentType, vkAttachmentID, err := s.savePostMedia(ctx, post, media, file)
 		if err != nil {
 			return nil, fmt.Errorf("upload media %d (%s) to VK: %w", media.ID, media.TelegramFileType, err)
 		}

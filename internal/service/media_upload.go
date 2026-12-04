@@ -57,7 +57,8 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 }
 
 func uploadRejected(err error) bool {
-	return errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
+	var gifRejected *vk.GIFRejection
+	return errors.As(err, &gifRejected) || errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
 // commentMediaAttachment reuses the saved VK attachment even if composing or
