@@ -240,6 +240,12 @@ func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg 
 	return err
 }
 
+func (r *PostRepository) MarkUploadBlocked(ctx context.Context, postID int64, reason string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE posts SET status = 'failed', error_message = $2 WHERE id = $1 AND status = 'processing'`, postID, reason)
+	return err
+}
+
 func (r *PostRepository) BeginPostPublication(ctx context.Context, postID int64) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE posts SET vk_publication_pending = TRUE

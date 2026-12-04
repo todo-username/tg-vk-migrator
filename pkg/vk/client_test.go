@@ -266,3 +266,67 @@ func TestUploadDocumentUnknownErrorIsNotAFormatRejection(t *testing.T) {
 		t.Fatalf("unknown result classified as a format rejection: %v", err)
 	}
 }
+
+func TestDocumentSaveErrorDoesNotExposeUploadCredentials(t *testing.T) {
+	const secret = "signed-upload-secret"
+	client := newTestClient(t, StaticToken("fixture-token"), func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/method/docs.getWallUploadServer":
+			writeJSON(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload?signature=%s"}}`, r.Host, secret))
+		case "/upload":
+			writeJSON(w, `{"file":"fixture-receipt"}`)
+		case "/method/docs.save":
+			writeJSON(w, fmt.Sprintf(`{"error":{"error_code":10,"error_msg":"internal failure with signature=%s","request_params":[{"key":"access_token","value":"fixture-token"}]}}`, secret))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	_, _, err := client.UploadDocument(t.Context(), 9, []byte("ID3"), "voice.mp3")
+
+	if err == nil || !strings.Contains(err.Error(), "10") || strings.Contains(err.Error(), secret) ||
+		strings.Contains(err.Error(), "fixture-token") || errors.Is(err, ErrUploadBeforeSave) {
+		t.Fatalf("unsafe or incorrectly classified error: %v", err)
+	}
+}
+
+func TestMediaTransferFailureRespectsSaveBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, method string
+		beforeSave   bool
+	}{
+		{"photo", "/method/photos.getWallUploadServer", true},
+		{"story", "/method/stories.getPhotoUploadServer", true},
+		{"video", "/method/video.save", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, StaticToken("fixture-token"), func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case tc.method:
+					writeJSON(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload?signature=secret","owner_id":-9,"video_id":42}}`, r.Host))
+				case "/upload":
+					w.WriteHeader(http.StatusBadGateway)
+				default:
+					t.Errorf("unexpected method %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			var err error
+
+			switch tc.name {
+			case "photo":
+				_, _, err = client.UploadPhoto(t.Context(), 9, []byte("fixture"), "photo.jpg")
+			case "story":
+				_, err = client.UploadStoryMedia(t.Context(), 9, []byte("fixture"), false)
+			case "video":
+				_, _, err = client.UploadVideo(t.Context(), 9, []byte("fixture"), "video.mp4")
+			}
+
+			if err == nil || errors.Is(err, ErrUploadBeforeSave) != tc.beforeSave ||
+				errors.Is(err, ErrDocumentTransferTimeout) || strings.Contains(err.Error(), "signature") {
+				t.Fatalf("transfer failure classification: %v", err)
+			}
+		})
+	}
+}

@@ -17,16 +17,20 @@ func NewStoryRepository(db *sql.DB) *StoryRepository {
 // Claim reserves an unpublished story long enough to perform a bounded upload and save.
 func (r *StoryRepository) Claim(ctx context.Context, channelID, groupID int64, storyID int) (string, bool, error) {
 	var uploadResult string
+	var uploadPending bool
 	err := r.db.QueryRowContext(ctx, `
 		INSERT INTO stories (telegram_channel_id, vk_group_id, telegram_story_id, next_attempt_at)
 		VALUES ($1, $2, $3, NOW() + INTERVAL '10 minutes')
 		ON CONFLICT (telegram_channel_id, vk_group_id, telegram_story_id) DO UPDATE
 		SET next_attempt_at = EXCLUDED.next_attempt_at
 		WHERE stories.vk_story_id IS NULL AND stories.next_attempt_at <= NOW()
-		RETURNING upload_result
-	`, channelID, groupID, storyID).Scan(&uploadResult)
+		RETURNING upload_result, vk_upload_pending
+	`, channelID, groupID, storyID).Scan(&uploadResult, &uploadPending)
 	if err == sql.ErrNoRows {
 		return "", false, nil
+	}
+	if err == nil && uploadPending {
+		return "", false, fmt.Errorf("story %d has an %w", storyID, ErrVKUploadPending)
 	}
 	return uploadResult, err == nil, err
 }

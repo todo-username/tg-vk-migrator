@@ -16,6 +16,7 @@ import (
 
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
@@ -122,6 +123,15 @@ type commentMediaState struct {
 	receipts map[string]string
 }
 
+func (s *commentMediaState) CheckCommentMediaUploads(context.Context, int64) error {
+	for _, receipt := range s.receipts {
+		if receipt == "" {
+			return repository.ErrVKUploadPending
+		}
+	}
+	return nil
+}
+
 func (s *commentMediaState) CommentMediaUpload(_ context.Context, _ int64, slot string) (string, error) {
 	if value, ok := s.receipts[slot]; ok && value == "" {
 		return "", errors.New("unresolved VK upload")
@@ -142,9 +152,13 @@ func (s *commentMediaState) SaveCommentMediaUpload(_ context.Context, _ int64, s
 	return nil
 }
 
-type albumDownload struct{ TelegramDownloader }
+type albumDownload struct {
+	TelegramDownloader
+	downloads *int
+}
 
-func (albumDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, member, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
+func (d albumDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, member, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
+	*d.downloads++
 	return upload(&telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: strconv.Itoa(member)})
 }
 
@@ -155,13 +169,14 @@ func TestCommentMediaStopsAfterLostSecondUploadIDAndRestart(t *testing.T) {
 		return nil
 	}
 	var uploads []string
+	downloads := 0
 	vk := &MockVKClient{UploadPhotoFunc: func(_ context.Context, _ int64, _ []byte, name string) (string, string, error) {
 		uploads = append(uploads, name)
 		return "photo", fmt.Sprintf("-9_%s", name), nil
 	}}
 	post := &domain.Post{ID: 2, VKGroupID: 9}
 	for _, want := range []string{"database unavailable", "unresolved VK upload"} {
-		svc := &MigrationService{tgClient: albumDownload{}, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
+		svc := &MigrationService{tgClient: albumDownload{downloads: &downloads}, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
 		comment := &domain.Comment{ID: 3, TelegramMediaThreadID: 10, TelegramAlbumIDs: []int{1, 2, 3}}
 
 		attachments, err := svc.commentAttachments(t.Context(), state, post, comment)
@@ -170,8 +185,8 @@ func TestCommentMediaStopsAfterLostSecondUploadIDAndRestart(t *testing.T) {
 			t.Errorf("attachment result=%v, error=%v, want %q", attachments, err, want)
 		}
 	}
-	if !slices.Equal(uploads, []string{"1", "2"}) {
-		t.Fatalf("VK uploads = %v", uploads)
+	if !slices.Equal(uploads, []string{"1", "2"}) || downloads != 2 || state.receipts["1:0"] != "photo-9_1" {
+		t.Fatalf("VK uploads = %v, Telegram downloads=%d, first receipt=%q", uploads, downloads, state.receipts["1:0"])
 	}
 }
 

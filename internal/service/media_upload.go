@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
@@ -31,8 +32,14 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err != nil {
-		if started && uploadRejected(err) {
-			err = errors.Join(err, cancelUpload(saveCtx))
+		if started {
+			if uploadRejected(err) {
+				if releaseErr := cancelUpload(saveCtx); releaseErr != nil {
+					err = errors.Join(err, releaseErr, repository.ErrVKUploadPending)
+				}
+			} else {
+				err = errors.Join(err, repository.ErrVKUploadPending)
+			}
 		}
 		return "", "", err
 	}
@@ -43,7 +50,7 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 }
 
 func uploadRejected(err error) bool {
-	return vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
+	return errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
 // commentMediaAttachment reuses the saved VK attachment even if composing or

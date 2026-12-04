@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"strings"
 	"time"
 
@@ -70,7 +71,7 @@ var errPublicationNotSent = errors.New("VK publication request was not sent")
 func publicationPreflightError(method string, err error) error {
 	switch method {
 	case "wall.post", "wall.createComment", "stories.save", "polls.create",
-		"video.save", "photos.getWallUploadServer", "docs.getWallUploadServer",
+		"video.save", "photos.getWallUploadServer", "docs.getWallUploadServer", "photos.saveWallPhoto", "docs.save",
 		"stories.getPhotoUploadServer", "stories.getVideoUploadServer",
 		"photos.getOwnerPhotoUploadServer", "photos.getChatUploadServer":
 		return fmt.Errorf("%w: %w", errPublicationNotSent, err)
@@ -88,7 +89,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	}
 	token, err := c.tokens.AccessToken(ctx)
 	if err != nil {
-		return api.Response{}, publicationPreflightError(method, fmt.Errorf("vk token: %w", err))
+		return api.Response{}, publicationPreflightError(method, fmt.Errorf("get VK token: %w", uploadTransportError(err)))
 	}
 	last := params[len(params)-1]
 	var resp api.Response
@@ -102,17 +103,29 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		}
 		last["access_token"] = token
 		resp, err = c.api.DefaultHandler(method, params...)
+		var httpLimit *httpRateLimitError
+		isHTTPRateLimit := errors.As(err, &httpLimit)
+		var requestErr *url.Error
+		var responseErr *api.Error
+		switch {
+		case isHTTPRateLimit:
+			err = httpLimit
+		case errors.As(err, &requestErr):
+			err = uploadTransportError(requestErr)
+		case errors.As(err, &responseErr):
+			// Error text and request parameters may echo upload credentials.
+			err = fmt.Errorf("VK API error %d: %w", responseErr.Code, responseErr.Code)
+		}
+
 		if errors.Is(err, api.ErrAuth) && !refreshed {
 			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
 			if refreshErr != nil {
-				return resp, fmt.Errorf("%w (token refresh failed: %v)", err, refreshErr)
+				return resp, fmt.Errorf("%w (VK token refresh failed)", err)
 			}
 			token, refreshed = updated, true
 			c.log.Info("VK token refreshed after authorization error")
 			continue
 		}
-		var httpLimit *httpRateLimitError
-		isHTTPRateLimit := errors.As(err, &httpLimit)
 		if !isHTTPRateLimit && !errors.Is(err, api.ErrTooMany) && !errors.Is(err, api.ErrFlood) {
 			return resp, err
 		}
@@ -228,7 +241,7 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 
 	uploadServer, err := c.api.PhotosGetWallUploadServer(builder.Params.WithContext(ctx))
 	if err != nil {
-		return "", "", fmt.Errorf("failed to get upload server: %w", err)
+		return "", "", beforeMediaSave(fmt.Errorf("get VK photo upload server: %w", err))
 	}
 
 	// Загружаем файл
@@ -248,18 +261,18 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create request: %w", err)
+		return "", "", beforeMediaSave(uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to upload: %w", err)
+		return "", "", beforeMediaSave(uploadTransportError(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("upload failed with status: %d", resp.StatusCode)
+		return "", "", beforeMediaSave(fmt.Errorf("VK photo transfer returned HTTP %d", resp.StatusCode))
 	}
 
 	// Читаем ответ
@@ -270,10 +283,10 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 	}{}
 
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
-		return "", "", fmt.Errorf("failed to decode response: %w", err)
+		return "", "", beforeMediaSave(fmt.Errorf("decode VK photo transfer response: %w", uploadTransportError(err)))
 	}
 	if uploadResp.Photo == "" || uploadResp.Photo == "[]" {
-		return "", "", errors.New("VK rejected photo upload (empty photo field)")
+		return "", "", beforeMediaSave(errors.New("VK returned no preliminary photo receipt"))
 	}
 
 	// Сохраняем фото
@@ -329,13 +342,13 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoSave.UploadURL, body)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create request: %w", err)
+		return "", "", fmt.Errorf("create VK video transfer request: %w", uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to upload video: %w", err)
+		return "", "", fmt.Errorf("transfer VK video: %w", uploadTransportError(err))
 	}
 	defer resp.Body.Close()
 
@@ -347,7 +360,7 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 		return "", "", fmt.Errorf("decode VK video upload response: %w", err)
 	}
 	if uploadErr.Code != 0 || uploadErr.Err != "" {
-		return "", "", fmt.Errorf("VK rejected video upload: %w", &uploadErr)
+		return "", "", fmt.Errorf("VK rejected video transfer (code %d)", uploadErr.Code)
 	}
 
 	// Ждем обработки видео
@@ -372,7 +385,7 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 		if errors.Is(err, api.ErrAccess) {
 			return "", "", fmt.Errorf("%w: %w", ErrDocumentUploadDenied, err)
 		}
-		return "", "", fmt.Errorf("failed to get upload server: %w", err)
+		return "", "", beforeMediaSave(fmt.Errorf("get VK document upload server: %w", err))
 	}
 
 	// Загружаем файл
@@ -403,18 +416,18 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create request: %w", err)
+		return "", "", beforeMediaSave(uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to upload: %w", err)
+		return "", "", documentTransferError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("upload failed with status: %d", resp.StatusCode)
+		return "", "", beforeMediaSave(fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode))
 	}
 
 	// Читаем ответ
@@ -424,13 +437,16 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	}{}
 
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
-		return "", "", fmt.Errorf("failed to decode response: %w", err)
+		return "", "", fmt.Errorf("read VK document transfer response: %w", documentTransferError(err))
 	}
 	if uploadResp.File == "" {
 		if uploadResp.Err != "" || uploadResp.Code != 0 {
-			return "", "", fmt.Errorf("VK rejected document upload: %w", &uploadResp.UploadError)
+			if IsDocumentFormatRejected(&uploadResp.UploadError) {
+				return "", "", beforeMediaSave(&uploadResp.UploadError)
+			}
+			return "", "", beforeMediaSave(fmt.Errorf("VK rejected document transfer (code %d)", uploadResp.Code))
 		}
-		return "", "", errors.New("VK returned no uploaded document")
+		return "", "", beforeMediaSave(errors.New("VK returned no preliminary document receipt"))
 	}
 
 	// Сохраняем документ

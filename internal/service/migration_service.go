@@ -839,6 +839,9 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		// Используем отдельный контекст: при shutdown статус всё равно нужно записать.
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if errors.Is(err, repository.ErrVKUploadPending) {
+			return errors.Join(err, s.postRepo.MarkUploadBlocked(saveCtx, post.ID, err.Error()))
+		}
 		if dbErr := s.postRepo.MarkFailed(saveCtx, post.ID, err.Error(), s.retryAfter(post.RetryCount+1)); dbErr != nil {
 			s.log.Error("Failed to mark post failed", "post_id", post.ID, "error", dbErr)
 		}
@@ -973,10 +976,13 @@ func (s *MigrationService) retryOperation(ctx context.Context, operation func() 
 
 	var err error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err = operation(); err == nil {
 			return nil
 		}
-		if errors.Is(err, errMediaUploadIDNotSaved) {
+		if errors.Is(err, errMediaUploadIDNotSaved) || errors.Is(err, repository.ErrVKUploadPending) {
 			return err
 		}
 		if ctx.Err() != nil {
@@ -1021,7 +1027,7 @@ func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) 
 
 	for _, media := range mediaList {
 		if media.VKUploadPending {
-			return nil, fmt.Errorf("media %d has an unresolved VK upload", media.ID)
+			return nil, fmt.Errorf("media %d has an %w", media.ID, repository.ErrVKUploadPending)
 		}
 		animationAsWallVideo := strings.TrimSpace(post.Text) == "" &&
 			(media.TelegramFileType == domain.MediaTypeAnimation || media.TelegramFileType == domain.MediaTypeTGS)
@@ -1132,7 +1138,7 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 			}
 			kind, id, err = send(s.uploadAudioDocument, m4a, mediaFileName(file.FileName, ".m4a"))
 		}
-		if !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
+		if !errors.Is(err, vk.ErrDocumentTransferTimeout) && !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
 			return kind, id, err
 		}
 		if ctx.Err() != nil {
@@ -1149,9 +1155,15 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 }
 
 func (s *MigrationService) uploadAudioDocument(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {
-	uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return s.vkClient.UploadDocument(uploadCtx, groupID, data, name)
+	// Retry only a timeout before docs.save, using a fresh upload-server request.
+	for attempt := 0; ; attempt++ {
+		uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		kind, id, err := s.vkClient.UploadDocument(uploadCtx, groupID, data, name)
+		cancel()
+		if attempt == 1 || ctx.Err() != nil || !errors.Is(err, vk.ErrDocumentTransferTimeout) {
+			return kind, id, err
+		}
+	}
 }
 
 func vkUploadMediaType(mediaType string, data []byte) string {
@@ -1236,7 +1248,11 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			return err
 		})
 		if err != nil {
-			return errors.Join(fmt.Errorf("prepare comment %d: %w", comment.ID, err),
+			failure := fmt.Errorf("prepare comment %d: %w", comment.ID, err)
+			if errors.Is(err, repository.ErrVKUploadPending) {
+				return failure
+			}
+			return errors.Join(failure,
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
 		}
 
@@ -1361,6 +1377,9 @@ func (s *MigrationService) commentAttachments(ctx context.Context, repo commentR
 			attachments[i] = commentAttachmentFormat(att)
 		}
 		return attachments, nil
+	}
+	if err := repo.CheckCommentMediaUploads(ctx, comment.ID); err != nil {
+		return nil, err
 	}
 	ids := comment.TelegramAlbumIDs
 	if len(ids) == 0 {

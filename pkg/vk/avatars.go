@@ -84,12 +84,12 @@ func (c *Client) uploadAvatar(ctx context.Context, url, field string, data []byt
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
 	if err != nil {
-		return err
+		return uploadTransportError(err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return uploadTransportError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

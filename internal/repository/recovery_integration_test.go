@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,6 +141,64 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		release()
+	})
+
+	t.Run("upload preflight finds only unresolved publication slots", func(t *testing.T) {
+		comments := NewCommentRepository(db)
+		var id int64
+		if err := db.QueryRowContext(ctx, `
+			INSERT INTO comments (post_id, telegram_message_id, created_at, status, text, vk_media_uploads, vk_comment_ids)
+			VALUES ($1, 38, now(), 'failed', '', '{"37:0":"photo-9_11","38:0":null,"repair:38:1":null}', '[41]')
+			RETURNING id`, postID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := comments.CheckCommentMediaUploads(ctx, id); !errors.Is(err, ErrVKUploadPending) || !strings.Contains(err.Error(), "38:0") {
+			t.Fatalf("blocked slot = %v", err)
+		}
+		if err := comments.CancelCommentMediaUpload(ctx, id, "38:0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := comments.CheckCommentMediaUploads(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		attachment, err := comments.CommentMediaUpload(ctx, id, "37:0")
+		if err != nil || attachment != "photo-9_11" {
+			t.Fatalf("prior attachment = %q, err=%v", attachment, err)
+		}
+		if _, err := comments.CommentMediaUpload(ctx, id, "repair:38:1"); !errors.Is(err, ErrVKUploadPending) {
+			t.Fatalf("repair slot = %v", err)
+		}
+		var preserved bool
+		if err := db.QueryRowContext(ctx, "SELECT vk_comment_ids = '[41]'::jsonb FROM comments WHERE id = $1", id).Scan(&preserved); err != nil || !preserved {
+			t.Fatalf("prior VK comment ID preserved=%t, err=%v", preserved, err)
+		}
+	})
+
+	t.Run("blocked upload leaves post retry counter unchanged", func(t *testing.T) {
+		if err := postRepo.MarkUploadBlocked(ctx, postID, "unresolved upload"); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		var retries int
+		if err := db.QueryRowContext(ctx, "SELECT status, COALESCE(retry_count, 0) FROM posts WHERE id = $1", postID).Scan(&status, &retries); err != nil || status != "failed" || retries != 0 {
+			t.Fatalf("status=%q retries=%d err=%v", status, retries, err)
+		}
+	})
+
+	t.Run("story claim checks upload state", func(t *testing.T) {
+		stories := NewStoryRepository(db)
+		if _, claimed, err := stories.Claim(ctx, -123, 9, 20); err != nil || !claimed {
+			t.Fatalf("first claim=%t, err=%v", claimed, err)
+		}
+		if err := stories.BeginStoryUpload(ctx, -123, 9, 20); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE stories SET next_attempt_at = now() WHERE telegram_channel_id = -123 AND vk_group_id = 9 AND telegram_story_id = 20"); err != nil {
+			t.Fatal(err)
+		}
+		if _, claimed, err := stories.Claim(ctx, -123, 9, 20); claimed || !errors.Is(err, ErrVKUploadPending) {
+			t.Fatalf("restarted claim=%t, err=%v", claimed, err)
+		}
 	})
 
 	t.Run("avatar pending survives repository restart", func(t *testing.T) {

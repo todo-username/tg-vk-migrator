@@ -15,7 +15,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
-func TestAudioUploadTimeoutDoesNotAttemptFallback(t *testing.T) {
+func TestAudioUploadUnclassifiedTimeoutDoesNotAttemptFallback(t *testing.T) {
 	calls := 0
 	svc := &MigrationService{vkClient: &MockVKClient{
 		UploadDocumentFunc: func(context.Context, int64, []byte, string) (string, string, error) {

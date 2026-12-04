@@ -19,19 +19,19 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 	if video {
 		response, err := c.api.StoriesGetVideoUploadServer(params.WithContext(ctx))
 		if err != nil {
-			return "", fmt.Errorf("get VK video story upload server: %w", err)
+			return "", beforeMediaSave(fmt.Errorf("get VK video story upload server: %w", err))
 		}
 		url = response.UploadURL
 		field, name = "video_file", "story.mp4"
 	} else {
 		response, err := c.api.StoriesGetPhotoUploadServer(params.WithContext(ctx))
 		if err != nil {
-			return "", fmt.Errorf("get VK photo story upload server: %w", err)
+			return "", beforeMediaSave(fmt.Errorf("get VK photo story upload server: %w", err))
 		}
 		url = response.UploadURL
 	}
 	if url == "" {
-		return "", errors.New("VK returned no story upload URL")
+		return "", beforeMediaSave(errors.New("VK returned no story upload URL"))
 	}
 
 	var body bytes.Buffer
@@ -48,16 +48,16 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
 	if err != nil {
-		return "", err
+		return "", beforeMediaSave(uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("upload VK story media: %w", err)
+		return "", beforeMediaSave(uploadTransportError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("VK story upload returned HTTP %d", resp.StatusCode)
+		return "", beforeMediaSave(fmt.Errorf("VK story upload returned HTTP %d", resp.StatusCode))
 	}
 
 	var result struct {
@@ -65,11 +65,10 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 		Response     struct {
 			UploadResult string `json:"upload_result"`
 		} `json:"response"`
-		Error json.RawMessage `json:"error"`
-		Code  int             `json:"error_code"`
+		Code int `json:"error_code"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", fmt.Errorf("decode VK story upload response: %w", err)
+		return "", beforeMediaSave(fmt.Errorf("decode VK story transfer response: %w", uploadTransportError(err)))
 	}
 	if result.Response.UploadResult != "" {
 		return result.Response.UploadResult, nil
@@ -77,7 +76,7 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 	if result.UploadResult != "" {
 		return result.UploadResult, nil
 	}
-	return "", fmt.Errorf("VK returned no story upload result (code %d, error %s)", result.Code, result.Error)
+	return "", beforeMediaSave(fmt.Errorf("VK returned no story upload result (code %d)", result.Code))
 }
 
 func (c *Client) PublishStory(ctx context.Context, groupID int64, uploadResult string) (int64, error) {

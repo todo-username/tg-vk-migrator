@@ -1057,6 +1057,10 @@ func (m *MockCommentRepository) SaveVKCommentIDs(ctx context.Context, commentID 
 	return nil
 }
 
+func (m *MockCommentRepository) CheckCommentMediaUploads(context.Context, int64) error {
+	return nil
+}
+
 func (m *MockCommentRepository) CommentMediaUpload(context.Context, int64, string) (string, error) {
 	return "", nil
 }

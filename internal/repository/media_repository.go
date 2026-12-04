@@ -3,10 +3,14 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 )
+
+// ErrVKUploadPending indicates that replay could duplicate a completed VK operation.
+var ErrVKUploadPending = errors.New("unresolved VK upload")
 
 type MediaRepository struct {
 	db *sql.DB

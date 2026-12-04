@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -30,6 +31,7 @@ type CommentRepositoryInterface interface {
 	BeginCommentPublication(ctx context.Context, commentID int64) error
 	CancelCommentPublication(ctx context.Context, commentID int64) error
 	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
+	CheckCommentMediaUploads(ctx context.Context, commentID int64) error
 	CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error)
 	BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
@@ -184,6 +186,23 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	return comments, rows.Err()
 }
 
+// CheckCommentMediaUploads checks publishing slots before asking Telegram for any files.
+func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commentID int64) error {
+	var slot string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT pending.key FROM comments
+		CROSS JOIN LATERAL jsonb_each(comments.vk_media_uploads) AS pending(key, value)
+		WHERE comments.id = $1 AND pending.value = 'null'::jsonb AND pending.key ~ '^[0-9]+:[0-9]+$'
+		ORDER BY pending.key LIMIT 1`, commentID).Scan(&slot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
+}
+
 // A missing slot is unattempted, JSON null is unresolved, and a string is a saved attachment.
 func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
 	var exists bool
@@ -195,7 +214,7 @@ func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID in
 		return "", err
 	}
 	if exists && !attachment.Valid {
-		return "", fmt.Errorf("comment %d media %s has an unresolved VK upload", commentID, slot)
+		return "", fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
 	}
 	return attachment.String, nil
 }
