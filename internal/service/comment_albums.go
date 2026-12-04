@@ -137,6 +137,8 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 				comment.CreatedAt = item.Date
 			}
 		}
+		audioOnly := audioOnlyCommentAlbum(album.items)
+		comment.TelegramAudioOnly = &audioOnly
 		comment.TelegramHeader = commentHeader(first, byMessage[parent.messageID])
 		comment.Text = strings.Join(captions, "\n\n")
 		if first.Poll != nil {
@@ -150,6 +152,51 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		}
 	}
 	return nil
+}
+
+func audioOnlyCommentAlbum(items []telegram.Comment) bool {
+	for _, item := range items {
+		if item.Poll != nil || len(item.Media) == 0 {
+			return false
+		}
+		for _, media := range item.Media {
+			if media.Type != domain.MediaTypeAudio {
+				return false
+			}
+		}
+	}
+	return len(items) > 0
+}
+
+// Previously imported comments have no recorded media classification.
+func (s *MigrationService) legacyCommentAudioOnly(ctx context.Context, channelID int64, comment *domain.Comment, threads map[int]map[int]telegram.Comment) (*bool, error) {
+	threadID := comment.TelegramMediaThreadID
+	source, ok := threads[threadID]
+	if !ok {
+		replies, err := s.tgClient.GetComments(ctx, channelID, threadID)
+		if err != nil {
+			return nil, err
+		}
+		source = make(map[int]telegram.Comment, len(replies))
+		for _, reply := range replies {
+			source[reply.MessageID] = reply
+		}
+		threads[threadID] = source
+	}
+	ids := comment.TelegramAlbumIDs
+	if len(ids) == 0 {
+		ids = []int{comment.TelegramMessageID}
+	}
+	items := make([]telegram.Comment, 0, len(ids))
+	for _, id := range ids {
+		item, ok := source[id]
+		if !ok {
+			return nil, nil
+		}
+		items = append(items, item)
+	}
+	audioOnly := audioOnlyCommentAlbum(items)
+	return &audioOnly, nil
 }
 
 func commentHeader(author, parent telegram.Comment) string {

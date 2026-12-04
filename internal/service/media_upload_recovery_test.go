@@ -70,9 +70,9 @@ func TestProcessMediaStopsAfterLostUploadIDAndRestart(t *testing.T) {
 	post := &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1}
 
 	first := &MigrationService{mediaRepo: state, tgClient: tg, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
-	attachments, firstErr := first.processMedia(t.Context(), post)
+	attachments, _, firstErr := first.processMedia(t.Context(), post)
 	restarted := &MigrationService{mediaRepo: state, tgClient: tg, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
-	resumed, resumedErr := restarted.processMedia(t.Context(), post)
+	resumed, _, resumedErr := restarted.processMedia(t.Context(), post)
 
 	if firstErr == nil || !strings.Contains(firstErr.Error(), "database unavailable") || len(attachments) != 0 ||
 		resumedErr == nil || !strings.Contains(resumedErr.Error(), "unresolved VK upload") || len(resumed) != 0 ||
@@ -107,7 +107,7 @@ func TestProcessMediaRetriesSavingIDWithoutRepeatingUpload(t *testing.T) {
 		svc := &MigrationService{mediaRepo: state, tgClient: tg, vkClient: client,
 			cfg: &config.Config{RetryMaxAttempts: 2}, log: nopLogger{}}
 
-		attachments, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
+		attachments, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
 
 		if err != nil || !slices.Equal(attachments, []string{"photo-9_42"}) {
 			t.Fatalf("run %d: attachments=%v, error=%v", i+1, attachments, err)

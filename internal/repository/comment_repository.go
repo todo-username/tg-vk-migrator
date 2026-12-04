@@ -30,6 +30,7 @@ type CommentRepositoryInterface interface {
 	FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error)
 	BeginCommentPublication(ctx context.Context, commentID int64) error
 	CancelCommentPublication(ctx context.Context, commentID int64) error
+	SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error
 	SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error
 	CheckCommentMediaUploads(ctx context.Context, commentID int64) error
 	CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error)
@@ -71,19 +72,20 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 		WITH stored AS (
 			INSERT INTO comments (
 				post_id, telegram_message_id, text, created_at, status, telegram_media_thread_id,
-				telegram_reply_to_id, telegram_album_ids, telegram_header
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+				telegram_reply_to_id, telegram_album_ids, telegram_header, telegram_audio_only
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
 			ON CONFLICT (post_id, telegram_message_id) DO UPDATE
 			SET text = EXCLUDED.text, telegram_header = EXCLUDED.telegram_header, telegram_media_thread_id = EXCLUDED.telegram_media_thread_id,
 			    telegram_reply_to_id = EXCLUDED.telegram_reply_to_id,
+			    telegram_audio_only = EXCLUDED.telegram_audio_only,
 			    vk_attachment = CASE WHEN comments.telegram_album_ids <> EXCLUDED.telegram_album_ids
 			                        THEN '' ELSE comments.vk_attachment END,
 			    telegram_album_ids = EXCLUDED.telegram_album_ids
 			WHERE comments.status <> 'completed' AND NOT comments.vk_publication_pending
 			  AND comments.vk_media_uploads = '{}'::jsonb
 			  AND COALESCE(comments.vk_comment_id, 0) = 0 AND comments.vk_comment_ids = '[]'::jsonb
-			  AND (comments.text, comments.telegram_header, comments.telegram_media_thread_id, comments.telegram_reply_to_id, comments.telegram_album_ids)
-			      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.telegram_header, EXCLUDED.telegram_media_thread_id, EXCLUDED.telegram_reply_to_id, EXCLUDED.telegram_album_ids)
+			  AND (comments.text, comments.telegram_header, comments.telegram_media_thread_id, comments.telegram_reply_to_id, comments.telegram_album_ids, comments.telegram_audio_only)
+			      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.telegram_header, EXCLUDED.telegram_media_thread_id, EXCLUDED.telegram_reply_to_id, EXCLUDED.telegram_album_ids, EXCLUDED.telegram_audio_only)
 			RETURNING post_id, telegram_message_id, telegram_album_ids
 		)
 		DELETE FROM comments old USING stored
@@ -92,7 +94,7 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 		  AND COALESCE(old.vk_comment_id, 0) = 0 AND old.vk_comment_ids = '[]'::jsonb
 		  AND stored.telegram_album_ids @> jsonb_build_array(old.telegram_message_id)`,
 		comment.PostID, comment.TelegramMessageID, comment.Text, comment.CreatedAt, comment.Status,
-		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album, comment.TelegramHeader)
+		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album, comment.TelegramHeader, comment.TelegramAudioOnly)
 	return err
 }
 
@@ -137,7 +139,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, telegram_header, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
 			   COALESCE(NULLIF(telegram_media_thread_id, 0), telegram_photo_thread_id), vk_attachment,
-			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending, COALESCE(vk_publication_guid::text, '')
+			   telegram_reply_to_id, retry_after, telegram_album_ids, vk_comment_ids, created_at, vk_publication_pending, COALESCE(vk_publication_guid::text, ''), telegram_audio_only
 		FROM comments
 		` + statusFilter + `
 		ORDER BY created_at, telegram_message_id, id
@@ -172,6 +174,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 			&comment.CreatedAt,
 			&comment.VKPublicationPending,
 			&comment.VKPublicationGUID,
+			&comment.TelegramAudioOnly,
 		)
 		if err != nil {
 			return nil, err
@@ -186,6 +189,13 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	}
 
 	return comments, rows.Err()
+}
+
+// SaveAudioOnly records the source classification before a legacy comment is published.
+func (r *CommentRepository) SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error {
+	result, err := r.db.ExecContext(ctx, `
+        UPDATE comments SET telegram_audio_only = $1 WHERE id = $2`, audioOnly, commentID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save audio classification for comment %d", commentID))
 }
 
 // CheckCommentMediaUploads checks publishing slots before asking Telegram for any files.

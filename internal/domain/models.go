@@ -55,6 +55,7 @@ type Comment struct {
 	VKPublicationGUID     string
 	VKRepairAttachment    string
 	TelegramHeader        string
+	TelegramAudioOnly     *bool // nil for comments imported before audio caption filtering
 	Text                  string
 	CreatedAt             time.Time
 	Status                string

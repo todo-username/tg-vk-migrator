@@ -1002,6 +1002,7 @@ func (m *MockVKClient) SetChatAvatar(ctx context.Context, chatID int64, image []
 
 // MockCommentRepository реализует частичную реализацию commentRepository для тестов
 type MockCommentRepository struct {
+	SaveAudioOnlyFunc                     func(context.Context, int64, bool) error
 	DBFunc                                func() *sql.DB
 	LockPostFunc                          func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error)
 	GetPublishedCommentWithAttachmentFunc func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error)
@@ -1058,6 +1059,13 @@ func (m *MockCommentRepository) BeginCommentPublication(ctx context.Context, id 
 func (m *MockCommentRepository) CancelCommentPublication(ctx context.Context, id int64) error {
 	if m.CancelCommentPublicationFunc != nil {
 		return m.CancelCommentPublicationFunc(ctx, id)
+	}
+	return nil
+}
+
+func (m *MockCommentRepository) SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error {
+	if m.SaveAudioOnlyFunc != nil {
+		return m.SaveAudioOnlyFunc(ctx, commentID, audioOnly)
 	}
 	return nil
 }

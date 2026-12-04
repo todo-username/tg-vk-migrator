@@ -483,7 +483,7 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 				}
 				attached = []string{result}
 			} else {
-				attached, err = svc.processMedia(t.Context(), &domain.Post{ID: 7, VKGroupID: 9, MediaCount: 1})
+				attached, _, err = svc.processMedia(t.Context(), &domain.Post{ID: 7, VKGroupID: 9, MediaCount: 1})
 				if media.media.VKAttachmentType+media.media.VKAttachmentID != want || media.pending {
 					t.Fatalf("unexpected stored media: %+v", media)
 				}

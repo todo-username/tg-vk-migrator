@@ -230,6 +230,59 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("audio caption classification survives repository restart", func(t *testing.T) {
+		const original = "Listen here: https://song.link/track"
+		repo := NewCommentRepository(db)
+		source := &domain.Comment{PostID: postID, TelegramMessageID: 941, TelegramMediaThreadID: 15,
+			Text: original, TelegramHeader: "Alex (@alex)", CreatedAt: time.Now(), Status: domain.StatusPending}
+		if err := repo.Create(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		load := func() *domain.Comment {
+			t.Helper()
+			rows, err := NewCommentRepository(db).GetAllByPostID(ctx, postID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.TelegramMessageID == source.TelegramMessageID {
+					return row
+				}
+			}
+			t.Fatal("audio comment not stored")
+			return nil
+		}
+		legacy := load()
+		if legacy.TelegramAudioOnly != nil {
+			t.Fatalf("unclassified source received a default: %+v", legacy)
+		}
+		if err := repo.SaveAttachment(ctx, legacy.ID, "video-9_42_key"); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.SaveAudioOnly(ctx, legacy.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		classified := load()
+		if classified.TelegramAudioOnly == nil || !*classified.TelegramAudioOnly ||
+			classified.Text != original || classified.TelegramHeader != source.TelegramHeader {
+			t.Fatalf("classification changed source content: %+v", classified)
+		}
+		if err := repo.MarkCompleted(ctx, legacy.ID, 941, nil, []int64{941}); err != nil {
+			t.Fatal(err)
+		}
+		mixed := false
+		source.TelegramAudioOnly = &mixed
+		source.Text = "changed"
+		if err := repo.Create(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		current := load()
+		if current.Status != domain.StatusCompleted || current.TelegramAudioOnly == nil ||
+			!*current.TelegramAudioOnly || current.Text != original || current.VKCommentID != 941 {
+			t.Fatalf("rediscovery changed a published comment: %+v", current)
+		}
+	})
+
 	t.Run("video receipt and historical repair survive repository restart", func(t *testing.T) {
 		const attachment = "video-9_43_fixture_key"
 		mapping := domain.ChannelMapping{TelegramChannelID: -123, VKGroupID: 9}
