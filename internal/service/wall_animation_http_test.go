@@ -72,9 +72,9 @@ func TestWallGIFPublishesOriginalDocument(t *testing.T) {
 					if r.FormValue("file") != "receipt" {
 						t.Error("document save did not use the upload receipt")
 					}
-					publicationJSON(t, w, map[string]any{"response": map[string]any{"type": "doc", "doc": map[string]int{"owner_id": -9, "id": 42}}})
+					publicationJSON(t, w, map[string]any{"response": map[string]any{"type": "doc", "doc": map[string]any{"owner_id": -9, "id": 42, "access_key": "fresh-key"}}})
 				case "/method/wall.post":
-					if r.FormValue("guid") != "stateful-guid" || r.FormValue("message") != caption || r.FormValue("attachments") != "doc-9_42" {
+					if r.FormValue("guid") != "stateful-guid" || r.FormValue("message") != caption || r.FormValue("attachments") != "doc-9_42_fresh-key" {
 						t.Errorf("unexpected publication: %s %q %q", r.FormValue("guid"), r.FormValue("message"), r.FormValue("attachments"))
 					}
 					publicationJSON(t, w, map[string]any{"response": map[string]int{"post_id": 409}})
@@ -111,8 +111,8 @@ func TestWallGIFPublishesOriginalDocument(t *testing.T) {
 			defer mu.Unlock()
 			want := []string{"/method/docs.getWallUploadServer", "/gif", "/method/docs.save", "/method/wall.post"}
 			if err != nil || resumeErr != nil || downloads != 1 || !database.completed ||
-				media.media.VKAttachmentID != "-9_42" || media.media.VKAttachmentType != "doc" ||
-				!slices.Equal(calls, want) || strings.Contains(log.messages.String(), "receipt") {
+				media.media.VKAttachmentID != "-9_42_fresh-key" || media.media.VKAttachmentType != "doc" ||
+				!slices.Equal(calls, want) || (strings.Contains(log.messages.String(), "receipt") || strings.Contains(log.messages.String(), "fresh-key")) {
 				t.Fatalf("migration=%v resume=%v completed=%t downloads=%d media=%+v calls=%v", err, resumeErr, database.completed, downloads, media.media, calls)
 			}
 		})
@@ -141,6 +141,14 @@ func (s *wallAnimationMediaState) CancelMediaUpload(context.Context, int64) erro
 	return nil
 }
 
+func (s *wallAnimationMediaState) SaveDocumentAccessKey(_ context.Context, id int64, oldID, newID string) error {
+	if id != s.media.ID || oldID != s.media.VKAttachmentID || s.pending {
+		return errors.New("document receipt changed")
+	}
+	s.media.VKAttachmentID = newID
+	return nil
+}
+
 func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name, failure                        string
@@ -157,7 +165,7 @@ func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 		{name: "ambiguous docs.save", failure: "save unknown", wantCalls: "server upload save", mediaPending: true},
 		{name: "ambiguous wall.post", failure: "wall unknown", wantCalls: "server upload save wall", wantKind: "doc", postPending: true},
 		{name: "ambiguous fallback video.save", failure: "video unknown", wantCalls: "server upload save wall video", wantKind: "doc", mediaPending: true},
-		{name: "generic parameter rejection", failure: "wall parameter", wantCalls: "server upload save wall", wantKind: "doc"},
+		{name: "generic parameter rejection", failure: "wall parameter", wantCalls: "server upload save wall lookup", wantKind: "doc"},
 		{name: "wall permission failure", failure: "wall permission", wantCalls: "server upload save wall", wantKind: "doc"},
 		{name: "upload authorization failure", failure: "transfer auth", wantCalls: "server upload server upload"},
 	} {
@@ -205,6 +213,9 @@ func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 						return
 					}
 					response(map[string]any{"type": "doc", "doc": map[string]int{"owner_id": -9, "id": 42}})
+				case "/method/docs.getById":
+					calls = append(calls, "lookup")
+					response([]map[string]any{{"owner_id": -9, "id": 42, "ext": "gif"}})
 				case "/method/video.save":
 					calls = append(calls, "video")
 					if r.FormValue("wallpost") != "0" {
@@ -487,6 +498,119 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 			}[tc.wantKind]
 			if err != nil || !slices.Equal(attached, []string{want}) || !slices.Equal(calls, wantCalls) {
 				t.Fatalf("attachments=%v calls=%v err=%v", attached, calls, err)
+			}
+		})
+	}
+}
+
+func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
+	const bareID = "-243774281_708480251"
+	const key = "test-key-not-for-log"
+	for _, outcome := range []string{"success", "unknown", "gif refusal"} {
+		t.Run(outcome, func(t *testing.T) {
+			var mu sync.Mutex
+			var calls, payloads, guids []string
+			log := &audioUploadLog{}
+			client := newPublicationHTTPClient(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				calls = append(calls, r.URL.Path)
+				response := func(value any) { publicationJSON(t, w, map[string]any{"response": value}) }
+				refuse := func(code int, msg string) {
+					publicationJSON(t, w, map[string]any{"error": map[string]any{"error_code": code, "error_msg": msg}})
+				}
+				switch r.URL.Path {
+				case "/method/docs.getById":
+					if r.FormValue("docs") != bareID {
+						t.Error("did not read saved GIF identity")
+					}
+					response([]map[string]any{{"owner_id": -243774281, "id": 708480251, "ext": "gif", "access_key": key}})
+				case "/method/wall.post":
+					attachment := r.FormValue("attachments")
+					payloads = append(payloads, attachment)
+					guids = append(guids, r.FormValue("guid"))
+					if r.FormValue("owner_id") != "-243774281" || r.FormValue("from_group") != "1" || r.FormValue("message") != "" {
+						t.Error("invalid wall parameters")
+					}
+					switch attachment {
+					case "doc" + bareID:
+						refuse(100, "Invalid attachments: access key is required; access_key="+key+" https://example.test/?sig=private-url")
+					case "doc" + bareID + "_" + key:
+						switch outcome {
+						case "unknown":
+							refuse(10, "internal server error")
+						case "gif refusal":
+							refuse(100, "GIF attachments are not supported: "+attachment)
+						default:
+							response(map[string]int{"post_id": 510})
+						}
+					case "video-243774281_7":
+						response(map[string]int{"post_id": 510})
+					default:
+						t.Error("unexpected attachment")
+					}
+				case "/method/video.save":
+					if outcome != "gif refusal" || r.FormValue("wallpost") != "0" {
+						t.Error("unexpected fallback video.save")
+					}
+					response(map[string]any{"owner_id": -243774281, "video_id": 7, "upload_url": "http://" + r.Host + "/video"})
+				case "/video":
+					publicationJSON(t, w, map[string]int{"video_id": 7})
+				default:
+					t.Errorf("unexpected request, possibly re-uploading a saved GIF: %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}, log)
+			dbState := &roundPostSQL{t: t, guid: "unchanged-post-16-guid"}
+			db := sql.OpenDB(roundPostConnector{conn: dbState})
+			defer db.Close()
+			media := &wallAnimationMediaState{postMediaState: postMediaState{media: domain.Media{
+				ID: 56, TelegramMessageID: 118, TelegramFileType: domain.MediaTypeAnimation,
+				Status: domain.StatusCompleted, VKAttachmentType: "doc", VKAttachmentID: bareID,
+			}}}
+			repo := &MockCommentRepository{}
+			repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+				return repo, func() {}, nil
+			}
+			downloads := 0
+			tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+				downloads++
+				return &telegram.DownloadedFile{Type: domain.MediaTypeAnimation, FileName: "animation.gif", Data: wallGIFFixture(t)}, nil
+			}}
+			newService := func() *MigrationService {
+				return &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
+					commentRepo: repo, cfg: &config.Config{}, log: log}
+			}
+			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 243774281, MediaCount: 1}
+
+			err := newService().migratePost(t.Context(), &post)
+			// A fresh service resumes using the same persisted post and media state.
+			post.VKPostID = dbState.vkPostID
+			resumed := newService().migratePost(t.Context(), &post)
+
+			mu.Lock()
+			defer mu.Unlock()
+			wantCalls := []string{"/method/wall.post", "/method/docs.getById", "/method/wall.post"}
+			wantPayloads := []string{"doc" + bareID, "doc" + bareID + "_" + key}
+			wantID, wantDownloads := bareID+"_"+key, 0
+			if outcome == "gif refusal" {
+				wantCalls = append(wantCalls, "/method/video.save", "/video", "/method/wall.post")
+				wantPayloads = append(wantPayloads, "video-243774281_7")
+				wantID, wantDownloads = "-243774281_7", 1
+			}
+			unknown := outcome == "unknown"
+			if (err != nil) != unknown || (resumed != nil) != unknown || dbState.pending != unknown ||
+				dbState.completed == unknown || media.media.VKAttachmentID != wantID || downloads != wantDownloads ||
+				!slices.Equal(calls, wantCalls) || !slices.Equal(payloads, wantPayloads) {
+				t.Fatalf("migration=%v resume=%v completed=%t pending=%t downloads=%d calls=%v", err, resumed, dbState.completed, dbState.pending, downloads, calls)
+			}
+			for _, guid := range guids {
+				if guid != dbState.guid {
+					t.Error("GUID changed")
+				}
+			}
+			if strings.Contains(log.messages.String(), key) || strings.Contains(log.messages.String(), "private-url") {
+				t.Fatal("VK credentials leaked")
 			}
 		})
 	}

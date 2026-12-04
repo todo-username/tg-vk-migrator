@@ -93,6 +93,8 @@ type VKClient interface {
 	EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error
 	UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
+	UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
+	DocumentAccessKey(ctx context.Context, id string) (string, error)
 	UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool) (string, error)
 	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, string, error)
@@ -108,6 +110,7 @@ type VKClient interface {
 }
 
 type mediaRepository interface {
+	SaveDocumentAccessKey(ctx context.Context, mediaID int64, oldID, newID string) error
 	BeginMediaUpload(context.Context, int64, string, string) error
 	CancelMediaUpload(context.Context, int64) error
 	GetByPostID(context.Context, int64) ([]*domain.Media, error)
@@ -925,6 +928,15 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	}
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
 	var gifErr *vk.GIFRejection
+	if rejected && ctx.Err() == nil && errors.Is(err, api.ErrParam) && !errors.As(err, &gifErr) {
+		refreshed, refreshErr := s.refreshSavedGIFKeys(ctx, post, attachments)
+		if refreshErr != nil {
+			return 0, nil, errors.Join(err, refreshErr)
+		}
+		if refreshed {
+			vkPostID, rejected, err = s.submitWallPost(ctx, post, text, attachments)
+		}
+	}
 	if rejected && ctx.Err() == nil && errors.As(err, &gifErr) {
 		replaced, replaceErr := s.replaceRejectedWallGIF(ctx, post, attachments, gifErr)
 		if replaceErr != nil {

@@ -14,9 +14,13 @@ type GIFRejection struct {
 	Stage      string
 	Attachment string
 	Code       api.ErrorType
+	detail     error
 }
 
 func (e *GIFRejection) Error() string {
+	if e.detail != nil {
+		return e.detail.Error()
+	}
 	if e.Code != 0 {
 		return fmt.Sprintf("VK rejected GIF at %s (API code %d)", e.Stage, e.Code)
 	}
@@ -30,7 +34,7 @@ func (e *GIFRejection) Unwrap() error {
 	return nil
 }
 
-var rejectedGIFDocument = regexp.MustCompile(`\bdoc-?[0-9]+_[0-9]+\b`)
+var rejectedGIFDocument = regexp.MustCompile(`\b(doc-?[0-9]+_[0-9]+)(?:_[a-z0-9_-]+)?\b`)
 
 func gifAPIRejection(method string, response *api.Error, params []api.Params) *GIFRejection {
 	switch method {
@@ -56,7 +60,13 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 		return nil
 	}
 
-	message := strings.ToLower(response.Message)
+	message := vkErrorMessageForDiagnosis(response.Message)
+	if method == "wall.post" && (strings.Contains(message, "access_key") &&
+		(strings.Contains(message, "missing access_key") || strings.Contains(message, "invalid access_key") ||
+			strings.Contains(message, "access_key is required")) ||
+		strings.Contains(message, "access key is required") || strings.Contains(message, "invalid access key")) {
+		return nil
+	}
 	if !strings.Contains(message, "wrong_gif_file") &&
 		!strings.Contains(message, "invalid gif") &&
 		!strings.Contains(message, "unsupported gif") &&
@@ -67,9 +77,9 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 	}
 	rejection := &GIFRejection{Stage: method, Code: response.Code}
 	if method == "wall.post" {
-		matches := rejectedGIFDocument.FindAllString(message, -1)
+		matches := rejectedGIFDocument.FindAllStringSubmatch(message, -1)
 		if len(matches) == 1 {
-			rejection.Attachment = matches[0]
+			rejection.Attachment = matches[0][1]
 		} else if len(matches) > 1 {
 			// A list of IDs does not identify a specific rejected document.
 			return nil

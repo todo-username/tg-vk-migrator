@@ -102,6 +102,36 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("enrich saved GIF receipt without reopening upload", func(t *testing.T) {
+		media := NewMediaRepository(db)
+		var id int64
+		if err := db.QueryRowContext(ctx, `INSERT INTO media
+			(post_id, telegram_file_id, telegram_file_type, vk_attachment_type, vk_attachment_id, status)
+			VALUES ($1, 'saved-wall-gif', 'animation', 'doc', '-9_42', 'completed') RETURNING id`, postID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if err := media.BeginMediaUpload(ctx, id, "doc", "-9_42"); err != nil {
+			t.Fatal(err)
+		}
+		if err := media.SaveDocumentAccessKey(ctx, id, "-9_42", "-9_42_key"); err == nil {
+			t.Fatal("overwrote a pending media operation")
+		}
+		if err := media.CancelMediaUpload(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := media.SaveDocumentAccessKey(ctx, id, "-9_42", "-9_42_key"); err != nil {
+			t.Fatal(err)
+		}
+		if err := media.SaveDocumentAccessKey(ctx, id, "-9_42", "-9_42_stale"); err == nil {
+			t.Fatal("overwrote a changed document receipt")
+		}
+		rows, err := NewMediaRepository(db).GetByPostID(ctx, postID)
+		if err != nil || len(rows) != 1 || rows[0].VKAttachmentID != "-9_42_key" ||
+			rows[0].VKUploadPending || rows[0].Status != domain.StatusCompleted {
+			t.Fatalf("reloaded media=%+v err=%v", rows, err)
+		}
+	})
+
 	t.Run("concurrent poll reservation and saved ID", func(t *testing.T) {
 		results := make(chan error, 2)
 		var workers sync.WaitGroup

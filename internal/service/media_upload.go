@@ -20,8 +20,16 @@ var errMediaUploadIDNotSaved = errors.New("VK upload ID not saved")
 func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64, file *telegram.DownloadedFile,
 	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
 ) (string, string, error) {
+	return s.recordUpload(ctx, func(start func() error) (string, string, error) {
+		return s.uploadMediaWithStart(ctx, groupID, file, start)
+	}, begin, cancelUpload, save)
+}
+
+func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() error) (string, string, error),
+	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
+) (string, string, error) {
 	started := false
-	kind, id, err := s.uploadMediaWithStart(ctx, groupID, file, func() error {
+	kind, id, err := upload(func() error {
 		if started {
 			return nil
 		}
@@ -47,7 +55,7 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 	}
 	if err := s.retryOperation(saveCtx, func() error { return save(saveCtx, kind, id) }); err != nil {
 		safeID := id
-		if kind == domain.MediaTypeVideo {
+		if kind == domain.MediaTypeVideo || kind == "doc" {
 			parts := strings.SplitN(id, "_", 3)
 			safeID = strings.Join(parts[:min(len(parts), 2)], "_")
 		}

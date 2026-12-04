@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -56,7 +57,18 @@ func (s *MigrationService) uploadWallAnimation(ctx context.Context, post *domain
 	gif.Type = domain.MediaTypeDocument
 	gif.FileName = mediaFileName(source.FileName, ".gif")
 
-	kind, id, err := s.savePostMedia(ctx, post, media, &gif)
+	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {
+		if err := start(); err != nil {
+			return "", "", err
+		}
+		return s.vkClient.UploadWallGIF(ctx, post.VKGroupID, gif.Data, gif.FileName)
+	}, func(ctx context.Context) error {
+		return s.mediaRepo.BeginMediaUpload(ctx, media.ID, media.VKAttachmentType, media.VKAttachmentID)
+	}, func(ctx context.Context) error {
+		return s.mediaRepo.CancelMediaUpload(ctx, media.ID)
+	}, func(ctx context.Context, kind, id string) error {
+		return s.mediaRepo.MarkUploaded(ctx, media.ID, kind, id)
+	})
 	if err == nil {
 		s.log.Info("GIF document uploaded", "media_id", media.ID, "source_type", source.Type, "format", "gif")
 		return kind + id, nil
@@ -107,7 +119,9 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 			continue
 		}
 		attachment := media.VKAttachmentType + media.VKAttachmentID
-		if rejection.Attachment != "" && rejection.Attachment != attachment {
+		parts := strings.SplitN(attachment, "_", 3)
+		identity := strings.Join(parts[:min(2, len(parts))], "_")
+		if rejection.Attachment != "" && rejection.Attachment != identity {
 			continue
 		}
 		i := slices.Index(attachments, attachment)
@@ -150,4 +164,39 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 	}
 	attachments[index] = replacement
 	return true, nil
+}
+
+// refreshSavedGIFKeys repairs older unkeyed receipts after a definite wall
+// rejection. A missing key never authorizes switching formats.
+func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain.Post, attachments []string) (bool, error) {
+	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
+	if err != nil {
+		return false, err
+	}
+	updated := false
+	for _, media := range mediaList {
+		id := media.VKAttachmentID
+		if media.Status != domain.StatusCompleted || media.VKUploadPending || media.VKAttachmentType != "doc" ||
+			!isTelegramAnimation(media.TelegramFileType) || strings.Count(id, "_") != 1 {
+			continue
+		}
+		i := slices.Index(attachments, "doc"+id)
+		if i < 0 {
+			continue
+		}
+		key, err := s.vkClient.DocumentAccessKey(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if key == "" {
+			continue
+		}
+		keyedID := id + "_" + key
+		if err := s.mediaRepo.SaveDocumentAccessKey(ctx, media.ID, id, keyedID); err != nil {
+			return false, fmt.Errorf("save VK document key for media %d: %w", media.ID, err)
+		}
+		attachments[i] = "doc" + keyedID
+		updated = true
+	}
+	return updated, nil
 }

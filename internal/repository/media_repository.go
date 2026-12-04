@@ -115,3 +115,12 @@ func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAtt
 	result, err := r.db.ExecContext(ctx, query, vkAttachmentType, vkAttachmentID, mediaID)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK upload for missing media %d", mediaID))
 }
+
+// SaveDocumentAccessKey enriches an existing receipt without resetting upload state.
+func (r *MediaRepository) SaveDocumentAccessKey(ctx context.Context, mediaID int64, oldID, newID string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE media SET vk_attachment_id = $1
+		WHERE id = $2 AND vk_attachment_type = 'doc' AND vk_attachment_id = $3
+		  AND status = 'completed' AND NOT vk_upload_pending`, newID, mediaID, oldID)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("saved document receipt changed for media %d", mediaID))
+}

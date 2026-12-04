@@ -115,7 +115,12 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		case errors.As(err, &responseErr):
 			// Error text and request parameters may echo upload credentials.
 			if rejected := gifAPIRejection(method, responseErr, params); rejected != nil {
+				if method == "wall.post" {
+					rejected.detail = wallPostAPIError(responseErr)
+				}
 				err = rejected
+			} else if method == "wall.post" {
+				err = wallPostAPIError(responseErr)
 			} else if method == "wall.createComment" {
 				err = commentAPIError(responseErr)
 			} else {
@@ -386,6 +391,15 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 }
 
 func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	return c.uploadDocument(ctx, groupID, fileBytes, fileName, false)
+}
+
+// UploadWallGIF preserves a document access key for wall attachment references.
+func (c *Client) UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	return c.uploadDocument(ctx, groupID, fileBytes, fileName, true)
+}
+
+func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string, keepAccessKey bool) (string, string, error) {
 	// Получаем URL для загрузки документа
 	builder := params.NewDocsGetWallUploadServerBuilder()
 	builder.GroupID(int(groupID))
@@ -503,7 +517,13 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	attachmentID := fmt.Sprintf("%d_%d", docs.Doc.OwnerID, docs.Doc.ID)
 
 	c.log.Info("Document uploaded to VK",
-		"attachment", attachmentID)
+		"attachment", attachmentID, "has_access_key", docs.Doc.AccessKey != "")
+	if keepAccessKey && docs.Doc.AccessKey != "" {
+		if !documentAccessKey.MatchString(docs.Doc.AccessKey) {
+			return "", "", errors.New("VK returned an invalid document access key")
+		}
+		attachmentID += "_" + docs.Doc.AccessKey
+	}
 
 	return attachmentType, attachmentID, nil
 }
