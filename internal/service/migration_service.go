@@ -1138,7 +1138,7 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 			}
 			kind, id, err = send(s.uploadAudioDocument, m4a, mediaFileName(file.FileName, ".m4a"))
 		}
-		if !errors.Is(err, vk.ErrDocumentTransferTimeout) && !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
+		if !errors.Is(err, vk.ErrDocumentTransfer) && !errors.Is(err, vk.ErrDocumentUploadDenied) && !vk.IsDocumentFormatRejected(err) {
 			return kind, id, err
 		}
 		if ctx.Err() != nil {

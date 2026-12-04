@@ -2,6 +2,7 @@ package vk
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 var (
 	// ErrUploadBeforeSave means no request to create the permanent media object was made.
 	ErrUploadBeforeSave = errors.New("VK upload stopped before saving media")
+	// ErrDocumentTransfer identifies a preliminary document transfer eligible for fallback.
+	ErrDocumentTransfer = errors.New("VK preliminary document transfer failed")
 	// ErrDocumentTransferTimeout identifies a timeout during the preliminary HTTP transfer.
 	ErrDocumentTransferTimeout = errors.New("VK preliminary document transfer timed out")
 )
@@ -36,9 +39,17 @@ func beforeMediaSave(err error) error {
 }
 
 func documentTransferError(err error) error {
+	var certificateErr *tls.CertificateVerificationError
+	if errors.As(err, &certificateErr) {
+		return beforeMediaSave(errors.New("verify VK document upload server certificate"))
+	}
 	err = uploadTransportError(err)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("%w: %w", ErrDocumentTransferTimeout, err)
 	}
-	return beforeMediaSave(err)
+	return documentTransferFailure(err)
+}
+
+func documentTransferFailure(err error) error {
+	return beforeMediaSave(fmt.Errorf("%w: %w", ErrDocumentTransfer, err))
 }

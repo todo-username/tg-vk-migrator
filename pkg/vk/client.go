@@ -415,19 +415,38 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
-	if err != nil {
-		return "", "", beforeMediaSave(uploadTransportError(err))
+	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil ||
+		(req.URL.Scheme != "https" && req.URL.Scheme != "http") {
+		return "", "", beforeMediaSave(errors.New("VK returned an invalid document upload URL"))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	resp, err := c.httpClient.Do(req)
+	// net/http changes POST to GET on 301, 302 and 303. Keep multipart POSTs
+	// on method-preserving redirects and handle other redirects as transfer failures.
+	client := *c.httpClient
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if next.Method != http.MethodPost || len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		if c.httpClient.CheckRedirect != nil {
+			return c.httpClient.CheckRedirect(next, via)
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", documentTransferError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", beforeMediaSave(fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode))
+		statusErr := fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode)
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusProxyAuthRequired:
+			return "", "", beforeMediaSave(statusErr)
+		default:
+			return "", "", documentTransferFailure(statusErr)
+		}
 	}
 
 	// Читаем ответ
@@ -439,14 +458,14 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
 		return "", "", fmt.Errorf("read VK document transfer response: %w", documentTransferError(err))
 	}
-	if uploadResp.File == "" {
-		if uploadResp.Err != "" || uploadResp.Code != 0 {
-			if IsDocumentFormatRejected(&uploadResp.UploadError) {
-				return "", "", beforeMediaSave(&uploadResp.UploadError)
-			}
-			return "", "", beforeMediaSave(fmt.Errorf("VK rejected document transfer (code %d)", uploadResp.Code))
+	if uploadResp.Err != "" || uploadResp.Code != 0 {
+		if IsDocumentFormatRejected(&uploadResp.UploadError) {
+			return "", "", documentTransferFailure(&uploadResp.UploadError)
 		}
-		return "", "", beforeMediaSave(errors.New("VK returned no preliminary document receipt"))
+		return "", "", documentTransferFailure(fmt.Errorf("VK rejected document transfer (code %d)", uploadResp.Code))
+	}
+	if strings.TrimSpace(uploadResp.File) == "" {
+		return "", "", documentTransferFailure(errors.New("VK returned no preliminary document receipt"))
 	}
 
 	// Сохраняем документ
