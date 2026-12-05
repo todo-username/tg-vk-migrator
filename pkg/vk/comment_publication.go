@@ -25,10 +25,14 @@ func (c *Client) VerifyComment(ctx context.Context, groupID, postID, commentID i
 	if err != nil {
 		return err
 	}
-	if !hasCommentAttachments(item, expected) {
-		return fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, commentID)
+	matches, err := c.commentAttachmentsMatch(ctx, groupID, item, expected)
+	if err != nil {
+		return err
 	}
-	return nil
+	if matches {
+		return nil
+	}
+	return fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, commentID)
 }
 
 // RestoreCommentAttachments edits only the known version of the comment.
@@ -38,14 +42,17 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 	if err != nil {
 		return err
 	}
-	if item.Text == text && hasCommentAttachments(item, attachments) {
-		return nil
+	if item.Text == text {
+		matches, err := c.commentAttachmentsMatch(ctx, groupID, item, attachments)
+		if err != nil || matches {
+			return err
+		}
 	}
 	if item.Text != previousText && item.Text != text {
 		return fmt.Errorf("%w: text of comment %d has changed", ErrCommentPublicationConflict, commentID)
 	}
 	for _, existing := range item.Attachments {
-		if existing.Type == "link" && existing.Link.URL != "" && strings.Contains(item.Text, existing.Link.URL) {
+		if isCommentLinkPreview(item, existing) {
 			// VK can generate previews for links present in the text.
 			continue
 		}
@@ -62,13 +69,28 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 	if err != nil {
 		return err
 	}
-	if !hasCommentAttachments(edited, attachments) {
+	matches, err := c.commentAttachmentsMatch(ctx, groupID, edited, attachments)
+	if err != nil {
+		return err
+	}
+	if !matches {
 		return fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, commentID)
 	}
 	if edited.Text != text {
 		return fmt.Errorf("VK did not confirm updated text for comment %d", commentID)
 	}
 	return nil
+}
+
+func isCommentLinkPreview(item object.WallWallComment, attachment object.WallCommentAttachment) bool {
+	return attachment.Type == "link" && attachment.Link.URL != "" && strings.Contains(item.Text, attachment.Link.URL)
+}
+
+func (c *Client) commentAttachmentsMatch(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) (bool, error) {
+	if hasCommentAttachments(item, expected) {
+		return true, nil
+	}
+	return c.verifyCommentPhotoCopies(ctx, groupID, item, expected)
 }
 
 func hasCommentAttachments(item object.WallWallComment, expected []string) bool {
