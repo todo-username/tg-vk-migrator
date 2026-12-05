@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -40,10 +41,11 @@ func (r *photoPublicationRepo) CommentPhotoReceipts(context.Context, int64) (map
 
 func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name, expected                                                                                  string
-		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile, sameThumbnail bool
+		name, expected                                                                                             string
+		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile, sameThumbnail, normalize bool
 	}{
 		{name: "wall CDN exact bytes", sameFile: true},
+		{name: "normalized document retried and verified against upload", normalize: true},
 		{name: "wall CDN exact raster"},
 		{name: "individual access keys", sourceLookup: true, copyLookup: true},
 		{name: "resized largest with exact smaller rendition", resized: true, smallerVariant: true, expected: "unverified"},
@@ -65,6 +67,13 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				return out.Bytes()
 			}
 			input := pngImage(1600, 90, png.BestSpeed)
+			mediaType, filename := domain.MediaTypePhoto, "input.png"
+			if tc.normalize {
+				input = testPhotoJPEG(t, 13301, 700)
+				mediaType, filename = domain.MediaTypeDocument, "input.jpg"
+			}
+			var submitted []byte
+			transfers := 0
 			reference := pngImage(1200, 40, png.NoCompression)
 			width, pixel := 1200, uint8(40)
 			if tc.resized {
@@ -93,13 +102,16 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			if tc.legacy {
 				row.VKAttachment = source
 			}
-			download := &videoCommentDownload{file: telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: "input.png", Data: input}}
+			download := &videoCommentDownload{file: telegram.DownloadedFile{Type: mediaType, FileName: filename, Data: input}}
 			uploadCount, writes, reads, denied, keyed := 0, 0, 0, 0, 0
 			rendition := func(path string, width int) string {
 				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":512}`, path, width)
 			}
 			sourceSizes := rendition("reference", 1200)
 			copySizes := rendition("copied", width)
+			if tc.normalize {
+				copySizes = `{"url":"https://photo.userapi.com/copied","width":13300,"height":700}`
+			}
 			if tc.sameThumbnail {
 				copySizes += "," + rendition("thumbnail", 4)
 				sourceSizes += "," + rendition("thumbnail", 4)
@@ -122,14 +134,34 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				case "/method/photos.getWallUploadServer":
 					fmt.Fprint(w, `{"response":{"upload_url":"https://upload.fixture/transfer"}}`)
 				case "/transfer":
-					file, _, err := r.FormFile("photo")
+					transfers++
+					file, header, err := r.FormFile("photo")
 					if err != nil {
 						t.Fatal(err)
 					}
 					body, err := io.ReadAll(file)
 					file.Close()
-					if err != nil || !bytes.Equal(body, input) {
-						t.Fatalf("upload has changed: %v", err)
+					if err != nil || header.Filename != filename {
+						t.Fatalf("read photo upload: %v, filename=%q", err, header.Filename)
+					}
+					if tc.normalize {
+						info, err := jpeg.DecodeConfig(bytes.NewReader(body))
+						if err != nil || info.Width != 13300 || info.Height != 700 || bytes.Equal(body, input) {
+							t.Fatalf("upload was not normalized: %dx%d, %v", info.Width, info.Height, err)
+						}
+						if transfers == 1 {
+							submitted = body
+							w.WriteHeader(http.StatusMethodNotAllowed)
+							return
+						}
+						if !bytes.Equal(body, submitted) {
+							t.Fatal("retry sent a different image")
+						}
+					} else {
+						if !bytes.Equal(body, input) {
+							t.Fatal("compatible photo bytes changed")
+						}
+						submitted = body
 					}
 					fmt.Fprint(w, `{"server":1,"photo":"receipt","hash":"fixture"}`)
 				case "/method/photos.saveWallPhoto":
@@ -144,7 +176,11 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				case "/thumbnail":
 					w.Write(pngImage(4, 1, png.BestSpeed))
 				case "/copied":
-					w.Write(copied)
+					if tc.normalize {
+						w.Write(submitted)
+					} else {
+						w.Write(copied)
+					}
 				case "/method/photos.getById":
 					switch r.FormValue("photos") {
 					case "7_17_source_key":
@@ -174,7 +210,7 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 					if !tc.legacy {
 						want += "_source_key"
 						receipt := repo.receipts[source]
-						if repo.slot != "55:0" || receipt.AccessKey != "source_key" || receipt.Upload.FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(input)) ||
+						if repo.slot != "55:0" || receipt.AccessKey != "source_key" || receipt.Upload.FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(submitted)) ||
 							receipt.Upload.RasterV2 == "" || len(receipt.FullSize) == 0 || receipt.Upload == receipt.FullSize[0] {
 							t.Fatal("publication started without persisted upload and VK evidence")
 						}
@@ -201,7 +237,7 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			client := vk.NewClient(vk.StaticToken("fixture"), ratelimiter.New(100), log)
 			for i := 0; i < 2; i++ {
 				svc := &MigrationService{tgClient: download, vkClient: client, commentRepo: repo,
-					cfg: &config.Config{}, log: log}
+					cfg: &config.Config{RetryMaxAttempts: 2}, log: log}
 				err := svc.migrateComments(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 42, false, false)
 				if tc.expected == "" && err != nil || tc.expected != "" && !errors.Is(err, vk.ErrCommentPhotoUnverified) {
 					t.Fatalf("run %d: %v", i+1, err)
@@ -213,6 +249,13 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			}
 			if tc.expected != "" {
 				wantReads = 2
+			}
+			wantTransfers := wantUploads
+			if tc.normalize {
+				wantTransfers++
+			}
+			if transfers != wantTransfers {
+				t.Fatalf("photo transfers=%d want %d", transfers, wantTransfers)
 			}
 			if uploadCount != wantUploads || download.calls != wantUploads || writes != 1 || reads != wantReads ||
 				(row.Status == domain.StatusCompleted) != (tc.expected == "") {

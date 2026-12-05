@@ -477,7 +477,9 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 			var attached []string
 			if tc.name == "comment GIF" {
 				repo := &commentMediaState{receipts: make(map[string]string)}
-				result, err := svc.commentMediaAttachment(t.Context(), repo, 9, 1, "22:0", source)
+				result, err := svc.commentMediaAttachment(t.Context(), repo, 9, 1, "22:0", func() (*telegram.DownloadedFile, error) {
+					return prepareUploadPhoto(t.Context(), source)
+				})
 				if err != nil || result != want || repo.receipts["22:0"] != want {
 					t.Fatalf("comment media = %q, receipts=%v, error=%v", result, repo.receipts, err)
 				}

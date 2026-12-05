@@ -59,9 +59,10 @@ func TestProcessMediaStopsAfterLostUploadIDAndRestart(t *testing.T) {
 		save:  func(string, string) error { return errors.New("database unavailable after VK upload") },
 	}
 	downloads, uploads := 0, 0
+	data := testPhotoJPEG(t, 12, 12)
 	tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
 		downloads++
-		return &telegram.DownloadedFile{Type: domain.MediaTypePhoto}, nil
+		return &telegram.DownloadedFile{Type: domain.MediaTypePhoto, Data: data}, nil
 	}}
 	vk := &MockVKClient{UploadPhotoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
 		uploads++
@@ -83,6 +84,7 @@ func TestProcessMediaStopsAfterLostUploadIDAndRestart(t *testing.T) {
 
 func TestProcessMediaRetriesSavingIDWithoutRepeatingUpload(t *testing.T) {
 	saves, uploads := 0, 0
+	data := testPhotoJPEG(t, 12, 12)
 	state := &postMediaState{
 		media: domain.Media{ID: 1, TelegramMessageID: 10, TelegramFileType: domain.MediaTypePhoto},
 		save: func(kind, id string) error {
@@ -97,7 +99,7 @@ func TestProcessMediaRetriesSavingIDWithoutRepeatingUpload(t *testing.T) {
 		},
 	}
 	tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
-		return &telegram.DownloadedFile{Type: domain.MediaTypePhoto}, nil
+		return &telegram.DownloadedFile{Type: domain.MediaTypePhoto, Data: data}, nil
 	}}
 	client := &MockVKClient{UploadPhotoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
 		uploads++
@@ -159,11 +161,12 @@ func (s *commentMediaState) SaveCommentPhotoUpload(ctx context.Context, commentI
 type albumDownload struct {
 	TelegramDownloader
 	downloads *int
+	data      []byte
 }
 
 func (d albumDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, member, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
 	*d.downloads++
-	return upload(&telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: strconv.Itoa(member)})
+	return upload(&telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: strconv.Itoa(member), Data: d.data})
 }
 
 func TestCommentMediaStopsAfterLostSecondUploadIDAndRestart(t *testing.T) {
@@ -180,7 +183,7 @@ func TestCommentMediaStopsAfterLostSecondUploadIDAndRestart(t *testing.T) {
 	}}
 	post := &domain.Post{ID: 2, VKGroupID: 9}
 	for _, want := range []string{"database unavailable", "unresolved VK upload"} {
-		svc := &MigrationService{tgClient: albumDownload{downloads: &downloads}, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
+		svc := &MigrationService{tgClient: albumDownload{downloads: &downloads, data: testPhotoJPEG(t, 12, 12)}, vkClient: vk, cfg: &config.Config{}, log: nopLogger{}}
 		comment := &domain.Comment{ID: 3, TelegramMediaThreadID: 10, TelegramAlbumIDs: []int{1, 2, 3}}
 
 		attachments, err := svc.commentAttachments(t.Context(), state, post, comment)

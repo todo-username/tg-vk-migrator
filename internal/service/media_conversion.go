@@ -6,11 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 func webPAsPNG(ctx context.Context, data []byte) ([]byte, error) {
-	return convertMedia(ctx, data, ".png", []string{"-f", "webp_pipe"},
+	return convertMedia(ctx, data, ".png",
+		[]string{"-f", "webp_pipe", "-threads", "1", "-max_pixels", strconv.Itoa(photoMaxPixels)},
 		[]string{"-frames:v", "1", "-pix_fmt", "rgba", "-threads", "1"})
 }
 

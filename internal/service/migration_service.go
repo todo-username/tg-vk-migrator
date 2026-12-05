@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SevereCloud/vksdk/v3/api"
@@ -576,7 +577,9 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				if err != nil {
 					return err
 				}
-				replacement, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, file)
+				replacement, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, func() (*telegram.DownloadedFile, error) {
+					return prepareUploadPhoto(ctx, file)
+				})
 				return err
 			})
 			if err != nil {
@@ -1114,6 +1117,10 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 			return nil, false, err
 		}
 		audioOnly = audioOnly && file.Type == domain.MediaTypeAudio
+		file, err = prepareUploadPhoto(ctx, file)
+		if err != nil {
+			return nil, false, fmt.Errorf("prepare media %d: %w", media.ID, err)
+		}
 		var attachment string
 		if err := retry(func() error {
 			if isTelegramAnimation(file.Type) {
@@ -1137,6 +1144,10 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 }
 
 func (s *MigrationService) uploadMedia(ctx context.Context, groupID int64, file *telegram.DownloadedFile) (string, string, error) {
+	file, err := prepareUploadPhoto(ctx, file)
+	if err != nil {
+		return "", "", err
+	}
 	return s.uploadMediaWithStart(ctx, groupID, file, func() error { return nil }, s.vkClient.UploadPhoto)
 }
 
@@ -1150,12 +1161,6 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 	switch vkUploadMediaType(file.Type, file.Data) {
 	case domain.MediaTypePhoto:
 		return send(uploadPhoto, file.Data, file.FileName)
-	case "webp":
-		data, err := webPAsPNG(ctx, file.Data)
-		if err != nil {
-			return "", "", fmt.Errorf("convert WebP image: %w", err)
-		}
-		return send(uploadPhoto, data, mediaFileName(file.FileName, ".png"))
 	case domain.MediaTypeVideo:
 		return send(s.vkClient.UploadVideo, file.Data, file.FileName)
 	case domain.MediaTypeTGS:
@@ -1508,10 +1513,13 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(file *telegram.DownloadedFile) error {
 				slot := fmt.Sprintf("%d:%d", id, mediaIndex)
 				mediaIndex++
+				prepare := sync.OnceValues(func() (*telegram.DownloadedFile, error) {
+					return prepareUploadPhoto(ctx, file)
+				})
 				var attachment string
 				if err := retry(func() error {
 					var err error
-					attachment, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, file)
+					attachment, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, prepare)
 					return err
 				}); err != nil {
 					return fmt.Errorf("upload comment media (%s): %w", file.Type, err)

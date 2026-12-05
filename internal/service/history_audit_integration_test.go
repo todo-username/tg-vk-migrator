@@ -88,6 +88,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true}
 	var history []telegram.Message
 	kindByID := make(map[int]string)
+	photos := make(map[int][]byte)
+	photoIDs := make(map[string]int)
 	var wantAttachments [][]string
 	for _, post := range tests {
 		var attachments []string
@@ -106,6 +108,10 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 					kind = domain.MediaTypeVideo
 				}
 				kindByID[id] = kind
+				if kind == domain.MediaTypePhoto {
+					data := testPhotoJPEG(t, len(photos)+1, 4)
+					photos[id], photoIDs[string(data)] = data, id
+				}
 				msg.Media = []telegram.Media{{MessageID: id, Type: kind}}
 				attachments = append(attachments, fmt.Sprintf("%s-98765_%d", kind, id))
 			}
@@ -182,12 +188,23 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			if kindByID[id] == "" || index != 0 {
 				t.Fatalf("unexpected download %d/%d", id, index)
 			}
-			return &telegram.DownloadedFile{Type: kindByID[id], Data: []byte(fmt.Sprint(id))}, nil
+			data := photos[id]
+			if data == nil {
+				data = []byte(fmt.Sprint(id))
+			}
+			return &telegram.DownloadedFile{Type: kindByID[id], Data: data}, nil
 		},
 	}
 	upload := func(kind string) func(context.Context, int64, []byte, string) (string, string, error) {
 		return func(_ context.Context, groupID int64, data []byte, _ string) (string, string, error) {
 			uploads++
+			if kind == domain.MediaTypePhoto {
+				id, ok := photoIDs[string(data)]
+				if !ok {
+					t.Fatal("uploaded unknown or modified JPEG")
+				}
+				return kind, fmt.Sprintf("-%d_%d", groupID, id), nil
+			}
 			return kind, fmt.Sprintf("-%d_%s", groupID, data), nil
 		}
 	}

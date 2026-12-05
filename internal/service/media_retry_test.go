@@ -48,7 +48,7 @@ func TestPublicationMediaRetryReusesTelegramDownload(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
 					downloads, uploads := 0, 0
-					source := []byte{0xff, 0xd8, 0xff}
+					source := testPhotoJPEG(t, 12, 12)
 					tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
 						downloads++
 						if scenario.downloadFails && downloads == 1 {

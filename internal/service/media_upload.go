@@ -74,17 +74,21 @@ func uploadRejected(err error) bool {
 // A fresh upload URL can recover a transfer failure. Explicit VK input and
 // access rejections require a change outside the immediate retry loop.
 func permanentMediaError(err error) bool {
-	return errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
+	return errors.Is(err, errInvalidPhoto) || errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
 		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrPermission) ||
 		errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
 // commentMediaAttachment reuses the saved VK attachment even if composing or
 // storing the complete album failed in a prior run.
-func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo commentRepository, groupID, commentID int64, slot string, file *telegram.DownloadedFile) (string, error) {
+func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo commentRepository, groupID, commentID int64, slot string, prepare func() (*telegram.DownloadedFile, error)) (string, error) {
 	attachment, err := repo.CommentMediaUpload(ctx, commentID, slot)
 	if err != nil || attachment != "" {
 		return attachment, err
+	}
+	file, err := prepare()
+	if err != nil {
+		return "", err
 	}
 	var receipt domain.CommentPhotoReceipt
 	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {
