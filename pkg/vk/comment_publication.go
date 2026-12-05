@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/SevereCloud/vksdk/v3/api"
@@ -19,20 +18,22 @@ var ErrCommentPublicationConflict = errors.New("VK comment publication conflicts
 // does not contain every expected attachment.
 var ErrCommentAttachmentsMissing = errors.New("VK comment is missing expected attachments")
 
-// VerifyComment verifies the target and attachment identities by an independent read.
+// ErrCommentPhotoUnverified means that a published photo could not be tied
+// to the upload. It must not be repaired by overwriting the existing comment.
+var ErrCommentPhotoUnverified = errors.New("VK comment photo correspondence is unverified")
+
+func (c *Client) VerifyCommentTarget(ctx context.Context, groupID, postID, commentID int64) error {
+	_, err := c.readComment(ctx, groupID, postID, commentID)
+	return err
+}
+
+// VerifyComment verifies the target and the ordered, exact attachment list.
 func (c *Client) VerifyComment(ctx context.Context, groupID, postID, commentID int64, expected ...string) error {
 	item, err := c.readComment(ctx, groupID, postID, commentID)
 	if err != nil {
 		return err
 	}
-	matches, err := c.commentAttachmentsMatch(ctx, groupID, item, expected)
-	if err != nil {
-		return err
-	}
-	if matches {
-		return nil
-	}
-	return fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, commentID)
+	return c.verifyCommentAttachments(ctx, groupID, item, expected)
 }
 
 // RestoreCommentAttachments edits only the known version of the comment.
@@ -42,24 +43,21 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 	if err != nil {
 		return err
 	}
-	if item.Text == text {
-		matches, err := c.commentAttachmentsMatch(ctx, groupID, item, attachments)
-		if err != nil || matches {
-			return err
-		}
-	}
 	if item.Text != previousText && item.Text != text {
 		return fmt.Errorf("%w: text of comment %d has changed", ErrCommentPublicationConflict, commentID)
 	}
-	for _, existing := range item.Attachments {
-		if isCommentLinkPreview(item, existing) {
-			// VK can generate previews for links present in the text.
-			continue
+	err = c.verifyCommentAttachments(ctx, groupID, item, attachments)
+	if err == nil && item.Text == text {
+		return nil
+	}
+	if err != nil {
+		if !errors.Is(err, ErrCommentAttachmentsMissing) {
+			return err
 		}
-		if !slices.ContainsFunc(attachments, func(expected string) bool {
-			return commentAttachmentIdentity(expected) == visibleCommentAttachment(existing)
-		}) {
-			return fmt.Errorf("%w: comment %d has unexpected attachments", ErrCommentPublicationConflict, commentID)
+		// Only restore a strict ordered subset of known attachments. An
+		// unexpected, reordered or unresolved copy must never be overwritten.
+		if err := c.verifyRestorableCommentSubset(ctx, groupID, item, attachments); err != nil {
+			return err
 		}
 	}
 	if err := c.EditComment(ctx, groupID, commentID, text, attachments...); err != nil {
@@ -69,12 +67,8 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 	if err != nil {
 		return err
 	}
-	matches, err := c.commentAttachmentsMatch(ctx, groupID, edited, attachments)
-	if err != nil {
+	if err := c.verifyCommentAttachments(ctx, groupID, edited, attachments); err != nil {
 		return err
-	}
-	if !matches {
-		return fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, commentID)
 	}
 	if edited.Text != text {
 		return fmt.Errorf("VK did not confirm updated text for comment %d", commentID)
@@ -86,32 +80,79 @@ func isCommentLinkPreview(item object.WallWallComment, attachment object.WallCom
 	return attachment.Type == "link" && attachment.Link.URL != "" && strings.Contains(item.Text, attachment.Link.URL)
 }
 
-func (c *Client) commentAttachmentsMatch(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) (bool, error) {
-	if hasCommentAttachments(item, expected) {
-		return true, nil
+func nativeCommentAttachments(item object.WallWallComment) []object.WallCommentAttachment {
+	var attachments []object.WallCommentAttachment
+	for _, attachment := range item.Attachments {
+		if !isCommentLinkPreview(item, attachment) {
+			attachments = append(attachments, attachment)
+		}
 	}
-	return c.verifyCommentPhotoCopies(ctx, groupID, item, expected)
+	return attachments
 }
 
-func hasCommentAttachments(item object.WallWallComment, expected []string) bool {
-	if len(expected) == 0 {
-		return true
+func (c *Client) verifyRestorableCommentSubset(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) error {
+	actual := nativeCommentAttachments(item)
+	if len(actual) == 0 && len(expected) > 0 {
+		return nil
 	}
-	if len(expected) > len(item.Attachments) {
-		return false
-	}
-	available := make(map[string]int, len(item.Attachments))
-	for _, attachment := range item.Attachments {
-		available[visibleCommentAttachment(attachment)]++
-	}
-	for _, attachment := range expected {
-		id := commentAttachmentIdentity(attachment)
-		if available[id] == 0 {
-			return false
+	// A planned part contains at most two attachments. If one remains,
+	// prove its unique correspondence before restoring the complete part.
+	if len(actual) == 1 && len(expected) == 2 {
+		for _, attachment := range expected {
+			if visibleCommentAttachment(actual[0]) == commentAttachmentIdentity(attachment) {
+				return nil
+			}
 		}
-		available[id]--
+		firstPhoto := strings.HasPrefix(expected[0], "photo")
+		secondPhoto := strings.HasPrefix(expected[1], "photo")
+		if firstPhoto != secondPhoto {
+			if firstPhoto {
+				return c.verifyCommentAttachments(ctx, groupID, item, expected[:1])
+			}
+			return c.verifyCommentAttachments(ctx, groupID, item, expected[1:])
+		}
 	}
-	return true
+	return fmt.Errorf("%w: comment %d has unexpected attachments", ErrCommentPublicationConflict, item.ID)
+}
+
+func (c *Client) verifyCommentAttachments(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) error {
+	actual := nativeCommentAttachments(item)
+	missing := fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, item.ID)
+	if len(actual) != len(expected) {
+		return missing
+	}
+	var positions []int
+	var photos []object.PhotosPhoto
+	seen := make(map[string]bool, len(actual))
+	for i, attachment := range actual {
+		id := visibleCommentAttachment(attachment)
+		if id == "" || seen[id] {
+			return missing
+		}
+		seen[id] = true
+		source := commentAttachmentIdentity(expected[i])
+		if source == id {
+			continue
+		}
+		if !strings.HasPrefix(source, "photo") || attachment.Type != "photo" ||
+			int64(item.FromID) != -groupID || int64(attachment.Photo.OwnerID) != -groupID ||
+			attachment.Photo.AlbumID != -8 || attachment.Photo.ID <= 0 {
+			return missing
+		}
+		// A source ID seen in another slot is a permutation, even if the
+		// two photos happen to have identical pixels.
+		for j, other := range expected {
+			if j != i && commentAttachmentIdentity(other) == id {
+				return missing
+			}
+		}
+		positions = append(positions, i)
+		photos = append(photos, attachment.Photo)
+	}
+	if len(photos) == 0 {
+		return nil
+	}
+	return c.verifyCommentPhotoCopies(ctx, item, expected, positions, photos)
 }
 
 func commentAttachmentIdentity(attachment string) string {

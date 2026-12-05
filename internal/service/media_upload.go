@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
 ) (string, string, error) {
 	return s.recordUpload(ctx, func(start func() error) (string, string, error) {
-		return s.uploadMediaWithStart(ctx, groupID, file, start)
+		return s.uploadMediaWithStart(ctx, groupID, file, start, s.vkClient.UploadPhoto)
 	}, begin, cancelUpload, save)
 }
 
@@ -55,7 +56,7 @@ func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() 
 	}
 	if err := s.retryOperation(saveCtx, func() error { return save(saveCtx, kind, id) }); err != nil {
 		safeID := id
-		if kind == domain.MediaTypeVideo || kind == "doc" {
+		if kind == domain.MediaTypeVideo || kind == "doc" || kind == domain.MediaTypePhoto {
 			parts := strings.SplitN(id, "_", 3)
 			safeID = strings.Join(parts[:min(len(parts), 2)], "_")
 		}
@@ -76,13 +77,36 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 	if err != nil || attachment != "" {
 		return attachment, err
 	}
-	kind, id, err := s.recordMediaUpload(ctx, groupID, file,
+	var receipt domain.CommentPhotoReceipt
+	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {
+		return s.uploadMediaWithStart(ctx, groupID, file, start, func(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {
+			kind, id, evidence, err := s.vkClient.UploadCommentPhoto(ctx, groupID, data, name)
+			receipt = evidence
+			return kind, id, err
+		})
+	},
 		func(ctx context.Context) error { return repo.BeginCommentMediaUpload(ctx, commentID, slot) },
 		func(ctx context.Context) error { return repo.CancelCommentMediaUpload(ctx, commentID, slot) },
 		func(ctx context.Context, kind, id string) error {
+			if kind == domain.MediaTypePhoto {
+				return repo.SaveCommentPhotoUpload(ctx, commentID, slot, kind+id, receipt)
+			}
 			return repo.SaveCommentMediaUpload(ctx, commentID, slot, kind+id)
 		})
 	return kind + id, err
+}
+
+func commentPhotoContext(ctx context.Context, repo commentRepository, commentID int64, attachments []string) (context.Context, error) {
+	if commentID == 0 || !slices.ContainsFunc(attachments, func(attachment string) bool {
+		return strings.HasPrefix(attachment, "photo")
+	}) {
+		return ctx, nil
+	}
+	receipts, err := repo.CommentPhotoReceipts(ctx, commentID)
+	if err != nil {
+		return ctx, fmt.Errorf("load photo receipts for comment %d: %w", commentID, err)
+	}
+	return vk.WithCommentPhotoReceipts(ctx, receipts), nil
 }
 
 // reserveVKOperation releases a reservation when cancellation is observed

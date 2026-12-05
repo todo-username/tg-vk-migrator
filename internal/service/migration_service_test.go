@@ -879,6 +879,15 @@ func (m *MockVKClient) EditPostText(ctx context.Context, groupID, postID int64, 
 	return nil
 }
 
+func (m *MockVKClient) VerifyCommentTarget(ctx context.Context, groupID, postID, id int64) error {
+	return m.VerifyComment(ctx, groupID, postID, id)
+}
+
+func (m *MockVKClient) UploadCommentPhoto(ctx context.Context, groupID int64, data []byte, name string) (string, string, domain.CommentPhotoReceipt, error) {
+	kind, id, err := m.UploadPhoto(ctx, groupID, data, name)
+	return kind, id, domain.CommentPhotoReceipt{}, err
+}
+
 func (m *MockVKClient) VerifyComment(ctx context.Context, groupID, postID, id int64, expected ...string) error {
 	if m.VerifyCommentFunc != nil {
 		return m.VerifyCommentFunc(ctx, groupID, postID, id, expected...)
@@ -1019,6 +1028,14 @@ type MockCommentRepository struct {
 	GetAllByPostIDFunc                    func(ctx context.Context, postID int64) ([]*domain.Comment, error)
 	CreateFunc                            func(ctx context.Context, comment *domain.Comment) error
 	SaveRoundVideoRepairFunc              func(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error
+}
+
+func (m *MockCommentRepository) CommentPhotoReceipts(context.Context, int64) (map[string]domain.CommentPhotoReceipt, error) {
+	return nil, nil
+}
+
+func (m *MockCommentRepository) SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error {
+	return m.SaveCommentMediaUpload(ctx, commentID, slot, attachment)
 }
 
 func (m *MockCommentRepository) DB() *sql.DB {

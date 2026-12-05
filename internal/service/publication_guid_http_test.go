@@ -299,8 +299,8 @@ func TestUnverifiedVKCommentNeverBecomesCompleted(t *testing.T) {
 		reads                    int
 		keepPending, noReceipt   bool
 	}{
-		{"foreign post", `{"response":{"items":[{"id":420,"post_id":409}]}}`, "post_id=409", 1, true, false},
-		{"deleted", `{"response":{"items":[{"id":420,"deleted":1}]}}`, "is deleted", 1, true, false},
+		{"foreign post", `{"response":{"items":[{"id":420,"post_id":409}]}}`, "post_id=409", 2, false, false},
+		{"deleted", `{"response":{"items":[{"id":420,"deleted":1}]}}`, "is deleted", 2, false, false},
 		{"not found", `{"error":{"error_code":104}}`, "not found", 3, false, false},
 		{"transient", `{"error":{"error_code":10}}`, "VK API error 10", 3, false, false},
 		{"unknown write", "", "no published comment ID", 0, true, true},

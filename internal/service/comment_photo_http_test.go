@@ -1,0 +1,221 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/ratelimiter"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
+)
+
+type photoPublicationRepo struct {
+	*MockCommentRepository
+	slot     string
+	receipts map[string]domain.CommentPhotoReceipt
+}
+
+func (r *photoPublicationRepo) SaveCommentPhotoUpload(_ context.Context, _ int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error {
+	r.slot = slot
+	r.receipts[attachment] = receipt
+	return nil
+}
+
+func (r *photoPublicationRepo) CommentPhotoReceipts(context.Context, int64) (map[string]domain.CommentPhotoReceipt, error) {
+	return r.receipts, nil
+}
+
+func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, expected                                                                   string
+		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile bool
+	}{
+		{name: "wall CDN exact bytes", sameFile: true},
+		{name: "wall CDN exact raster"},
+		{name: "individual access keys", sourceLookup: true, copyLookup: true},
+		{name: "resized largest with exact smaller rendition", resized: true, smallerVariant: true},
+		{name: "resize without exact rendition", resized: true, expected: "unverified"},
+		{name: "foreign image with same dimensions", substituted: true, expected: "unverified"},
+		{name: "legacy source access error 200", legacy: true, expected: "unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pngImage := func(width int, pixel uint8, compression png.CompressionLevel) []byte {
+				t.Helper()
+				img := image.NewRGBA(image.Rect(0, 0, width, 16))
+				img.SetRGBA(0, 0, color.RGBA{R: pixel, A: 255})
+				var out bytes.Buffer
+				encoder := png.Encoder{CompressionLevel: compression}
+				if err := encoder.Encode(&out, img); err != nil {
+					t.Fatal(err)
+				}
+				return out.Bytes()
+			}
+			input := pngImage(32, 90, png.BestSpeed)
+			reference := pngImage(16, 40, png.NoCompression)
+			width, pixel := 16, uint8(40)
+			if tc.resized {
+				width = 12
+			}
+			if tc.substituted {
+				pixel = 50
+			}
+			copied := pngImage(width, pixel, png.BestCompression)
+			if tc.sameFile {
+				copied = reference
+			} else if bytes.Equal(copied, reference) {
+				t.Fatal("fixture must use different bytes")
+			}
+			const source = "photo7_17"
+			row := &domain.Comment{ID: 1, TelegramMessageID: 55, TelegramMediaThreadID: 9, Text: "caption"}
+			repo := &photoPublicationRepo{MockCommentRepository: publicationRepo(t, []*domain.Comment{row}),
+				receipts: make(map[string]domain.CommentPhotoReceipt)}
+			repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+				return repo, func() {}, nil
+			}
+			repo.SaveAttachmentFunc = func(_ context.Context, _ int64, attachment string) error {
+				row.VKAttachment = attachment
+				return nil
+			}
+			if tc.legacy {
+				row.VKAttachment = source
+			}
+			download := &videoCommentDownload{file: telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: "input.png", Data: input}}
+			uploadCount, writes, reads, denied, keyed := 0, 0, 0, 0, 0
+			rendition := func(path string, width int) string {
+				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":16}`, path, width)
+			}
+			sourceSizes := rendition("reference", 16)
+			copySizes := rendition("copied", width)
+			if tc.smallerVariant {
+				// VK can publish the same rendition alongside a differently
+				// processed variant. Its type and position are irrelevant.
+				copySizes += "," + rendition("unchanged", 16)
+			}
+			log := &audioUploadLog{}
+			transport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = transport })
+			http.DefaultTransport = commentVKTransport(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Host == "photo.userapi.com" && r.Header.Get("Authorization") != "" {
+					t.Fatal("credentials sent to CDN")
+				}
+				if strings.HasPrefix(r.URL.Path, "/method/") {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				switch r.URL.Path {
+				case "/method/photos.getWallUploadServer":
+					fmt.Fprint(w, `{"response":{"upload_url":"https://upload.fixture/transfer"}}`)
+				case "/transfer":
+					file, _, err := r.FormFile("photo")
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, err := io.ReadAll(file)
+					file.Close()
+					if err != nil || !bytes.Equal(body, input) {
+						t.Fatalf("upload has changed: %v", err)
+					}
+					fmt.Fprint(w, `{"server":1,"photo":"receipt","hash":"fixture"}`)
+				case "/method/photos.saveWallPhoto":
+					uploadCount++
+					sizes := sourceSizes
+					if tc.sourceLookup {
+						sizes = ""
+					}
+					fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"access_key":"source_key","sizes":[%s]}]}`, sizes)
+				case "/reference", "/unchanged":
+					w.Write(reference)
+				case "/copied":
+					w.Write(copied)
+				case "/method/photos.getById":
+					switch r.FormValue("photos") {
+					case "7_17_source_key":
+						if !tc.sourceLookup || writes != 0 {
+							t.Fatal("source has to be read before publication")
+						}
+						keyed++
+						fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"sizes":[%s]}]}`, sourceSizes)
+					case "-9_27_copy_key":
+						if !tc.copyLookup && tc.expected == "" {
+							t.Fatal("unnecessary published photo lookup")
+						}
+						keyed++
+						fmt.Fprintf(w, `{"response":[{"owner_id":-9,"id":27,"sizes":[%s]}]}`, copySizes)
+					case "7_17":
+						if !tc.legacy {
+							t.Fatal("source should use its key or saved evidence")
+						}
+						denied++
+						fmt.Fprint(w, `{"error":{"error_code":200,"error_msg":"private photo"}}`)
+					default:
+						t.Fatal("published photo lookup used the wrong key or a batch")
+					}
+				case "/method/wall.createComment":
+					writes++
+					want := source
+					if !tc.legacy {
+						want += "_source_key"
+						receipt := repo.receipts[source]
+						if repo.slot != "55:0" || receipt.AccessKey != "source_key" || receipt.Upload.FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(input)) ||
+							receipt.Upload.RasterV1 == "" || len(receipt.Renditions) != 1 || receipt.Upload == receipt.Renditions[0] {
+							t.Fatal("publication started without persisted upload and VK evidence")
+						}
+					}
+					if r.FormValue("attachments") != want || row.VKAttachment != source || !row.VKPublicationPending {
+						t.Fatal("publication did not use the saved photo receipt")
+					}
+					fmt.Fprint(w, `{"response":{"comment_id":60}}`)
+				case "/method/wall.getComment":
+					reads++
+					if r.FormValue("comment_id") != "60" || row.VKPublicationPending ||
+						len(row.VKCommentIDs) != 1 || row.VKCommentIDs[0] != 60 {
+						t.Fatal("verification began before the VK comment ID was saved")
+					}
+					sizes := copySizes
+					if tc.copyLookup {
+						sizes = ""
+					}
+					fmt.Fprintf(w, `{"response":{"items":[{"id":60,"post_id":42,"from_id":-9,"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":27,"album_id":-8,"access_key":"copy_key","sizes":[%s]}}]}]}}`, sizes)
+				default:
+					t.Fatalf("unexpected request %s", r.URL.Path)
+				}
+			})
+			client := vk.NewClient(vk.StaticToken("fixture"), ratelimiter.New(100), log)
+			for i := 0; i < 2; i++ {
+				svc := &MigrationService{tgClient: download, vkClient: client, commentRepo: repo,
+					cfg: &config.Config{}, log: log}
+				err := svc.migrateComments(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 42, false, false)
+				if tc.expected == "" && err != nil || tc.expected != "" && !errors.Is(err, vk.ErrCommentPhotoUnverified) {
+					t.Fatalf("run %d: %v", i+1, err)
+				}
+			}
+			wantUploads, wantReads := 1, 1
+			if tc.legacy {
+				wantUploads = 0
+			}
+			if tc.expected != "" {
+				wantReads = 2
+			}
+			if uploadCount != wantUploads || download.calls != wantUploads || writes != 1 || reads != wantReads ||
+				(row.Status == domain.StatusCompleted) != (tc.expected == "") {
+				t.Fatalf("uploads=%d downloads=%d creates=%d reads=%d status=%q", uploadCount, download.calls, writes, reads, row.Status)
+			}
+			if tc.legacy && denied != 2 || tc.sourceLookup && keyed != 2 ||
+				strings.Contains(log.messages.String(), "source_key") || strings.Contains(log.messages.String(), "copy_key") {
+				t.Fatal("unexpected access-key handling")
+			}
+		})
+	}
+}

@@ -187,10 +187,10 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 
 				err := run()
 
-				if !errors.Is(err, context.DeadlineExceeded) || !slices.Equal(creates, []string{"586"}) ||
+				if !errors.Is(err, vk.ErrCommentAttachmentsMissing) || !slices.Equal(creates, []string{"586"}) ||
 					!slices.Equal(album.VKCommentIDs, []int64{586}) || album.VKPublicationPending ||
 					album.Status == domain.StatusCompleted || len(reads) < 2 {
-					t.Fatalf("after verification timeout: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
+					t.Fatalf("after inconclusive verification: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
 				}
 
 				visible = true
@@ -201,8 +201,8 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					if strings.Contains(log.messages.String(), "VK comment photo copy verified") {
 						t.Fatal("logged a verified copy for a part with a foreign photo")
 					}
-					if !errors.Is(err, vk.ErrCommentPublicationConflict) || !strings.Contains(err.Error(), "unexpected attachments") ||
-						!slices.Equal(creates, []string{"586"}) || !slices.Equal(reads, []string{"586", "586"}) ||
+					if !errors.Is(err, vk.ErrCommentPhotoUnverified) || !strings.Contains(err.Error(), "unexpected attachments") ||
+						!slices.Equal(creates, []string{"586"}) || !slices.Equal(reads, []string{"586"}) ||
 						album.Status == domain.StatusCompleted {
 						t.Fatalf("foreign attachment: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
 					}

@@ -67,6 +67,8 @@ func TestVerifyCommentRequiresEveryAttachmentIdentity(t *testing.T) {
 		{"complete", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"video","video":{"owner_id":-9,"id":2}}]`, false},
 		{"wrong owner", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"video","video":{"owner_id":-8,"id":2}}]`, true},
 		{"wrong type", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"doc","doc":{"owner_id":-9,"id":2}}]`, true},
+		{"wrong order", `[{"type":"video","video":{"owner_id":-9,"id":2}},{"type":"photo","photo":{"owner_id":-9,"id":1}}]`, true},
+		{"extra photo", `[{"type":"photo","photo":{"owner_id":-9,"id":1}},{"type":"video","video":{"owner_id":-9,"id":2}},{"type":"photo","photo":{"owner_id":-9,"id":3}}]`, true},
 		{"one missing", `[{"type":"photo","photo":{"owner_id":-9,"id":1}}]`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

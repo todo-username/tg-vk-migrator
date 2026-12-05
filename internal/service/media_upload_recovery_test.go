@@ -152,6 +152,10 @@ func (s *commentMediaState) SaveCommentMediaUpload(_ context.Context, _ int64, s
 	return nil
 }
 
+func (s *commentMediaState) SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, _ domain.CommentPhotoReceipt) error {
+	return s.SaveCommentMediaUpload(ctx, commentID, slot, attachment)
+}
+
 type albumDownload struct {
 	TelegramDownloader
 	downloads *int

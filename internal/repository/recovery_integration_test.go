@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -354,6 +355,48 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		legacy, err := postRepo.LegacyCommentVideos(ctx, mapping)
 		if err != nil || len(legacy) != 1 || legacy[0].VKCommentID != 944 || legacy[0].Text != "caption" || legacy[0].TelegramHeader != "Author (@author)" {
 			t.Fatalf("legacy video recovery candidate: %+v, %v", legacy, err)
+		}
+	})
+
+	t.Run("photo receipts coexist with legacy slots", func(t *testing.T) {
+		repo := NewCommentRepository(db)
+		var id int64
+		if err := db.QueryRowContext(ctx, `
+			INSERT INTO comments (post_id, telegram_message_id, created_at, status, text, vk_media_uploads)
+			VALUES ($1, 960, now(), 'pending', 'photo album', '{"960:0":"photo7_17"}')
+			RETURNING id`, postID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if receipts, err := repo.CommentPhotoReceipts(ctx, id); err != nil || len(receipts) != 0 {
+			t.Fatalf("legacy receipts length=%d error=%v", len(receipts), err)
+		}
+		if err := repo.BeginCommentMediaUpload(ctx, id, "961:0"); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CheckCommentMediaUploads(ctx, id); !errors.Is(err, ErrVKUploadPending) {
+			t.Fatalf("unsaved upload=%v", err)
+		}
+		want := domain.CommentPhotoReceipt{AccessKey: "fixture", Upload: domain.PhotoFingerprint{FileSHA256: "upload"},
+			Renditions: []domain.PhotoFingerprint{{FileSHA256: "file", RasterV1: "rgba"}}}
+		for i := 0; i < 2; i++ {
+			if err := repo.SaveCommentPhotoUpload(ctx, id, "961:0", "photo7_18", want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		repo = NewCommentRepository(db)
+		for slot, expected := range map[string]string{"960:0": "photo7_17", "961:0": "photo7_18"} {
+			if got, err := repo.CommentMediaUpload(ctx, id, slot); err != nil || got != expected {
+				t.Fatalf("slot %s = %q, error=%v", slot, got, err)
+			}
+		}
+		receipts, err := repo.CommentPhotoReceipts(ctx, id)
+		got := receipts["photo7_18"]
+		if err != nil || len(receipts) != 1 || got.AccessKey != want.AccessKey || got.Upload != want.Upload ||
+			!slices.Equal(got.Renditions, want.Renditions) {
+			t.Fatalf("photo receipt did not survive reload: %v", err)
+		}
+		if err := repo.CheckCommentMediaUploads(ctx, id); err != nil {
+			t.Fatal(err)
 		}
 	})
 

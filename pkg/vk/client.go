@@ -15,6 +15,7 @@ import (
 
 	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/SevereCloud/vksdk/v3/api/params"
+	"github.com/SevereCloud/vksdk/v3/object"
 	"github.com/telegram-vk-migrator/pkg/logger"
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 )
@@ -251,7 +252,7 @@ func (c *Client) EditPostText(ctx context.Context, groupID, postID int64, text s
 func (c *Client) EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 	request := api.Params{"owner_id": -groupID, "comment_id": commentID, "message": text}
 	if len(attachments) > 0 {
-		request["attachments"] = strings.Join(attachments, ",")
+		request["attachments"] = strings.Join(keyedCommentPhotos(ctx, attachments), ",")
 	}
 	result, err := c.api.WallEditComment(request.WithContext(ctx))
 	if err != nil {
@@ -264,13 +265,23 @@ func (c *Client) EditComment(ctx context.Context, groupID, commentID int64, text
 }
 
 func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
+	photo, err := c.savePhoto(ctx, groupID, fileBytes, fileName)
+	if err != nil {
+		return "", "", err
+	}
+	id := fmt.Sprintf("%d_%d", photo.OwnerID, photo.ID)
+	c.log.Info("Photo uploaded to VK", "attachment", id)
+	return "photo", id, nil
+}
+
+func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (object.PhotosPhoto, error) {
 	// Получаем URL для загрузки
 	builder := params.NewPhotosGetWallUploadServerBuilder()
 	builder.GroupID(int(groupID))
 
 	uploadServer, err := c.api.PhotosGetWallUploadServer(builder.Params.WithContext(ctx))
 	if err != nil {
-		return "", "", beforeMediaSave(fmt.Errorf("get VK photo upload server: %w", err))
+		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("get VK photo upload server: %w", err))
 	}
 
 	// Загружаем файл
@@ -278,30 +289,30 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("photo", fileName)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create form file: %w", err)
+		return object.PhotosPhoto{}, fmt.Errorf("failed to create form file: %w", err)
 	}
 
 	if _, err := part.Write(fileBytes); err != nil {
-		return "", "", fmt.Errorf("failed to copy file: %w", err)
+		return object.PhotosPhoto{}, fmt.Errorf("failed to copy file: %w", err)
 	}
 	if err := writer.Close(); err != nil {
-		return "", "", fmt.Errorf("finish multipart upload: %w", err)
+		return object.PhotosPhoto{}, fmt.Errorf("finish multipart upload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
 	if err != nil {
-		return "", "", beforeMediaSave(uploadTransportError(err))
+		return object.PhotosPhoto{}, beforeMediaSave(uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", "", beforeMediaSave(uploadTransportError(err))
+		return object.PhotosPhoto{}, beforeMediaSave(uploadTransportError(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", beforeMediaSave(fmt.Errorf("VK photo transfer returned HTTP %d", resp.StatusCode))
+		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("VK photo transfer returned HTTP %d", resp.StatusCode))
 	}
 
 	// Читаем ответ
@@ -312,10 +323,10 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 	}{}
 
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
-		return "", "", beforeMediaSave(fmt.Errorf("decode VK photo transfer response: %w", uploadTransportError(err)))
+		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("decode VK photo transfer response: %w", uploadTransportError(err)))
 	}
 	if uploadResp.Photo == "" || uploadResp.Photo == "[]" {
-		return "", "", beforeMediaSave(errors.New("VK returned no preliminary photo receipt"))
+		return object.PhotosPhoto{}, beforeMediaSave(errors.New("VK returned no preliminary photo receipt"))
 	}
 
 	// Сохраняем фото
@@ -327,20 +338,14 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 
 	photos, err := c.api.PhotosSaveWallPhoto(saveBuilder.Params.WithContext(ctx))
 	if err != nil {
-		return "", "", fmt.Errorf("failed to save photo: %w", err)
+		return object.PhotosPhoto{}, fmt.Errorf("failed to save photo: %w", err)
 	}
 
 	if len(photos) == 0 {
-		return "", "", errors.New("no photo saved")
+		return object.PhotosPhoto{}, errors.New("no photo saved")
 	}
 
-	attachmentType := "photo"
-	attachmentID := fmt.Sprintf("%d_%d", photos[0].OwnerID, photos[0].ID)
-
-	c.log.Info("Photo uploaded to VK",
-		"attachment", attachmentID)
-
-	return attachmentType, attachmentID, nil
+	return photos[0], nil
 }
 
 func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
@@ -556,7 +561,7 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 		builder.ReplyToComment(int(replyToCommentID))
 	}
 	if len(attachments) > 0 {
-		builder.Attachments(attachments)
+		builder.Attachments(keyedCommentPhotos(ctx, attachments))
 	}
 	if guid != "" {
 		builder.GUID(guid)

@@ -137,6 +137,7 @@ func TestMigratePreviouslyImportedAudioCommentKeepsCaptionPolicyOnRetry(t *testi
 		VKAttachment: "video-9_43_key", Text: audioCaption, VKCommentID: 401, Status: domain.StatusCompleted}
 	repo := publicationRepo(t, []*domain.Comment{published, legacy})
 	sourceReads, writes := 0, 0
+	readFailed := false
 	repo.SaveAudioOnlyFunc = func(_ context.Context, id int64, audioOnly bool) error {
 		if id != legacy.ID || !audioOnly {
 			t.Fatalf("invalid classification for comment %d: %v", id, audioOnly)
@@ -166,7 +167,11 @@ func TestMigratePreviouslyImportedAudioCommentKeepsCaptionPolicyOnRetry(t *testi
 			return nil
 		},
 		VerifyCommentFunc: func(context.Context, int64, int64, int64, ...string) error {
-			if writes == 1 && len(legacy.VKCommentIDs) == 0 {
+			if len(legacy.VKCommentIDs) != 1 || legacy.VKCommentIDs[0] != 402 {
+				t.Fatal("verification began before the VK comment ID was saved")
+			}
+			if !readFailed {
+				readFailed = true
 				return errors.New("temporary read failure")
 			}
 			return nil

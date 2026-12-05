@@ -37,6 +37,8 @@ type CommentRepositoryInterface interface {
 	BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error
+	SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error
+	CommentPhotoReceipts(ctx context.Context, commentID int64) (map[string]domain.CommentPhotoReceipt, error)
 	SaveRepairAttachment(ctx context.Context, commentID int64, attachment string) error
 	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
 	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
@@ -251,6 +253,41 @@ func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentI
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3)`,
 		commentID, slot, attachment)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save upload for comment %d media %s", commentID, slot))
+}
+
+// SaveCommentPhotoUpload stores evidence and the slot receipt in one write.
+func (r *CommentRepository) SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error {
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_media_uploads = vk_media_uploads ||
+		    jsonb_build_object($2::text, $3::text, 'photo:' || $3::text, $4::jsonb)
+		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR
+		    (vk_media_uploads->>$2::text = $3 AND vk_media_uploads->('photo:' || $3::text) = $4::jsonb))`,
+		commentID, slot, attachment, string(data))
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save photo upload for comment %d media %s", commentID, slot))
+}
+
+func (r *CommentRepository) CommentPhotoReceipts(ctx context.Context, commentID int64) (map[string]domain.CommentPhotoReceipt, error) {
+	var data []byte
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE((
+		    SELECT jsonb_object_agg(substring(e.key FROM 7), e.value)
+		    FROM jsonb_each(c.vk_media_uploads) e
+		    WHERE e.key LIKE 'photo:%' AND jsonb_typeof(e.value) = 'object'
+		), '{}'::jsonb)
+		FROM comments c WHERE c.id = $1`, commentID).Scan(&data)
+	if err != nil {
+		return nil, err
+	}
+	var receipts map[string]domain.CommentPhotoReceipt
+	if err := json.Unmarshal(data, &receipts); err != nil {
+		// JSON errors can include the stored key or receipt content.
+		return nil, fmt.Errorf("invalid photo receipts for comment %d", commentID)
+	}
+	return receipts, nil
 }
 
 func (r *CommentRepository) SaveRepairAttachment(ctx context.Context, commentID int64, attachment string) error {

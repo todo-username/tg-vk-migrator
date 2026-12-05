@@ -161,7 +161,7 @@ func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.Cha
 
 func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.ChannelMapping, edit repository.PendingPostLinkEdit) error {
 	if edit.VKCommentID > 0 {
-		_, unlock, err := s.commentRepo.LockPost(ctx, edit.PostID)
+		repo, unlock, err := s.commentRepo.LockPost(ctx, edit.PostID)
 		if err != nil {
 			return err
 		}
@@ -171,6 +171,11 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 			return err
 		}
 		edit = *fresh
+		photoAttachments := slices.Concat(edit.Attachments, edit.VideoAttachments)
+		ctx, err = commentPhotoContext(ctx, repo, edit.CommentID, photoAttachments)
+		if err != nil {
+			return err
+		}
 	}
 
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
@@ -188,7 +193,11 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
 		}
 	} else if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
-		if edit.VKCommentID > 0 {
+		if edit.VKCommentID > 0 && slices.ContainsFunc(attachments, func(attachment string) bool {
+			return strings.HasPrefix(attachment, "photo")
+		}) {
+			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
+		} else if edit.VKCommentID > 0 {
 			err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
 			if err == nil {
 				err = s.vkClient.VerifyComment(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, attachments...)

@@ -51,13 +51,14 @@ type linkEditSQLRow struct {
 	payload []byte
 }
 
-func (*linkEditSQLRow) Columns() []string { return []string{"payload"} }
+func (*linkEditSQLRow) Columns() []string { return []string{"payload", "comment_id"} }
 func (*linkEditSQLRow) Close() error      { return nil }
 func (r *linkEditSQLRow) Next(values []driver.Value) error {
 	if r.read {
 		return io.EOF
 	}
 	r.read = true
+	values[1] = int64(0)
 	if r.payload != nil {
 		values[0] = r.payload
 		return nil

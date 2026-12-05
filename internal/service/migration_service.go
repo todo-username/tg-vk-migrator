@@ -89,9 +89,11 @@ type VKClient interface {
 	CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
 	EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
 	CreateComment(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error)
+	VerifyCommentTarget(ctx context.Context, groupID, postID, commentID int64) error
 	VerifyComment(ctx context.Context, groupID, postID, commentID int64, expected ...string) error
 	RestoreCommentAttachments(ctx context.Context, groupID, postID, commentID int64, previousText, text string, attachments ...string) error
 	EditComment(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error
+	UploadCommentPhoto(ctx context.Context, groupID int64, data []byte, name string) (string, string, domain.CommentPhotoReceipt, error)
 	UploadPhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
@@ -629,6 +631,11 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		}
 
 		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, attachments, replyTo, baseGUID)
+		photoCtx, err := commentPhotoContext(ctx, repo, comment.ID, attachments)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
 
 		// Check consistency BEFORE any edits. An extra VK comment (more IDs than
 		// parts) is a genuine inconsistency — surface it as an error. When there
@@ -671,7 +678,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 					continue
 				}
 
-				newVKCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment, part, newVKCommentIDs)
+				newVKCommentIDs, err = s.createCommentPart(photoCtx, repo, post.VKGroupID, post.VKPostID, comment, part, newVKCommentIDs)
 				if err != nil {
 					partCreateErr = err
 					result = errors.Join(result, err)
@@ -720,17 +727,17 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 			}
 
-			if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
+			if err := s.vkClient.VerifyCommentTarget(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
 				result = errors.Join(result, fmt.Errorf("verify VK comment %d before repair: %w", vkID, err))
 				allEditsSucceeded = false
 				break
 			}
-			if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, batch...); err != nil {
+			if err := s.vkClient.EditComment(photoCtx, post.VKGroupID, vkID, part.Text, batch...); err != nil {
 				result = errors.Join(result, fmt.Errorf("repair VK comment %d: %w", vkID, err))
 				allEditsSucceeded = false
 				break
 			}
-			if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID, batch...); err != nil {
+			if err := s.vkClient.VerifyComment(photoCtx, post.VKGroupID, post.VKPostID, vkID, batch...); err != nil {
 				result = errors.Join(result, fmt.Errorf("verify repaired VK comment %d: %w", vkID, err))
 				allEditsSucceeded = false
 				break
@@ -1124,10 +1131,10 @@ func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) 
 }
 
 func (s *MigrationService) uploadMedia(ctx context.Context, groupID int64, file *telegram.DownloadedFile) (string, string, error) {
-	return s.uploadMediaWithStart(ctx, groupID, file, func() error { return nil })
+	return s.uploadMediaWithStart(ctx, groupID, file, func() error { return nil }, s.vkClient.UploadPhoto)
 }
 
-func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int64, file *telegram.DownloadedFile, start func() error) (string, string, error) {
+func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int64, file *telegram.DownloadedFile, start func() error, uploadPhoto func(context.Context, int64, []byte, string) (string, string, error)) (string, string, error) {
 	send := func(upload func(context.Context, int64, []byte, string) (string, string, error), data []byte, name string) (string, string, error) {
 		if err := start(); err != nil {
 			return "", "", err
@@ -1136,13 +1143,13 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 	}
 	switch vkUploadMediaType(file.Type, file.Data) {
 	case domain.MediaTypePhoto:
-		return send(s.vkClient.UploadPhoto, file.Data, file.FileName)
+		return send(uploadPhoto, file.Data, file.FileName)
 	case "webp":
 		data, err := webPAsPNG(ctx, file.Data)
 		if err != nil {
 			return "", "", fmt.Errorf("convert WebP image: %w", err)
 		}
-		return send(s.vkClient.UploadPhoto, data, mediaFileName(file.FileName, ".png"))
+		return send(uploadPhoto, data, mediaFileName(file.FileName, ".png"))
 	case domain.MediaTypeVideo:
 		return send(s.vkClient.UploadVideo, file.Data, file.FileName)
 	case domain.MediaTypeTGS:
@@ -1294,10 +1301,14 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				return err
 			}
 		}
+		photoCtx, err := commentPhotoContext(ctx, repo, comment.ID, attachments)
+		if err != nil {
+			return err
+		}
 		for i, part := range parts {
 			if i < len(vkCommentIDs) {
 				id := vkCommentIDs[i]
-				err := s.vkClient.VerifyComment(ctx, post.VKGroupID, vkPostID, id, part.Attachments...)
+				err := s.vkClient.VerifyComment(photoCtx, post.VKGroupID, vkPostID, id, part.Attachments...)
 				if err == nil {
 					continue
 				}
@@ -1330,12 +1341,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			}
 			if i < len(vkCommentIDs) {
 				id := vkCommentIDs[i]
-				if err := s.vkClient.RestoreCommentAttachments(ctx, post.VKGroupID, vkPostID, id, part.Text, part.Text, part.Attachments...); err != nil {
+				if err := s.vkClient.RestoreCommentAttachments(photoCtx, post.VKGroupID, vkPostID, id, part.Text, part.Text, part.Attachments...); err != nil {
 					return fmt.Errorf("restore native attachments in VK comment %d: %w", id, err)
 				}
 				continue
 			}
-			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, vkPostID, comment, part, vkCommentIDs)
+			vkCommentIDs, err = s.createCommentPart(photoCtx, repo, post.VKGroupID, vkPostID, comment, part, vkCommentIDs)
 			if err != nil {
 				return err
 			}
@@ -1394,35 +1405,32 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 		return ids, fmt.Errorf("VK returned invalid or repeated ID %d for comment %d part %d", id, comment.ID, part.PartIndex)
 	}
 
-	// Retry only the read. An inconclusive read must never authorize a second write.
-	verifyCtx, finishVerification := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	var conflict error
+	// Save the write receipt before any independent reads. The next cycle
+	// verifies this exact ID before advancing to the next part or replies.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	updated := append(slices.Clone(ids), id)
+	saveErr := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) })
+	cancel()
+	if saveErr != nil {
+		return ids, fmt.Errorf("VK comment %d acknowledged but local ID could not be saved: %w", id, saveErr)
+	}
+
+	verifyCtx, finishVerification := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer finishVerification()
+	var terminal error
 	err = s.retryOperation(verifyCtx, func() error {
 		err := s.vkClient.VerifyComment(verifyCtx, groupID, postID, id, part.Attachments...)
-		if errors.Is(err, vk.ErrCommentPublicationConflict) {
-			conflict = err
+		if errors.Is(err, vk.ErrCommentPublicationConflict) || errors.Is(err, vk.ErrCommentPhotoUnverified) {
+			terminal = err
 			return nil
 		}
 		return err
 	})
-	finishVerification()
-	err = errors.Join(err, conflict)
-	if errors.Is(err, vk.ErrCommentPublicationConflict) {
-		s.log.Warn("VK comment publication could not be verified", append(fields, "error", err)...)
-		return ids, fmt.Errorf("verify VK comment %d for post %d: %w", id, postID, err)
-	}
-	// Preserve the confirmed write receipt even when the independent read is
-	// inconclusive. The next cycle must verify this ID before advancing.
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	updated := append(ids, id)
-	if saveErr := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) }); saveErr != nil {
-		return ids, fmt.Errorf("VK comment %d acknowledged but local ID could not be saved: %w", id, errors.Join(err, saveErr))
-	}
-	if err != nil {
+	if err = errors.Join(err, terminal); err != nil {
 		s.log.Warn("VK comment publication could not be verified", append(fields, "error", err)...)
 		return updated, fmt.Errorf("verify VK comment %d for post %d: %w", id, postID, err)
 	}
+
 	s.log.Info("VK comment publication verified", fields...)
 	return updated, nil
 }

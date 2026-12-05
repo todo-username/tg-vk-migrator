@@ -120,7 +120,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 			continue
 		}
 		part := parts[i]
-		if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
+		if err := s.vkClient.VerifyCommentTarget(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
 			return fmt.Errorf("verify VK comment %d before round video repair: %w", vkID, err)
 		}
 		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
