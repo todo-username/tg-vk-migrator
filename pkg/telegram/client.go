@@ -464,13 +464,18 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 
 	var result []Comment
 	offsetID := 0
+	rowsRead, exactTotal := 0, 0
 	for {
 		page, err := c.getReplies(ctx, inputPeer(ch), messageID, offsetID, historyBatchSize)
 		if err != nil {
 			return nil, err
 		}
 		modified, ok := page.AsModified()
-		if !ok || len(modified.GetMessages()) == 0 {
+		if !ok {
+			return nil, fmt.Errorf("unexpected getReplies response for message %d: %T", messageID, page)
+		}
+		raw := modified.GetMessages()
+		if len(raw) == 0 {
 			break
 		}
 
@@ -478,18 +483,38 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		if title := authors.channels[ch.ChannelID].Name; title != "" {
 			channelTitle = title
 		}
-		raw := modified.GetMessages()
 		lowest := 0
 		for _, mc := range raw {
-			if lowest == 0 || mc.GetID() < lowest {
-				lowest = mc.GetID()
+			id := mc.GetID()
+			if id <= 0 || (offsetID != 0 && id >= offsetID) {
+				continue
 			}
+			if lowest == 0 || id < lowest {
+				lowest = id
+			}
+			rowsRead++
 			if reply, ok := convertComment(mc, ch.ChannelID, authors); ok {
 				result = append(result, reply)
 			}
 		}
 
-		if len(raw) < historyBatchSize || lowest == offsetID {
+		if lowest == 0 {
+			return nil, fmt.Errorf("getReplies for message %d did not advance past offset %d", messageID, offsetID)
+		}
+		// If any page lacks a matching exact count, read until an empty page.
+		counted, ok := page.(interface {
+			GetCount() int
+			GetInexact() bool
+		})
+		switch {
+		case !ok || counted.GetInexact():
+			exactTotal = 0
+		case offsetID == 0:
+			exactTotal = counted.GetCount()
+		case counted.GetCount() != exactTotal:
+			exactTotal = 0
+		}
+		if exactTotal > 0 && rowsRead == exactTotal {
 			break
 		}
 		offsetID = lowest

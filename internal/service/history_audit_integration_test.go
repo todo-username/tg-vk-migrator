@@ -1,0 +1,288 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/telegram"
+)
+
+func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
+	// Arrange. The snapshot contains IDs, media types and caption positions.
+	// Text and attachment contents are synthetic.
+	tests := []struct {
+		id, captionID, threadID int
+		group                   int64
+		kinds, caption          string
+	}{
+		{id: 3, kinds: "p"},
+		{id: 4, group: 13744893037764066, kinds: "pppppvvvvv", captionID: 11, caption: "Подпись на восьмом элементе"},
+		{id: 718},
+		{id: 719, group: 13769315315432242, kinds: "vvvvvvvvvv", captionID: 728, caption: "Подпись на последнем видео", threadID: 719},
+		{id: 783, group: 13774851562527994, kinds: "vvvvvvvvvv", captionID: 789, caption: "Подпись альбома с пустой веткой", threadID: 783},
+		{id: 2056, kinds: "p", captionID: 2056, caption: "Публикация без обсуждения"},
+		{id: 3884, group: 14144201306735074, kinds: "pp"},
+		{id: 5563, group: 14360258485939818, kinds: "ppppppppvp", captionID: 5563, caption: "Альбом на границе страниц", threadID: 5563},
+	}
+	socket := os.Getenv("TG_VK_TEST_POSTGRES_SOCKET")
+	if socket == "" {
+		t.Skip("requires temporary PostgreSQL socket in TG_VK_TEST_POSTGRES_SOCKET")
+	}
+	if !strings.HasPrefix(socket, filepath.Join(os.TempDir(), "tg-vk-audit-")) || filepath.Clean(socket) != socket ||
+		strings.ContainsAny(socket, " \t\r\n'\\") {
+		t.Fatal("expected a Unix socket directory under a tg-vk-audit-* temporary directory")
+	}
+	ctx := t.Context()
+	dsn := fmt.Sprintf("host=%s port=5432 dbname=tg_vk_audit user=postgres sslmode=disable", socket)
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	var database, addresses string
+	if err := admin.QueryRowContext(ctx, "SELECT current_database(), current_setting('listen_addresses')").Scan(&database, &addresses); err != nil ||
+		database != "tg_vk_audit" || addresses != "" {
+		t.Fatalf("expected isolated Unix-only database, got %q with listen_addresses=%q: %v", database, addresses, err)
+	}
+	// Each test invocation owns its schema. All simulated restarts within
+	// this invocation use it through a fresh connection pool.
+	schema := "history_audit_" + strings.ToLower(rand.Text())
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop test schema: %v", err)
+		}
+	})
+	openDB := func() *sql.DB {
+		t.Helper()
+		db, err := sql.Open("pgx", dsn+" search_path="+schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	db := openDB()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	mapping := domain.ChannelMapping{TelegramChannelID: 1975526356, VKGroupID: 98765}
+	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true}
+	var history []telegram.Message
+	kindByID := make(map[int]string)
+	var wantAttachments [][]string
+	for _, post := range tests {
+		var attachments []string
+		for i := range max(1, len(post.kinds)) {
+			id := post.id + i
+			msg := telegram.Message{MessageID: id, GroupedID: post.group, Date: time.Unix(int64(post.id), 0)}
+			if id == post.captionID {
+				msg.Text = post.caption
+			}
+			if id == 718 {
+				msg.Poll = poll
+				attachments = append(attachments, "poll-98765_718")
+			} else {
+				kind := domain.MediaTypePhoto
+				if post.kinds[i] == 'v' {
+					kind = domain.MediaTypeVideo
+				}
+				kindByID[id] = kind
+				msg.Media = []telegram.Media{{MessageID: id, Type: kind}}
+				attachments = append(attachments, fmt.Sprintf("%s-98765_%d", kind, id))
+			}
+			history = append(history, msg)
+		}
+		wantAttachments = append(wantAttachments, attachments)
+	}
+	lookupErr := errors.New("discussion lookup failed")
+	repliesErr := errors.New("getReplies failed")
+	var historyOffsets, threadsRead, commentPublications []int
+	failLookup, failReplies := true, true
+	uploads, publications := 0, 0
+	tg := &MockTGClient{
+		GetChannelHistoryFunc: func(_ context.Context, _ int64, minID int) ([]telegram.Message, error) {
+			historyOffsets = append(historyOffsets, minID)
+			if minID == 0 {
+				return history, nil
+			}
+			if minID != 5572 {
+				t.Fatalf("checkpoint %d, want last album member 5572", minID)
+			}
+			return nil, nil
+		},
+		GetCommentThreadsFunc: func(_ context.Context, _ int64, ids []int) (map[int]telegram.CommentThread, error) {
+			for _, post := range tests {
+				if post.id != ids[0] {
+					continue
+				}
+				if len(ids) != max(1, len(post.kinds)) {
+					t.Fatalf("post %d discussion lookup: %v", post.id, ids)
+				}
+				for i, id := range ids {
+					if id != post.id+i {
+						t.Fatalf("post %d discussion lookup order: %v", post.id, ids)
+					}
+				}
+				switch post.threadID {
+				case 0:
+					return nil, nil
+				case 719:
+					if failLookup {
+						failLookup = false
+						return nil, lookupErr
+					}
+					return map[int]telegram.CommentThread{719: {MessageID: 719, ReplyCount: 3, LastReplyID: 32}}, nil
+				default:
+					return map[int]telegram.CommentThread{post.threadID: {MessageID: post.threadID}}, nil
+				}
+			}
+			t.Fatalf("unexpected discussion lookup %v", ids)
+			return nil, nil
+		},
+		GetCommentsFunc: func(_ context.Context, _ int64, id int) ([]telegram.Comment, error) {
+			threadsRead = append(threadsRead, id)
+			switch id {
+			case 783, 5563:
+				return nil, nil
+			case 719:
+				if failReplies {
+					failReplies = false
+					return nil, repliesErr
+				}
+				return []telegram.Comment{
+					{Message: telegram.Message{MessageID: 13, Date: time.Unix(13, 0), Text: "13"}},
+					{Message: telegram.Message{MessageID: 31, Date: time.Unix(31, 0), Text: "31"}},
+					{Message: telegram.Message{MessageID: 32, Date: time.Unix(32, 0), Text: "32"}},
+				}, nil
+			default:
+				t.Fatalf("getReplies on a post without a branch: %d", id)
+				return nil, nil
+			}
+		},
+		DownloadMediaFunc: func(_ context.Context, _ int64, id, index int, _ int64) (*telegram.DownloadedFile, error) {
+			if kindByID[id] == "" || index != 0 {
+				t.Fatalf("unexpected download %d/%d", id, index)
+			}
+			return &telegram.DownloadedFile{Type: kindByID[id], Data: []byte(fmt.Sprint(id))}, nil
+		},
+	}
+	upload := func(kind string) func(context.Context, int64, []byte, string) (string, string, error) {
+		return func(_ context.Context, groupID int64, data []byte, _ string) (string, string, error) {
+			uploads++
+			return kind, fmt.Sprintf("-%d_%s", groupID, data), nil
+		}
+	}
+	vkClient := &MockVKClient{
+		UploadPhotoFunc: upload(domain.MediaTypePhoto),
+		UploadVideoFunc: upload(domain.MediaTypeVideo),
+		CreatePollFunc: func(_ context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
+			if groupID != mapping.VKGroupID || question != poll.Question || !slices.Equal(options, poll.Options) || multiple || !anonymous || endDate != 0 {
+				t.Fatalf("unexpected poll request: %d, %q, %v, %v, %v, %d", groupID, question, options, multiple, anonymous, endDate)
+			}
+			return "poll-98765_718", nil
+		},
+		CreatePostFunc: func(_ context.Context, groupID int64, caption string, attachments []string, guid string, carousel bool) (int64, error) {
+			if publications >= len(tests) {
+				t.Fatal("unexpected repeat wall publication")
+			}
+			i := publications
+			post, wantCaption := tests[i], tests[i].caption
+			if post.id == 718 {
+				wantCaption = "Опрос"
+			}
+			if groupID != mapping.VKGroupID || guid == "" || carousel || caption != wantCaption ||
+				!slices.Equal(attachments, wantAttachments[i]) {
+				t.Fatalf("wall post %d: caption %q, attachments %v, group %d, guid %q, carousel %v", post.id, caption, attachments, groupID, guid, carousel)
+			}
+			publications++
+			return int64(post.id + 10000), nil
+		},
+		CreateCommentFunc: func(_ context.Context, groupID, postID, _ int64, comment, guid string, _ ...string) (int64, error) {
+			if groupID != mapping.VKGroupID || postID != 10719 || guid == "" {
+				t.Fatalf("unexpected comment on %d/%d, guid %q", groupID, postID, guid)
+			}
+			var id int
+			if _, err := fmt.Sscan(comment, &id); err != nil {
+				t.Fatalf("unexpected comment body %q: %v", comment, err)
+			}
+			commentPublications = append(commentPublications, id)
+			return int64(id + 20000), nil
+		},
+	}
+	newService := func(db *sql.DB) *MigrationService {
+		return &MigrationService{tgClient: tg, vkClient: vkClient, postRepo: repository.NewPostRepository(db),
+			mediaRepo: repository.NewMediaRepository(db), commentRepo: repository.NewCommentRepository(db),
+			cfg: &config.Config{BatchSize: 20, RetryMaxAttempts: 3}, log: nopLogger{}}
+	}
+
+	// Act and assert after each failure, then restart with fresh repositories and connections.
+	for _, wantErr := range []error{lookupErr, repliesErr} {
+		s := newService(db)
+		if err := s.MigrateChannel(ctx, mapping); !errors.Is(err, wantErr) {
+			t.Fatalf("MigrateChannel error = %v, want %v", err, wantErr)
+		}
+		post, err := s.postRepo.GetByTelegramMessage(ctx, mapping.TelegramChannelID, mapping.VKGroupID, 719)
+		if err != nil || post.Status != domain.StatusFailed || post.VKPostID != 10719 || publications != 4 || uploads != 21 {
+			t.Fatalf("after %v: post %+v, publications %d, uploads %d, error %v", wantErr, post, publications, uploads, err)
+		}
+		_ = db.Close()
+		db = openDB()
+	}
+	s := newService(db)
+	if err := s.MigrateChannel(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range tests {
+		post, err := s.postRepo.GetByTelegramMessage(ctx, mapping.TelegramChannelID, mapping.VKGroupID, want.id)
+		if err != nil || post.Status != domain.StatusCompleted || post.VKPostID != int64(want.id+10000) || post.MediaCount != len(want.kinds) {
+			t.Fatalf("post %d did not complete as expected: %+v, %v", want.id, post, err)
+		}
+	}
+	album, err := s.postRepo.GetByTelegramMessage(ctx, mapping.TelegramChannelID, mapping.VKGroupID, 719)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments, err := s.commentRepo.GetAllByPostID(ctx, album.ID)
+	if err != nil || len(comments) != 3 {
+		t.Fatalf("stored comments: %d, error %v", len(comments), err)
+	}
+	for i, id := range []int{13, 31, 32} {
+		comment := comments[i]
+		if comment.TelegramMessageID != id || comment.Status != domain.StatusCompleted ||
+			!slices.Equal(comment.VKCommentIDs, []int64{int64(id + 20000)}) {
+			t.Fatalf("stored comment %d: %+v", id, comment)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := newService(openDB()).MigrateChannel(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	if publications != len(tests) || uploads != len(kindByID) ||
+		!slices.Equal(commentPublications, []int{13, 31, 32}) ||
+		!slices.Equal(threadsRead, []int{719, 719, 783, 5563}) ||
+		!slices.Equal(historyOffsets, []int{0, 5572, 5572, 5572}) {
+		t.Fatalf("publications %d, uploads %d, comments %v, threads %v, checkpoints %v",
+			publications, uploads, commentPublications, threadsRead, historyOffsets)
+	}
+}
