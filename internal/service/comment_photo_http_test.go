@@ -40,21 +40,22 @@ func (r *photoPublicationRepo) CommentPhotoReceipts(context.Context, int64) (map
 
 func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name, expected                                                                   string
-		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile bool
+		name, expected                                                                                  string
+		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile, sameThumbnail bool
 	}{
 		{name: "wall CDN exact bytes", sameFile: true},
 		{name: "wall CDN exact raster"},
 		{name: "individual access keys", sourceLookup: true, copyLookup: true},
-		{name: "resized largest with exact smaller rendition", resized: true, smallerVariant: true},
+		{name: "resized largest with exact smaller rendition", resized: true, smallerVariant: true, expected: "unverified"},
 		{name: "resize without exact rendition", resized: true, expected: "unverified"},
 		{name: "foreign image with same dimensions", substituted: true, expected: "unverified"},
+		{name: "foreign image with identical thumbnail", substituted: true, sameThumbnail: true, expected: "unverified"},
 		{name: "legacy source access error 200", legacy: true, expected: "unverified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pngImage := func(width int, pixel uint8, compression png.CompressionLevel) []byte {
 				t.Helper()
-				img := image.NewRGBA(image.Rect(0, 0, width, 16))
+				img := image.NewRGBA(image.Rect(0, 0, width, 512))
 				img.SetRGBA(0, 0, color.RGBA{R: pixel, A: 255})
 				var out bytes.Buffer
 				encoder := png.Encoder{CompressionLevel: compression}
@@ -63,11 +64,11 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				}
 				return out.Bytes()
 			}
-			input := pngImage(32, 90, png.BestSpeed)
-			reference := pngImage(16, 40, png.NoCompression)
-			width, pixel := 16, uint8(40)
+			input := pngImage(1600, 90, png.BestSpeed)
+			reference := pngImage(1200, 40, png.NoCompression)
+			width, pixel := 1200, uint8(40)
 			if tc.resized {
-				width = 12
+				width = 1300
 			}
 			if tc.substituted {
 				pixel = 50
@@ -95,14 +96,17 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			download := &videoCommentDownload{file: telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: "input.png", Data: input}}
 			uploadCount, writes, reads, denied, keyed := 0, 0, 0, 0, 0
 			rendition := func(path string, width int) string {
-				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":16}`, path, width)
+				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":512}`, path, width)
 			}
-			sourceSizes := rendition("reference", 16)
+			sourceSizes := rendition("reference", 1200)
 			copySizes := rendition("copied", width)
+			if tc.sameThumbnail {
+				copySizes += "," + rendition("thumbnail", 4)
+				sourceSizes += "," + rendition("thumbnail", 4)
+			}
 			if tc.smallerVariant {
-				// VK can publish the same rendition alongside a differently
-				// processed variant. Its type and position are irrelevant.
-				copySizes += "," + rendition("unchanged", 16)
+				// A smaller match cannot override the largest published raster.
+				copySizes += "," + rendition("unchanged", 1200)
 			}
 			log := &audioUploadLog{}
 			transport := http.DefaultTransport
@@ -137,6 +141,8 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 					fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"access_key":"source_key","sizes":[%s]}]}`, sizes)
 				case "/reference", "/unchanged":
 					w.Write(reference)
+				case "/thumbnail":
+					w.Write(pngImage(4, 1, png.BestSpeed))
 				case "/copied":
 					w.Write(copied)
 				case "/method/photos.getById":
@@ -169,7 +175,7 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 						want += "_source_key"
 						receipt := repo.receipts[source]
 						if repo.slot != "55:0" || receipt.AccessKey != "source_key" || receipt.Upload.FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(input)) ||
-							receipt.Upload.RasterV1 == "" || len(receipt.Renditions) != 1 || receipt.Upload == receipt.Renditions[0] {
+							receipt.Upload.RasterV2 == "" || len(receipt.FullSize) == 0 || receipt.Upload == receipt.FullSize[0] {
 							t.Fatal("publication started without persisted upload and VK evidence")
 						}
 					}

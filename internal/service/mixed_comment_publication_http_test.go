@@ -91,7 +91,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						if !ok || r.Header.Get("Authorization") != "" {
 							t.Fatalf("unexpected CDN request for %q", key)
 						}
-						img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+						img := image.NewRGBA(image.Rect(0, 0, 1024, 512))
 						img.SetRGBA(0, 0, color.RGBA{R: pixel, A: 255})
 						w.Header().Set("Content-Type", "image/png")
 						if err := png.Encode(w, img); err != nil {
@@ -131,7 +131,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 							fields := publicationAttachments(t, "photo"+key)[0]["photo"].(map[string]int)
 							photos = append(photos, map[string]any{"owner_id": fields["owner_id"], "id": fields["id"],
 								"sizes": []map[string]any{{"url": "https://sun9-1.userapi.com/" + key,
-									"width": 2, "height": 2, "type": "w"}}})
+									"width": 1024, "height": 512, "type": "w"}}})
 						}
 						slices.Reverse(photos)
 						respond(photos)

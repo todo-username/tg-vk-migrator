@@ -377,7 +377,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 			t.Fatalf("unsaved upload=%v", err)
 		}
 		want := domain.CommentPhotoReceipt{AccessKey: "fixture", Upload: domain.PhotoFingerprint{FileSHA256: "upload"},
-			Renditions: []domain.PhotoFingerprint{{FileSHA256: "file", RasterV1: "rgba"}}}
+			FullSize: []domain.PhotoFingerprint{{FileSHA256: "file", RasterV2: "rgba"}}}
 		for i := 0; i < 2; i++ {
 			if err := repo.SaveCommentPhotoUpload(ctx, id, "961:0", "photo7_18", want); err != nil {
 				t.Fatal(err)
@@ -392,7 +392,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 		receipts, err := repo.CommentPhotoReceipts(ctx, id)
 		got := receipts["photo7_18"]
 		if err != nil || len(receipts) != 1 || got.AccessKey != want.AccessKey || got.Upload != want.Upload ||
-			!slices.Equal(got.Renditions, want.Renditions) {
+			!slices.Equal(got.FullSize, want.FullSize) {
 			t.Fatalf("photo receipt did not survive reload: %v", err)
 		}
 		if err := repo.CheckCommentMediaUploads(ctx, id); err != nil {
