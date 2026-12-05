@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/SevereCloud/vksdk/v3/object"
@@ -236,6 +239,44 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 		return object.WallWallComment{}, fmt.Errorf("VK did not confirm comment %d in post %d", commentID, postID)
 	}
 	return object.WallWallComment{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
+}
+
+type verifiedReplyParentKey struct{}
+
+type verifiedReplyParent struct {
+	id int64
+	at time.Time
+}
+
+// WithVerifiedReplyParent allows a short retry window for a reply to the
+// canonical parent just published and verified by this migration pass.
+func WithVerifiedReplyParent(ctx context.Context, id int64, verifiedAt time.Time) context.Context {
+	return context.WithValue(ctx, verifiedReplyParentKey{}, verifiedReplyParent{id: id, at: verifiedAt})
+}
+
+func (p verifiedReplyParent) recent() bool {
+	age := time.Since(p.at)
+	return p.id > 0 && age >= 0 && age < 15*time.Second
+}
+
+// Only the reply field may be implicated. Inspect error_msg, never the
+// request_params echoed by VK, which include fields from successful requests.
+func replyParentParameterError(err *api.Error) bool {
+	if err.Code != api.ErrParam {
+		return false
+	}
+	fields := strings.FieldsFunc(strings.ToLower(err.Message), func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if !slices.Contains(fields, "reply_to_comment") {
+		return false
+	}
+	for _, name := range []string{"owner_id", "post_id", "from_group", "guid", "attachments", "message"} {
+		if slices.Contains(fields, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // commentAPIError uses only trusted descriptions and known field names. VK can

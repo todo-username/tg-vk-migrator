@@ -83,6 +83,7 @@ func publicationPreflightError(method string, err error) error {
 }
 
 func (c *Client) request(method string, params ...api.Params) (api.Response, error) {
+	const maxRateLimitRetries = 4
 	ctx := context.Background()
 	for _, param := range params {
 		if requestCtx, ok := param[":context"].(context.Context); ok {
@@ -96,13 +97,23 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	last := params[len(params)-1]
 	var resp api.Response
 	refreshed := false
+	parent, _ := ctx.Value(verifiedReplyParentKey{}).(verifiedReplyParent)
+	replyID, _ := params[0]["reply_to_comment"].(int)
+	guid, _ := params[0]["guid"].(string)
+	canRetryReply := method == "wall.createComment" && guid != "" && replyID > 0 && int64(replyID) == parent.id
+	replyRetries := 0
+	retryingReply := false
 	for attempt := 0; ; attempt++ {
 		if err := c.rateLimiter.Wait(ctx); err != nil {
-			if attempt == 0 {
+			if attempt == 0 || retryingReply {
 				err = publicationPreflightError(method, err)
 			}
 			return resp, err
 		}
+		if retryingReply && !parent.recent() {
+			return resp, err
+		}
+		retryingReply = false
 		last["access_token"] = token
 		resp, err = c.api.DefaultHandler(method, params...)
 		var httpLimit *httpRateLimitError
@@ -147,16 +158,32 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		if c.pollProbe {
 			return resp, err
 		}
+		// Share the existing request-loop budget with rate-limit retries.
+		// Once a request has an unknown outcome, no branch below retries it.
+		retryingReply = canRetryReply && replyRetries < 3 && attempt < maxRateLimitRetries &&
+			parent.recent() && responseErr != nil && replyParentParameterError(responseErr)
+		if retryingReply {
+			delay := time.Second << replyRetries
+			replyRetries++
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return resp, publicationPreflightError(method, ctx.Err())
+			case <-timer.C:
+				continue
+			}
+		}
 		if !isHTTPRateLimit && !errors.Is(err, api.ErrTooMany) && !errors.Is(err, api.ErrFlood) {
 			return resp, err
 		}
-		delay := time.Second << min(attempt, 4)
+		delay := time.Second << min(attempt, maxRateLimitRetries)
 		if isHTTPRateLimit {
 			delay = max(delay, httpLimit.retryAfter)
 		}
 		c.rateLimiter.Pause(delay)
 		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
-		if attempt >= 4 {
+		if attempt >= maxRateLimitRetries {
 			return resp, err
 		}
 	}

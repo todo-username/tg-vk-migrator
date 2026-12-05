@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
@@ -21,10 +22,11 @@ import (
 )
 
 func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
-	for _, mode := range []string{"exact IDs", "VK photo copies", "foreign photo"} {
+	for _, mode := range []string{"exact IDs", "VK photo copies", "foreign photo", "reply visibility", "reply receipt lost", "reply rejected"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const groupID, postID = 243774281, 583
+				usePhotoCopies := mode == "VK photo copies" || mode == "foreign photo"
 				album := &domain.Comment{ID: 2, TelegramMessageID: 205, TelegramMediaThreadID: 100,
 					TelegramAlbumIDs: []int{205, 206, 207, 208, 209}, TelegramHeader: "Author", Text: "Caption",
 					VKAttachment: "photo1099472842_456244480,photo1099472842_456244481,photo1099472842_456244482,photo1099472842_456244483,video-243774281_456239302"}
@@ -81,6 +83,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 				}
 				published := make(map[string]part)
 				var creates, reads []string
+				replyRejections := 0
 				visible := false
 				transport := http.DefaultTransport
 				defer func() { http.DefaultTransport = transport }()
@@ -115,12 +118,28 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 								t.Errorf("part %s %s = %q, want %q", part.id, key, got, expected)
 							}
 						}
+						rejectReply := mode == "reply rejected" ||
+							(mode == "reply visibility" || mode == "reply receipt lost") && replyRejections == 0
+						if part.id == "589" && rejectReply {
+							if !slices.Contains(reads, "588") || album.Status != domain.StatusCompleted {
+								t.Fatal("reply attempted before the last album part was verified and completed")
+							}
+							replyRejections++
+							publicationJSON(t, w, map[string]any{"error": map[string]any{
+								"error_code": 100, "error_msg": "invalid reply_to_comment",
+							}})
+							return
+						}
 						creates = append(creates, part.id)
 						published[part.id] = part
 						id, _ := strconv.Atoi(part.id)
+						if mode == "reply receipt lost" && part.id == "589" {
+							respond(map[string]int{})
+							return
+						}
 						respond(map[string]int{"comment_id": id})
 					case "/method/photos.getById":
-						if mode == "exact IDs" || r.FormValue("photo_sizes") != "1" {
+						if !usePhotoCopies || r.FormValue("photo_sizes") != "1" {
 							t.Fatalf("unexpected photo lookup: %v", r.Form)
 						}
 						var photos []map[string]any
@@ -145,7 +164,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						media := part.media
 						if id == "586" && !visible {
 							media = ""
-						} else if mode != "exact IDs" {
+						} else if usePhotoCopies {
 							slots := strings.Split(media, ",")
 							for i, att := range slots {
 								if copyID, ok := copies[att]; ok {
@@ -205,6 +224,33 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						!slices.Equal(creates, []string{"586"}) || !slices.Equal(reads, []string{"586"}) ||
 						album.Status == domain.StatusCompleted {
 						t.Fatalf("foreign attachment: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
+					}
+					return
+				}
+				if mode == "reply rejected" {
+					wantCreates := []string{"586", "587", "588"}
+					if !errors.Is(err, api.ErrParam) || replyRejections != 4 ||
+						reply.VKPublicationPending || len(reply.VKCommentIDs) != 0 ||
+						reply.Status == domain.StatusCompleted ||
+						!slices.Equal(creates, wantCreates) || !slices.Equal(reads, wantCreates) {
+						t.Fatalf("exhausted reply: err=%v rejections=%d creates=%v reads=%v reply=%+v",
+							err, replyRejections, creates, reads, reply)
+					}
+					return
+				}
+				if mode == "reply receipt lost" {
+					wantCreates := []string{"586", "587", "588", "589"}
+					if err == nil || !strings.Contains(err.Error(), "no published comment ID") ||
+						!reply.VKPublicationPending || len(reply.VKCommentIDs) != 0 ||
+						!slices.Equal(creates, wantCreates) || !slices.Equal(reads, wantCreates[:3]) {
+						t.Fatalf("lost reply receipt: err=%v creates=%v reads=%v reply=%+v", err, creates, reads, reply)
+					}
+
+					err = run()
+
+					if err == nil || !strings.Contains(err.Error(), "unresolved VK publication") ||
+						!reply.VKPublicationPending || !slices.Equal(creates, wantCreates) {
+						t.Fatalf("restart after unknown reply: err=%v creates=%v reply=%+v", err, creates, reply)
 					}
 					return
 				}

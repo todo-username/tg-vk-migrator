@@ -1214,6 +1214,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		return err
 	}
 	legacyThreads := make(map[int]map[int]telegram.Comment)
+	verifiedParents := make(map[int64]time.Time)
 	for _, comment := range comments {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1305,6 +1306,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		if err != nil {
 			return err
 		}
+		if verifiedAt, ok := verifiedParents[replyToVKID]; ok {
+			photoCtx = vk.WithVerifiedReplyParent(photoCtx, replyToVKID, verifiedAt)
+		}
+		var lastPartVerifiedAt time.Time
 		for i, part := range parts {
 			if i < len(vkCommentIDs) {
 				id := vkCommentIDs[i]
@@ -1350,6 +1355,9 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			if err != nil {
 				return err
 			}
+			if i == len(parts)-1 {
+				lastPartVerifiedAt = time.Now()
+			}
 		}
 
 		var edit *domain.PostLinkEdit
@@ -1358,6 +1366,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		}
 		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentIDs[0], edit, vkCommentIDs); err != nil {
 			return fmt.Errorf("save published VK comment %d: %w", vkCommentIDs[0], err)
+		}
+
+		if !lastPartVerifiedAt.IsZero() {
+			verifiedParents[vkCommentIDs[len(vkCommentIDs)-1]] = lastPartVerifiedAt
 		}
 
 		s.log.Info("Comment migrated",
