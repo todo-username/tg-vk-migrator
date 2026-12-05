@@ -851,8 +851,8 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		s.log.Error("Failed to migrate post",
 			"post_id", post.ID,
 			"telegram_message_id", post.TelegramMessageID,
-			"attempt", post.RetryCount+1,
-			"max_attempts", s.cfg.RetryMaxAttempts,
+			"post_failure_count", post.RetryCount+1,
+			"cooldown_threshold", s.cfg.RetryMaxAttempts,
 			"error", err)
 		return err
 	}
@@ -922,13 +922,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if expected > vkMaxAttachments {
 		return 0, nil, fmt.Errorf("post has %d attachments; VK allows %d", expected, vkMaxAttachments)
 	}
-	var attachments []string
-	var audioOnly bool
-	err := s.retryOperation(ctx, func() error {
-		var err error
-		attachments, audioOnly, err = s.processMedia(ctx, post)
-		return err
-	})
+	attachments, audioOnly, err := s.processMedia(ctx, post)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to process media: %w", err)
 	}
@@ -1034,53 +1028,66 @@ func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post
 }
 
 func (s *MigrationService) retryOperation(ctx context.Context, operation func() error) error {
-	maxAttempts := s.cfg.RetryMaxAttempts
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
+	return s.newRetryOperation(ctx, nil)(operation)
+}
+
+// newRetryOperation owns one retry budget. Media preparation shares it with
+// uploads so an upload can retry while its source is still in memory.
+func (s *MigrationService) newRetryOperation(ctx context.Context, stop func(error) bool) func(func() error) error {
+	maxAttempts := max(1, s.cfg.RetryMaxAttempts)
 	delay := time.Duration(s.cfg.RetryInitialDelay) * time.Second
+	attempt := 1
+	return func(operation func() error) error {
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			err := operation()
+			if err == nil || errors.Is(err, errMediaUploadIDNotSaved) || errors.Is(err, repository.ErrVKUploadPending) {
+				return err
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if attempt > maxAttempts || stop != nil && stop(err) {
+				return err
+			}
+			if attempt == maxAttempts {
+				attempt++
+				return fmt.Errorf("max retry attempts reached: %w", err)
+			}
+			s.log.Warn("Operation failed, retrying",
+				"attempt", attempt,
+				"max_attempts", maxAttempts,
+				"delay", delay.String(),
+				"error", err)
 
-	var err error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err = operation(); err == nil {
-			return nil
-		}
-		if errors.Is(err, errMediaUploadIDNotSaved) || errors.Is(err, repository.ErrVKUploadPending) {
-			return err
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if attempt == maxAttempts {
-			break
-		}
-
-		s.log.Warn("Operation failed, retrying",
-			"attempt", attempt,
-			"max_attempts", maxAttempts,
-			"delay", delay.String(),
-			"error", err)
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
-		delay *= 2 // Exponential backoff
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+			attempt++
+			delay = min(2*delay, 30*time.Second)
 		}
 	}
-
-	return fmt.Errorf("max retry attempts reached: %w", err)
 }
 
 // processMedia загружает все медиа поста в VK. Уже загруженные медиа переиспользуются.
 // Если хотя бы одно медиа не загрузилось — возвращается ошибка, чтобы пост не ушёл без вложений.
 func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) ([]string, bool, error) {
+	retry := s.newRetryOperation(ctx, permanentMediaError)
+	var attachments []string
+	var audioOnly bool
+	err := retry(func() error {
+		var err error
+		attachments, audioOnly, err = s.processMediaOnce(ctx, post, retry)
+		return err
+	})
+	return attachments, audioOnly, err
+}
+
+func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Post, retry func(func() error) error) ([]string, bool, error) {
 	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to get media: %w", err)
@@ -1107,24 +1114,23 @@ func (s *MigrationService) processMedia(ctx context.Context, post *domain.Post) 
 			return nil, false, err
 		}
 		audioOnly = audioOnly && file.Type == domain.MediaTypeAudio
-		if isTelegramAnimation(file.Type) {
-			vkAttachment, err := s.uploadWallAnimation(ctx, post, media, file)
-			if err != nil {
-				return nil, false, fmt.Errorf("upload animation %d: %w", media.ID, err)
+		var attachment string
+		if err := retry(func() error {
+			if isTelegramAnimation(file.Type) {
+				var err error
+				attachment, err = s.uploadWallAnimation(ctx, post, media, file)
+				return err
 			}
-			attachments = append(attachments, vkAttachment)
-			continue
-		}
-		vkAttachmentType, vkAttachmentID, err := s.savePostMedia(ctx, post, media, file)
-		if err != nil {
+			kind, id, err := s.savePostMedia(ctx, post, media, file)
+			if err == nil {
+				attachment = kind + id
+				s.log.Info("Media uploaded", "media_id", media.ID, "vk_attachment_type", kind)
+			}
+			return err
+		}); err != nil {
 			return nil, false, fmt.Errorf("upload media %d (%s) to VK: %w", media.ID, media.TelegramFileType, err)
 		}
-
-		attachments = append(attachments, vkAttachmentType+vkAttachmentID)
-
-		s.log.Info("Media uploaded",
-			"media_id", media.ID,
-			"vk_attachment_type", vkAttachmentType)
+		attachments = append(attachments, attachment)
 	}
 
 	return attachments, audioOnly, nil
@@ -1272,12 +1278,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		}
 
 		firstUpload := comment.VKAttachment == ""
-		var attachments []string
-		err = s.retryOperation(ctx, func() error {
-			var err error
-			attachments, err = s.commentAttachments(ctx, repo, post, comment)
-			return err
-		})
+		attachments, err := s.commentAttachments(ctx, repo, post, comment)
 		if err != nil {
 			failure := fmt.Errorf("prepare comment %d: %w", comment.ID, err)
 			if errors.Is(err, repository.ErrVKUploadPending) {
@@ -1471,6 +1472,17 @@ func checkCommentChronology(ctx context.Context, repo commentRepository, postID 
 }
 
 func (s *MigrationService) commentAttachments(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment) ([]string, error) {
+	retry := s.newRetryOperation(ctx, permanentMediaError)
+	var attachments []string
+	err := retry(func() error {
+		var err error
+		attachments, err = s.commentAttachmentsOnce(ctx, repo, post, comment, retry)
+		return err
+	})
+	return attachments, err
+}
+
+func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment, retry func(func() error) error) ([]string, error) {
 	if comment.TelegramMediaThreadID == 0 {
 		return nil, nil
 	}
@@ -1496,8 +1508,12 @@ func (s *MigrationService) commentAttachments(ctx context.Context, repo commentR
 			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(file *telegram.DownloadedFile) error {
 				slot := fmt.Sprintf("%d:%d", id, mediaIndex)
 				mediaIndex++
-				attachment, err := s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, file)
-				if err != nil {
+				var attachment string
+				if err := retry(func() error {
+					var err error
+					attachment, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, file)
+					return err
+				}); err != nil {
 					return fmt.Errorf("upload comment media (%s): %w", file.Type, err)
 				}
 				attachments = append(attachments, attachment)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
@@ -68,6 +69,14 @@ func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() 
 func uploadRejected(err error) bool {
 	var gifRejected *vk.GIFRejection
 	return errors.As(err, &gifRejected) || errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
+}
+
+// A fresh upload URL can recover a transfer failure. Explicit VK input and
+// access rejections require a change outside the immediate retry loop.
+func permanentMediaError(err error) bool {
+	return errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
+		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrPermission) ||
+		errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
 // commentMediaAttachment reuses the saved VK attachment even if composing or

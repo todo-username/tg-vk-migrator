@@ -131,7 +131,7 @@ func TestAudioCommentMP4UploadAndRecoveryOverHTTP(t *testing.T) {
 				return &domain.Comment{ID: 345, TelegramMessageID: 38, TelegramMediaThreadID: 40, VKAttachment: savedAttachment}
 			}
 			attachments, err := newService().commentAttachments(ctx, state, post, newComment())
-			resumed, resumeErr := newService().commentAttachments(ctx, state, post, newComment())
+			resumed, resumeErr := newService().commentAttachments(t.Context(), state, post, newComment())
 			if stall {
 				if !errors.Is(err, repository.ErrVKUploadPending) || !errors.Is(resumeErr, repository.ErrVKUploadPending) || transfers.Load() != 0 {
 					t.Fatalf("ambiguous upload: error=%v resume=%v transfers=%d", err, resumeErr, transfers.Load())
