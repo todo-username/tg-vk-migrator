@@ -42,48 +42,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		{id: 4884, group: 13000000000000104, kinds: "pp"},
 		{id: 6563, group: 13000000000000105, kinds: "ppppppppvp", captionID: 6563, caption: "Альбом на границе страниц", threadID: 6563},
 	}
-	socket := os.Getenv("TG_VK_TEST_POSTGRES_SOCKET")
-	if socket == "" {
-		t.Skip("requires temporary PostgreSQL socket in TG_VK_TEST_POSTGRES_SOCKET")
-	}
-	if !strings.HasPrefix(socket, filepath.Join(os.TempDir(), "tg-vk-audit-")) || filepath.Clean(socket) != socket ||
-		strings.ContainsAny(socket, " \t\r\n'\\") {
-		t.Fatal("expected a Unix socket directory under a tg-vk-audit-* temporary directory")
-	}
 	ctx := t.Context()
-	dsn := fmt.Sprintf("host=%s port=5432 dbname=tg_vk_audit user=postgres sslmode=disable", socket)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	var database, addresses string
-	if err := admin.QueryRowContext(ctx, "SELECT current_database(), current_setting('listen_addresses')").Scan(&database, &addresses); err != nil ||
-		database != "tg_vk_audit" || addresses != "" {
-		t.Fatalf("expected isolated Unix-only database, got %q with listen_addresses=%q: %v", database, addresses, err)
-	}
-	// У каждого запуска теста своя схема. Каждый имитируемый перезапуск подключается к ней через
-	// новый пул.
-	schema := "history_audit_" + strings.ToLower(rand.Text())
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
-			t.Errorf("drop test schema: %v", err)
-		}
-	})
-	openDB := func() *sql.DB {
-		t.Helper()
-		db, err := sql.Open("pgx", dsn+" search_path="+schema)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		return db
-	}
+	openDB := openIsolatedAuditDB(t)
 	db := openDB()
 	if err := repository.RunMigrations(db); err != nil {
 		t.Fatal(err)
@@ -410,4 +370,51 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			t.Fatalf("blocked queue error=%v, history calls=%d, wall publications=%d", err, len(historyOffsets), publications)
 		}
 	})
+}
+
+func openIsolatedAuditDB(t *testing.T) func() *sql.DB {
+	t.Helper()
+	socket := os.Getenv("TG_VK_TEST_POSTGRES_SOCKET")
+	if socket == "" {
+		t.Skip("requires temporary PostgreSQL socket in TG_VK_TEST_POSTGRES_SOCKET")
+	}
+	if !strings.HasPrefix(socket, filepath.Join(os.TempDir(), "tg-vk-audit-")) || filepath.Clean(socket) != socket ||
+		strings.ContainsAny(socket, " \t\r\n'\\") {
+		t.Fatal("expected a Unix socket directory under a tg-vk-audit-* temporary directory")
+	}
+	ctx := t.Context()
+	dsn := fmt.Sprintf("host=%s port=5432 dbname=tg_vk_audit user=postgres sslmode=disable", socket)
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	var database, addresses string
+	if err := admin.QueryRowContext(ctx, "SELECT current_database(), current_setting('listen_addresses')").Scan(&database, &addresses); err != nil ||
+		database != "tg_vk_audit" || addresses != "" {
+		t.Fatalf("expected isolated Unix-only database, got %q with listen_addresses=%q: %v", database, addresses, err)
+	}
+	// У каждого запуска теста своя схема. Каждый имитируемый перезапуск подключается к ней через
+	// новый пул.
+	schema := "history_audit_" + strings.ToLower(rand.Text())
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop test schema: %v", err)
+		}
+	})
+	openDB := func() *sql.DB {
+		t.Helper()
+		db, err := sql.Open("pgx", dsn+" search_path="+schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		return db
+	}
+	return openDB
 }
