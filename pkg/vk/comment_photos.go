@@ -100,6 +100,10 @@ func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object
 // minimum excludes preview-only responses while allowing panoramas and tall
 // photos whose full-size rendition has a short edge below 512 pixels.
 func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
+	return largestPhotoRenditions(photo, 1024)
+}
+
+func largestPhotoRenditions(photo object.PhotosPhoto, minLongEdge float64) []object.BaseImage {
 	var best []object.BaseImage
 	var area float64
 	add := func(r object.BaseImage) {
@@ -111,7 +115,7 @@ func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
 			area = size
 			best = best[:0]
 		}
-		if size == area && max(r.Width, r.Height) >= 1024 && r.URL != "" && len(best) < 2 &&
+		if size == area && max(r.Width, r.Height) >= minLongEdge && r.URL != "" && len(best) < 2 &&
 			!slices.ContainsFunc(best, func(b object.BaseImage) bool { return b.URL == r.URL }) {
 			best = append(best, r)
 		}
@@ -156,10 +160,12 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	refs := make([][]domain.PhotoFingerprint, len(positions))
+	uploads := make([][]domain.PhotoFingerprint, len(positions))
 	receipts := commentPhotoReceipts(ctx)
 	for i, pos := range positions {
 		id := commentAttachmentIdentity(expected[pos])
 		receipt := receipts[id]
+		uploads[i] = []domain.PhotoFingerprint{receipt.Upload}
 		refs[i] = append(slices.Clone(receipt.FullSize), receipt.Upload)
 		if len(receipt.FullSize) == 0 {
 			key := receipt.AccessKey
@@ -178,16 +184,26 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		renditions := fullSizeRenditions(photo)
 		if len(renditions) == 0 {
 			if fetched, ok := c.lookupCommentPhoto(ctx, photo.ToAttachment(), photo.AccessKey); ok {
-				renditions = fullSizeRenditions(fetched)
+				photo = fetched
+				renditions = fullSizeRenditions(photo)
+			}
+		}
+		references := refs
+		if len(renditions) == 0 {
+			// A small rendition can prove identity only against the exact
+			// upload. Matching two CDN renditions could match thumbnails.
+			references = uploads
+			if uploads[i][0] != (domain.PhotoFingerprint{}) {
+				renditions = largestPhotoRenditions(photo, 0)
 			}
 		}
 		actual := c.photoFingerprints(ctx, renditions)
-		if !fingerprintsMatch(refs[i], actual) {
+		if !fingerprintsMatch(references[i], actual) {
 			return fmt.Errorf("%w: comment %d has unexpected attachments or no exact photo evidence at position %d",
 				ErrCommentPhotoUnverified, item.ID, positions[i]+1)
 		}
-		for j := range refs {
-			if j != i && fingerprintsMatch(refs[j], actual) {
+		for j := range references {
+			if j != i && fingerprintsMatch(references[j], actual) {
 				return fmt.Errorf("%w: comment %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, item.ID, positions[i]+1)
 			}
 		}

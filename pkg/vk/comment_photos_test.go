@@ -3,6 +3,7 @@ package vk
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 
 	"github.com/SevereCloud/vksdk/v3/object"
 	"github.com/telegram-vk-migrator/internal/domain"
@@ -139,6 +142,75 @@ func TestFullSizeRenditionsOnlyUsesLargestAdvertisedArea(t *testing.T) {
 
 			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || got[0].URL != tc.want) {
 				t.Fatalf("renditions=%v want URL %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifySmallCommentPhotoRequiresExactUploadEvidence(t *testing.T) {
+	encode := func(width int, marker uint8, compression png.CompressionLevel) []byte {
+		t.Helper()
+		img := image.NewRGBA(image.Rect(0, 0, width, width/2))
+		img.SetRGBA(0, 0, color.RGBA{R: marker, A: 255})
+		var out bytes.Buffer
+		encoder := png.Encoder{CompressionLevel: compression}
+		if err := encoder.Encode(&out, img); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	const source = "photo7_17"
+	for _, tc := range []struct {
+		name        string
+		width       int
+		marker      uint8
+		compression png.CompressionLevel
+		staleRaster bool
+		want        error
+	}{
+		{name: "same file with different saved raster", width: 800, marker: 1, compression: png.NoCompression, staleRaster: true},
+		{name: "same exact raster in a different file", width: 800, marker: 1, compression: png.BestCompression},
+		{name: "shared thumbnail with no full-size variant", width: 130, marker: 1, want: ErrCommentPhotoUnverified},
+		{name: "different image at original dimensions", width: 800, marker: 2, want: ErrCommentPhotoUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			upload := photoFingerprint(t.Context(), encode(800, 1, png.NoCompression), 0, 0)
+			if tc.staleRaster {
+				upload.RasterV2 = "different-saved-raster"
+			}
+			copyBytes := encode(tc.width, tc.marker, tc.compression)
+			thumbnail := photoFingerprint(t.Context(), encode(130, 1, png.DefaultCompression), 0, 0)
+			receipt := domain.CommentPhotoReceipt{Upload: upload, FullSize: []domain.PhotoFingerprint{thumbnail}}
+			ctx := WithCommentPhotoReceipts(t.Context(), map[string]domain.CommentPhotoReceipt{source: receipt})
+			limiter := ratelimiter.New(100)
+			t.Cleanup(limiter.Stop)
+			client := NewClient(StaticToken("fixture"), limiter, logger.NewLogger())
+			transport := photoTestTransport(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/method/photos.getById":
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewBufferString(`{"response":[]}`))}, nil
+				case "/candidate":
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(copyBytes))}, nil
+				default:
+					t.Fatalf("unexpected request %s", req.URL.Path)
+					return nil, nil
+				}
+			})
+			client.httpClient = &http.Client{Transport: transport}
+			client.api.Client = client.httpClient
+			var photo object.PhotosPhoto
+			photo.ID, photo.OwnerID = 27, -9
+			photo.Sizes = []object.PhotosPhotoSizes{{BaseImage: object.BaseImage{
+				Width: float64(tc.width), Height: float64(tc.width / 2), URL: "https://cdn.userapi.com/candidate",
+			}}}
+
+			// Act
+			err := client.verifyCommentPhotoCopies(ctx, object.WallWallComment{ID: 1}, []string{source}, []int{0}, []object.PhotosPhoto{photo})
+
+			// Assert
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("verification error = %v, want %v", err, tc.want)
 			}
 		})
 	}
