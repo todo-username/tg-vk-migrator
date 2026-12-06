@@ -108,6 +108,7 @@ type VKClient interface {
 
 type mediaRepository interface {
 	SaveDocumentAccessKey(ctx context.Context, mediaID int64, oldID, newID string) error
+	SaveMediaVideoReservation(context.Context, int64, string) error
 	BeginMediaUpload(context.Context, int64, string, string) error
 	CancelMediaUpload(context.Context, int64) error
 	GetByPostID(context.Context, int64) ([]*domain.Media, error)

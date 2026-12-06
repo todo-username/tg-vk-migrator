@@ -36,6 +36,9 @@ func (s *MigrationService) savePostMedia(ctx context.Context, post *domain.Post,
 			return s.mediaRepo.BeginMediaUpload(ctx, media.ID, media.VKAttachmentType, media.VKAttachmentID)
 		},
 		func(ctx context.Context) error { return s.mediaRepo.CancelMediaUpload(ctx, media.ID) },
+		func(ctx context.Context, video string) error {
+			return s.mediaRepo.SaveMediaVideoReservation(ctx, media.ID, video)
+		},
 		func(ctx context.Context, kind, id string) error {
 			return s.mediaRepo.MarkUploaded(ctx, media.ID, kind, id)
 		})

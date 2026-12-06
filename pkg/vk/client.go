@@ -380,6 +380,19 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 	return photos[0], nil
 }
 
+type videoUploadReservationKey struct{}
+
+// WithVideoUploadReservation сохраняет идентификатор VK перед передачей файла.
+func WithVideoUploadReservation(ctx context.Context, save func(string) error) context.Context {
+	return context.WithValue(ctx, videoUploadReservationKey{}, save)
+}
+
+type videoUploadReceipt struct {
+	api.UploadError
+	VideoID *int  `json:"video_id"`
+	Size    int64 `json:"size"`
+}
+
 func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 	builder := params.NewVideoSaveBuilder()
 	builder.GroupID(int(groupID))
@@ -389,6 +402,20 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	videoSave, err := c.api.VideoSave(builder.Params.WithContext(ctx))
 	if err != nil {
 		return "", "", fmt.Errorf("failed to save video: %w", err)
+	}
+
+	if videoSave.OwnerID == 0 || videoSave.VideoID <= 0 {
+		return "", "", errors.New("VK did not return a valid video identity")
+	}
+	attachmentID := fmt.Sprintf("%d_%d", videoSave.OwnerID, videoSave.VideoID)
+	reservation := attachmentID
+	if videoSave.AccessKey != "" {
+		reservation += "_" + videoSave.AccessKey
+	}
+	if save, ok := ctx.Value(videoUploadReservationKey{}).(func(string) error); ok {
+		if err := save(reservation); err != nil {
+			return "", "", fmt.Errorf("save VK video reservation: %w", err)
+		}
 	}
 
 	req, err := newMediaUploadRequest(ctx, videoSave.UploadURL, "video_file", fileName, "application/octet-stream", fileBytes)
@@ -405,26 +432,34 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("video upload failed with status: %d", resp.StatusCode)
 	}
-	var uploadErr api.UploadError
-	if err := json.NewDecoder(resp.Body).Decode(&uploadErr); err != nil {
+	var response struct {
+		videoUploadReceipt
+		Response *videoUploadReceipt `json:"response"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
 		return "", "", fmt.Errorf("decode VK video upload response: %w", err)
 	}
-	if uploadErr.Code != 0 || uploadErr.Err != "" {
-		return "", "", fmt.Errorf("VK rejected video transfer (code %d)", uploadErr.Code)
+	receipt := response.videoUploadReceipt
+	if receipt.Code != 0 || receipt.Err != "" {
+		return "", "", fmt.Errorf("VK rejected video transfer (code %d)", receipt.Code)
+	}
+	if response.Response != nil {
+		receipt = *response.Response
+		if receipt.Code != 0 || receipt.Err != "" {
+			return "", "", fmt.Errorf("VK rejected video transfer (code %d)", receipt.Code)
+		}
+	}
+	// Сервер загрузки может подтвердить передачу размером или идентификатором видео.
+	if receipt.VideoID != nil && *receipt.VideoID != videoSave.VideoID ||
+		receipt.VideoID == nil && receipt.Size <= 0 {
+		return "", "", errors.New("VK did not confirm the video transfer")
 	}
 
 	time.Sleep(5 * time.Second)
 
-	attachmentType := "video"
-	attachmentID := fmt.Sprintf("%d_%d", videoSave.OwnerID, videoSave.VideoID)
-
 	c.log.Info("Video uploaded to VK",
 		"attachment", attachmentID, "has_access_key", videoSave.AccessKey != "")
-	if videoSave.AccessKey != "" {
-		attachmentID += "_" + videoSave.AccessKey
-	}
-
-	return attachmentType, attachmentID, nil
+	return "video", reservation, nil
 }
 
 // newMediaUploadRequest буферизует только служебные поля multipart и повторяет те же байты при

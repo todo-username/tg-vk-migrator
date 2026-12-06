@@ -97,15 +97,22 @@ func (r *MediaRepository) BeginMediaUpload(ctx context.Context, mediaID int64, p
 	return requirePublicationUpdate(result, err, fmt.Sprintf("media %d has an unresolved VK upload, changed, or is missing", mediaID))
 }
 
+func (r *MediaRepository) SaveMediaVideoReservation(ctx context.Context, mediaID int64, video string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE media SET vk_video_reservation = $2
+		WHERE id = $1 AND vk_upload_pending AND vk_video_reservation IN ('', $2)`, mediaID, video)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for media %d", mediaID))
+}
+
 func (r *MediaRepository) CancelMediaUpload(ctx context.Context, mediaID int64) error {
-	_, err := r.db.ExecContext(ctx, "UPDATE media SET vk_upload_pending = FALSE WHERE id = $1", mediaID)
+	_, err := r.db.ExecContext(ctx, "UPDATE media SET vk_upload_pending = FALSE, vk_video_reservation = '' WHERE id = $1", mediaID)
 	return err
 }
 
 func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAttachmentType, vkAttachmentID string) error {
 	query := `
 		UPDATE media
-		SET status = 'completed', vk_upload_pending = FALSE,
+		SET status = 'completed', vk_upload_pending = FALSE, vk_video_reservation = '',
 		    vk_attachment_type = $1,
 		    vk_attachment_id = $2,
 		    uploaded_at = NOW(),

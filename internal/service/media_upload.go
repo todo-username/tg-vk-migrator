@@ -20,11 +20,21 @@ var errMediaUploadIDNotSaved = errors.New("VK upload ID not saved")
 // recordMediaUpload сохраняет намерение до первого вызова VK, а полученный ID — до следующей
 // загрузки или публикации.
 func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64, file *telegram.DownloadedFile,
-	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
+	begin, cancelUpload func(context.Context) error, reserveVideo func(context.Context, string) error,
+	save func(context.Context, string, string) error,
 ) (string, string, error) {
+	ctx = s.withVideoReservation(ctx, reserveVideo)
 	return s.recordUpload(ctx, func(start func() error) (string, string, error) {
 		return s.uploadMediaWithStart(ctx, groupID, file, start, s.vkClient.UploadPhoto)
 	}, begin, cancelUpload, save)
+}
+
+func (s *MigrationService) withVideoReservation(ctx context.Context, save func(context.Context, string) error) context.Context {
+	return vk.WithVideoUploadReservation(ctx, func(video string) error {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return s.retryOperation(saveCtx, func() error { return save(saveCtx, video) })
+	})
 }
 
 func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() error) (string, string, error),
@@ -90,6 +100,9 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 	if err != nil {
 		return "", err
 	}
+	ctx = s.withVideoReservation(ctx, func(ctx context.Context, video string) error {
+		return repo.SaveCommentVideoReservation(ctx, commentID, slot, video)
+	})
 	var receipt domain.CommentPhotoReceipt
 	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {
 		return s.uploadMediaWithStart(ctx, groupID, file, start, func(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {

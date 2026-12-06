@@ -41,6 +41,10 @@ func (s *postMediaState) BeginMediaUpload(context.Context, int64, string, string
 	return nil
 }
 
+func (s *postMediaState) SaveMediaVideoReservation(context.Context, int64, string) error {
+	return nil
+}
+
 func (s *postMediaState) MarkUploaded(_ context.Context, _ int64, kind, id string) error {
 	if s.save != nil {
 		if err := s.save(kind, id); err != nil {

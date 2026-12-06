@@ -34,6 +34,7 @@ type CommentRepositoryInterface interface {
 	CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error)
 	BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
+	SaveCommentVideoReservation(ctx context.Context, commentID int64, slot, video string) error
 	SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error
 	SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error
 	CommentPhotoReceipts(ctx context.Context, commentID int64) (map[string]domain.CommentPhotoReceipt, error)
@@ -208,7 +209,7 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 	err := r.db.QueryRowContext(ctx, `
 		SELECT pending.key FROM comments
 		CROSS JOIN LATERAL jsonb_each(comments.vk_media_uploads) AS pending(key, value)
-		WHERE comments.id = $1 AND pending.value = 'null'::jsonb AND pending.key ~ '^[0-9]+:[0-9]+$'
+		WHERE comments.id = $1 AND (pending.value = 'null'::jsonb OR jsonb_typeof(pending.value) = 'object') AND pending.key ~ '^[0-9]+:[0-9]+$'
 		ORDER BY pending.key LIMIT 1`, commentID).Scan(&slot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -220,12 +221,13 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 }
 
 // Отсутствие позиции означает, что загрузка ещё не началась, null в JSON — что результат
-// неизвестен, строка — что вложение сохранено.
+// неизвестен, объект хранит незавершённое видео, строка — подтверждённое вложение.
 func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
 	var exists bool
 	var attachment sql.NullString
 	err := r.db.QueryRowContext(ctx, `
-		SELECT vk_media_uploads ? $2::text, vk_media_uploads->>$2::text FROM comments WHERE id = $1`,
+		SELECT vk_media_uploads ? $2::text, CASE WHEN jsonb_typeof(vk_media_uploads->$2::text) = 'string'
+			     THEN vk_media_uploads->>$2::text END FROM comments WHERE id = $1`,
 		commentID, slot).Scan(&exists, &attachment)
 	if err != nil {
 		return "", err
@@ -250,10 +252,20 @@ func (r *CommentRepository) CancelCommentMediaUpload(ctx context.Context, commen
 	return err
 }
 
+func (r *CommentRepository) SaveCommentVideoReservation(ctx context.Context, commentID int64, slot, video string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE comments SET vk_media_uploads = vk_media_uploads ||
+		    jsonb_build_object($2::text, jsonb_build_object('video', $3::text))
+		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb
+		   OR vk_media_uploads->$2::text = jsonb_build_object('video', $3::text))`, commentID, slot, video)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for comment %d media %s", commentID, slot))
+}
+
 func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_media_uploads = vk_media_uploads || jsonb_build_object($2::text, $3::text)
-		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3)`,
+		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3
+		   OR 'video' || (vk_media_uploads->$2::text->>'video') = $3)`,
 		commentID, slot, attachment)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save upload for comment %d media %s", commentID, slot))
 }

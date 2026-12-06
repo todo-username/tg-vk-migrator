@@ -183,6 +183,7 @@ func RunMigrations(db *sql.DB) error {
 			PRIMARY KEY (target_kind, target_id)
 		)`,
 		`ALTER TABLE avatars ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE media ADD COLUMN IF NOT EXISTS vk_video_reservation TEXT NOT NULL DEFAULT ''`,
 	}
 
 	for i, migration := range migrations {
