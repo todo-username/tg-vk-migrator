@@ -113,3 +113,33 @@ func TestPhotoCopyVerificationBoundsRequestsForTwoPhotos(t *testing.T) {
 type photoTestTransport func(*http.Request) (*http.Response, error)
 
 func (f photoTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestFullSizeRenditionsOnlyUsesLargestAdvertisedArea(t *testing.T) {
+	portrait := object.BaseImage{Width: 264, Height: 1440, URL: "https://cdn.userapi.com/full"}
+	preview := object.BaseImage{Width: 235, Height: 1280, URL: "https://cdn.userapi.com/smaller"}
+	small := object.BaseImage{Width: 164, Height: 900, URL: "https://cdn.userapi.com/preview"}
+	missing := object.BaseImage{Width: 288, Height: 1600}
+	for _, tc := range []struct {
+		name  string
+		sizes []object.BaseImage
+		want  string
+	}{
+		{name: "tall full size", sizes: []object.BaseImage{preview, portrait}, want: portrait.URL},
+		{name: "largest has no URL", sizes: []object.BaseImage{portrait, missing}},
+		{name: "preview only", sizes: []object.BaseImage{small}},
+		{name: "invalid dimensions", sizes: []object.BaseImage{{Width: 1200, URL: portrait.URL}, {Width: -1200, Height: 512, URL: portrait.URL}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var photo object.PhotosPhoto
+			for _, size := range tc.sizes {
+				photo.Sizes = append(photo.Sizes, object.PhotosPhotoSizes{BaseImage: size})
+			}
+
+			got := fullSizeRenditions(photo)
+
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || got[0].URL != tc.want) {
+				t.Fatalf("renditions=%v want URL %q", got, tc.want)
+			}
+		})
+	}
+}

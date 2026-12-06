@@ -96,13 +96,14 @@ func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object
 	return photos[0], true
 }
 
-// A lower resolution variant cannot establish identity when VK also supplies
-// a larger one. A minimum size also excludes responses containing only previews.
+// Only the largest advertised area can establish identity. The long-edge
+// minimum excludes preview-only responses while allowing panoramas and tall
+// photos whose full-size rendition has a short edge below 512 pixels.
 func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
 	var best []object.BaseImage
 	var area float64
 	add := func(r object.BaseImage) {
-		if max(r.Width, r.Height) < 1024 || min(r.Width, r.Height) < 512 {
+		if r.Width <= 0 || r.Height <= 0 {
 			return
 		}
 		size := r.Width * r.Height
@@ -110,7 +111,7 @@ func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
 			area = size
 			best = best[:0]
 		}
-		if size == area && r.URL != "" && len(best) < 2 &&
+		if size == area && max(r.Width, r.Height) >= 1024 && r.URL != "" && len(best) < 2 &&
 			!slices.ContainsFunc(best, func(b object.BaseImage) bool { return b.URL == r.URL }) {
 			best = append(best, r)
 		}

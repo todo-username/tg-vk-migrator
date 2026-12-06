@@ -43,8 +43,13 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name, expected                                                                                             string
 		legacy, sourceLookup, copyLookup, resized, smallerVariant, substituted, sameFile, sameThumbnail, normalize bool
+		wide, wideDocument, missingInitialEvidence                                                                 bool
 	}{
 		{name: "wall CDN exact bytes", sameFile: true},
+		{name: "wide JPEG photo exact VK rendition", wide: true},
+		{name: "wide JPEG document exact VK rendition", wide: true, wideDocument: true},
+		{name: "wide JPEG existing empty FullSizeV2", wide: true, wideDocument: true, missingInitialEvidence: true},
+		{name: "wide JPEG different largest with exact smaller rendition", wide: true, wideDocument: true, substituted: true, smallerVariant: true, expected: "unverified"},
 		{name: "normalized document retried and verified against upload", normalize: true},
 		{name: "wall CDN exact raster"},
 		{name: "individual access keys", sourceLookup: true, copyLookup: true},
@@ -88,6 +93,45 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			} else if bytes.Equal(copied, reference) {
 				t.Fatal("fixture must use different bytes")
 			}
+			height := 512
+			var smaller []byte
+			if tc.wide {
+				height, width = 264, 1440
+				jpegImage := func(w, h, quality int, alternate bool) []byte {
+					t.Helper()
+					raster := image.NewGray(image.Rect(0, 0, w, h))
+					for y := range h {
+						for x := range w {
+							value := (x ^ y) % 256
+							if alternate {
+								value = 255 - value
+							}
+							raster.SetGray(x, y, color.Gray{Y: uint8(value)})
+						}
+					}
+					var out bytes.Buffer
+					if err := jpeg.Encode(&out, raster, &jpeg.Options{Quality: quality}); err != nil {
+						t.Fatal(err)
+					}
+					return out.Bytes()
+				}
+				input = jpegImage(1440, 264, 95, false)
+				reference = jpegImage(1440, 264, 50, false)
+				copied = reference
+				if tc.substituted {
+					copied = jpegImage(1440, 264, 50, true)
+				}
+				if bytes.Equal(input, reference) {
+					t.Fatal("VK fixture must re-encode the input JPEG")
+				}
+				if tc.smallerVariant {
+					smaller = jpegImage(1280, 235, 50, false)
+				}
+				filename = "input.jpg"
+				if tc.wideDocument {
+					mediaType = domain.MediaTypeDocument
+				}
+			}
 			const source = "photo7_17"
 			row := &domain.Comment{ID: 1, TelegramMessageID: 55, TelegramMediaThreadID: 9, Text: "caption"}
 			repo := &photoPublicationRepo{MockCommentRepository: publicationRepo(t, []*domain.Comment{row}),
@@ -105,9 +149,13 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 			download := &videoCommentDownload{file: telegram.DownloadedFile{Type: mediaType, FileName: filename, Data: input}}
 			uploadCount, writes, reads, denied, keyed := 0, 0, 0, 0, 0
 			rendition := func(path string, width int) string {
-				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":512}`, path, width)
+				return fmt.Sprintf(`{"url":"https://photo.userapi.com/%s","width":%d,"height":%d}`, path, width, height)
 			}
-			sourceSizes := rendition("reference", 1200)
+			sourceWidth := 1200
+			if tc.wide {
+				sourceWidth = 1440
+			}
+			sourceSizes := rendition("reference", sourceWidth)
 			copySizes := rendition("copied", width)
 			if tc.normalize {
 				copySizes = `{"url":"https://photo.userapi.com/copied","width":13300,"height":700}`
@@ -116,7 +164,12 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				copySizes += "," + rendition("thumbnail", 4)
 				sourceSizes += "," + rendition("thumbnail", 4)
 			}
-			if tc.smallerVariant {
+			if tc.wide && tc.smallerVariant {
+				// Both objects expose the same smaller rendition, which must not be fetched.
+				const small = `,{"url":"https://photo.userapi.com/smaller","width":1280,"height":235}`
+				sourceSizes += small
+				copySizes += small
+			} else if tc.smallerVariant {
 				// A smaller match cannot override the largest published raster.
 				copySizes += "," + rendition("unchanged", 1200)
 			}
@@ -167,12 +220,15 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				case "/method/photos.saveWallPhoto":
 					uploadCount++
 					sizes := sourceSizes
-					if tc.sourceLookup {
+					if tc.sourceLookup || tc.missingInitialEvidence {
 						sizes = ""
 					}
 					fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"access_key":"source_key","sizes":[%s]}]}`, sizes)
 				case "/reference", "/unchanged":
 					w.Write(reference)
+				case "/smaller":
+					t.Error("smaller rendition was fetched as evidence")
+					w.Write(smaller)
 				case "/thumbnail":
 					w.Write(pngImage(4, 1, png.BestSpeed))
 				case "/copied":
@@ -184,6 +240,15 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				case "/method/photos.getById":
 					switch r.FormValue("photos") {
 					case "7_17_source_key":
+						if tc.missingInitialEvidence {
+							keyed++
+							if writes == 0 {
+								fmt.Fprint(w, `{"error":{"error_code":200,"error_msg":"private photo"}}`)
+								return
+							}
+							fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"sizes":[%s]}]}`, sourceSizes)
+							return
+						}
 						if !tc.sourceLookup || writes != 0 {
 							t.Fatal("source has to be read before publication")
 						}
@@ -211,7 +276,11 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 						want += "_source_key"
 						receipt := repo.receipts[source]
 						if repo.slot != "55:0" || receipt.AccessKey != "source_key" || receipt.Upload.FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(submitted)) ||
-							receipt.Upload.RasterV2 == "" || len(receipt.FullSize) == 0 || receipt.Upload == receipt.FullSize[0] {
+							receipt.Upload.RasterV2 == "" || (len(receipt.FullSize) == 0) != tc.missingInitialEvidence {
+							t.Fatal("publication started without expected upload and VK evidence")
+						}
+						if len(receipt.FullSize) != 0 && (receipt.Upload.RasterV2 == receipt.FullSize[0].RasterV2 ||
+							receipt.FullSize[0].FileSHA256 != fmt.Sprintf("%x", sha256.Sum256(reference))) {
 							t.Fatal("publication started without persisted upload and VK evidence")
 						}
 					}
@@ -261,7 +330,7 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				(row.Status == domain.StatusCompleted) != (tc.expected == "") {
 				t.Fatalf("uploads=%d downloads=%d creates=%d reads=%d status=%q", uploadCount, download.calls, writes, reads, row.Status)
 			}
-			if tc.legacy && denied != 2 || tc.sourceLookup && keyed != 2 ||
+			if tc.legacy && denied != 2 || (tc.sourceLookup || tc.missingInitialEvidence) && keyed != 2 ||
 				strings.Contains(log.messages.String(), "source_key") || strings.Contains(log.messages.String(), "copy_key") {
 				t.Fatal("unexpected access-key handling")
 			}
