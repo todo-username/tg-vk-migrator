@@ -31,7 +31,11 @@ func TestRepairAlbumOnlyEditsAffectedPartAndKeepsCaption(t *testing.T) {
 		},
 	}
 	repo := &MockCommentRepository{}
-	svc := buildRepairService(vk, repo, stored)
+	svc := buildRepairService(vk, repo, stored, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 	repo.SaveAttachmentFunc = func(_ context.Context, _ int64, attachment string) error {
 		stored.VKAttachment = attachment
 		return nil

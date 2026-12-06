@@ -28,39 +28,50 @@ func (nopLogger) Sync() error                            { return nil }
 var _ logger.Logger = (*nopLogger)(nil)
 
 func TestVKUploadMediaType(t *testing.T) {
-	jpeg := []byte{0xff, 0xd8, 0xff}
-	png := []byte("\x89PNG\r\n\x1a\n")
-	for _, data := range [][]byte{jpeg, png} {
-		if got := vkUploadMediaType(domain.MediaTypeDocument, data); got != domain.MediaTypePhoto {
-			t.Errorf("для изображения в документе получен тип %q", got)
+	cases := []struct {
+		data []byte
+		want string
+	}{
+		{[]byte{0xff, 0xd8, 0xff}, domain.MediaTypePhoto},
+		{[]byte("\x89PNG\r\n\x1a\n"), domain.MediaTypePhoto},
+		{[]byte("%PDF-1.7"), domain.MediaTypeDocument},
+		{[]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), "webp"},
+	}
+
+	for _, tc := range cases {
+		got := vkUploadMediaType(domain.MediaTypeDocument, tc.data)
+
+		if got != tc.want {
+			t.Errorf("тип документа %q = %q, ожидался %q", tc.data, got, tc.want)
 		}
-	}
-	if got := vkUploadMediaType(domain.MediaTypeDocument, []byte("%PDF-1.7")); got != domain.MediaTypeDocument {
-		t.Errorf("для PDF получен тип %q", got)
-	}
-	if got := vkUploadMediaType(domain.MediaTypeDocument, []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")); got != "webp" {
-		t.Errorf("для WebP получен тип %q", got)
 	}
 }
 
 func TestCommentPollText(t *testing.T) {
 	poll := &telegram.Poll{Question: "Чай?", Options: []string{"Да", "Нет"}}
 	want := "Подпись\n\nОпрос: Чай?\n1. Да\n2. Нет"
-	if got := commentPollText("Подпись", poll); got != want {
+
+	got := commentPollText("Подпись", poll)
+
+	if got != want {
 		t.Errorf("текст опроса = %q, ожидалось %q", got, want)
 	}
 }
 
 func TestCommentAuthorName(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		author telegram.CommentAuthor
 		want   string
 	}{
 		{telegram.CommentAuthor{Name: "Иван Петров", Username: "ivan"}, "Иван Петров (@ivan)"},
 		{telegram.CommentAuthor{Name: "Иван Петров"}, "Иван Петров"},
 		{telegram.CommentAuthor{}, ""},
-	} {
-		if got := commentAuthorName(tc.author); got != tc.want {
+	}
+
+	for _, tc := range cases {
+		got := commentAuthorName(tc.author)
+
+		if got != tc.want {
 			t.Errorf("подпись автора = %q, ожидалось %q", got, tc.want)
 		}
 	}
@@ -73,7 +84,9 @@ func TestTelegramCommentParents(t *testing.T) {
 		{Message: telegram.Message{MessageID: 9}, ReplyToID: 8},
 		{Message: telegram.Message{MessageID: 11}, ReplyToID: 10},
 	}
+
 	parents := telegramCommentParents(comments)
+
 	if len(parents) != 2 || parents[8] != 7 || parents[9] != 8 {
 		t.Fatalf("неверные связи между комментариями: %v", parents)
 	}
@@ -86,7 +99,9 @@ func TestOrderCommentsByParentKeepsSourceOrderWherePossible(t *testing.T) {
 		{TelegramMessageID: 7},
 		{TelegramMessageID: 90},
 	}
+
 	got, err := orderCommentsByParent(comments)
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +122,10 @@ func TestGroupMessages(t *testing.T) {
 		{MessageID: 6, GroupedID: 200},
 		{MessageID: 7, GroupedID: 300},
 	}
+	wantSizes := []int{1, 3, 1, 1, 1}
 
 	groups := groupMessages(msgs)
-	wantSizes := []int{1, 3, 1, 1, 1}
+
 	if len(groups) != len(wantSizes) {
 		t.Fatalf("ожидалось %d групп, получено %d", len(wantSizes), len(groups))
 	}
@@ -124,7 +140,7 @@ func TestGroupMessages(t *testing.T) {
 }
 
 func TestCommentAttachmentFormat(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		input    string
 		expected string
 	}{
@@ -132,33 +148,30 @@ func TestCommentAttachmentFormat(t *testing.T) {
 		{"video210012341_450012311", "video210012341_450012311"},
 		{"video-210012341_450012311", "video-210012341_450012311"},
 		{"video--210012341_450012311", "video--210012341_450012311"}, // Некорректные ID отклоняются на границе VK API.
-
 		{"210012341_450012311", "video210012341_450012311"},
 		{"-210012341_450012311", "video-210012341_450012311"},
-
 		{"photo-123_456", "photo-123_456"},
 		{"doc-789_101", "doc-789_101"},
 		{"clip-123_456", "clip-123_456"},
-	} {
-		if got := commentAttachmentFormat(tc.input); got != tc.expected {
+	}
+
+	for _, tc := range cases {
+		got := commentAttachmentFormat(tc.input)
+
+		if got != tc.expected {
 			t.Errorf("commentAttachmentFormat(%q) = %q, expected %q", tc.input, got, tc.expected)
 		}
 	}
 }
 
 func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
-	ownerID := int64(-210012341)
-	videoID := int64(450012311)
-	id := fmt.Sprintf("%d_%d", ownerID, videoID)
+	const id = "-210012341_450012311"
+	const want = "video-210012341_450012311"
 
-	attachment := commentAttachmentFormat(id)
+	got := commentAttachmentFormat(id)
 
-	expected := "video-210012341_450012311"
-	if attachment != expected {
-		t.Errorf("commentAttachmentFormat(%q) = %q, expected %q", id, attachment, expected)
-	}
-	if strings.Contains(attachment, "--") {
-		t.Errorf("attachment must not contain double dash: %q", attachment)
+	if got != want {
+		t.Errorf("commentAttachmentFormat(%q) = %q, ожидалось %q", id, got, want)
 	}
 }
 
@@ -393,7 +406,7 @@ func TestRepairCommentAnimations(t *testing.T) {
 		edited = slices.Clone(media)
 		return nil
 	}}
-	svc := buildRepairService(client, repo, comment)
+	svc := buildRepairService(client, repo, comment, &MockTGClient{})
 	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
 	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
@@ -413,7 +426,7 @@ func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
 		edits = append(edits, strings.Join(media, ","))
 		return nil
 	}}
-	svc := buildRepairService(client, repo, comment)
+	svc := buildRepairService(client, repo, comment, &MockTGClient{})
 	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
 	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
@@ -1035,7 +1048,7 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 				}
 				return nil
 			}}
-			svc := buildRepairService(client, repo, comment)
+			svc := buildRepairService(client, repo, comment, &MockTGClient{})
 			replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
 			err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
@@ -1549,6 +1562,7 @@ func buildRepairService(
 	mockVKClient *MockVKClient,
 	mockRepo *MockCommentRepository,
 	existingComment *domain.Comment,
+	tgClient *MockTGClient,
 ) *MigrationService {
 	mockRepo.LockPostFunc = func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error) {
 		return mockRepo, func() {}, nil
@@ -1559,20 +1573,15 @@ func buildRepairService(
 	return &MigrationService{
 		vkClient:    mockVKClient,
 		commentRepo: mockRepo,
-		tgClient: &MockTGClient{
-			DownloadCommentMediaFunc: func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error) {
-				return &telegram.DownloadedFile{Data: []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61}, MimeType: "image/gif", Type: "animation", FileName: "test.gif"}, nil
-			},
-		},
-		log: nopLogger{},
-		cfg: &config.Config{MaxFileSizeMB: 100},
+		tgClient:    tgClient,
+		log:         nopLogger{},
+		cfg:         &config.Config{MaxFileSizeMB: 100},
 	}
 }
 
 func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
-
 	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
@@ -1582,9 +1591,11 @@ func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *t
 		TelegramMessageID: 1000,
 		Text:              "Test comment",
 	}
-
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
-
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 	laterComment := &domain.Comment{
 		ID:                2,
 		PostID:            1,
@@ -1593,11 +1604,9 @@ func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *t
 		TelegramMessageID: 1001,
 		Text:              "Later comment",
 	}
-
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
 		return []*domain.Comment{existingComment, laterComment}, nil
 	}
-
 	var createCallCount int
 	mockVKClient.CreateCommentFunc = func(ctx context.Context, groupID, postID, replyToCommentID int64, text, guid string, attachments ...string) (int64, error) {
 		createCallCount++
@@ -1620,20 +1629,19 @@ func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *t
 		saveAttachmentCalls = append(saveAttachmentCalls, attachment)
 		return nil
 	}
-
 	post := &domain.Post{ID: 1, VKGroupID: 123, VKPostID: 456}
 	replies := []telegram.Comment{
 		{Message: telegram.Message{MessageID: 1000, Text: "reply", Media: []telegram.Media{{Type: domain.MediaTypeAnimation, Index: 0}}}, Author: telegram.CommentAuthor{Name: "T"}},
 	}
 
 	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
+
 	if err == nil {
 		t.Fatal("ожидалась ошибка хронологии")
 	}
 	if !strings.Contains(err.Error(), "chronology guard") {
 		t.Fatalf("ожидалась ошибка 'chronology guard', получено: %v", err)
 	}
-
 	if createCallCount != 0 {
 		t.Errorf("ожидался 0 вызовов CreateComment, получено %d", createCallCount)
 	}
@@ -1662,7 +1670,11 @@ func TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation(t *testi
 		Text:              "Test comment",
 	}
 
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 
 	laterComment := &domain.Comment{
 		ID:                2,
@@ -1741,7 +1753,11 @@ func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *te
 		Text:              "Test comment",
 	}
 
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 
 	laterComment := &domain.Comment{
 		ID:                2,
@@ -1845,7 +1861,11 @@ func TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation(t *testing.T) 
 		Text:              "Test comment",
 	}
 
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
 		return nil, fmt.Errorf("database connection lost")
@@ -1915,7 +1935,11 @@ func TestRepairCommentAnimationsCurrentCommentNotFoundInList(t *testing.T) {
 		Text:              "Test comment",
 	}
 
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 
 	laterComment := &domain.Comment{
 		ID:                99,
@@ -1994,7 +2018,11 @@ func TestRepairCommentAnimationsAllPartsExistEditMode(t *testing.T) {
 		Text:              "Test comment",
 	}
 
-	service := buildRepairService(mockVKClient, mockRepo, existingComment)
+	service := buildRepairService(mockVKClient, mockRepo, existingComment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 
 	var getAllCallCount int
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {

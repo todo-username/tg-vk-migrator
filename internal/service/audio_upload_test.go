@@ -39,9 +39,7 @@ func runAudioTool(t *testing.T, data []byte, name string, args ...string) []byte
 }
 
 func TestAudioUploadTemplates(t *testing.T) {
-	wav := audioFixture(t, "-c:a", "pcm_s16le", "-f", "wav", "pipe:1")
-	var previousFrame []byte
-	for _, tc := range []struct {
+	cases := []struct {
 		name, filename, label, title, detail, duration, accent string
 		seconds                                                int
 		metadata                                               telegram.AudioMetadata
@@ -53,71 +51,87 @@ func TestAudioUploadTemplates(t *testing.T) {
 		{"title alone", "same.wav", "Аудио", "Запись Telegram", "", "0:02", "0xC4A5FF", 2,
 			telegram.AudioMetadata{Title: "Запись Telegram"}},
 		{"file name fallback", "Запись.wav", "Аудио", "Запись", "", "0:02", "0xC4A5FF", 2, telegram.AudioMetadata{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			file := &telegram.DownloadedFile{Type: domain.MediaTypeAudio, MimeType: "audio/wav", FileName: tc.filename, Data: wav, Audio: tc.metadata}
-			card := makeAudioCard(file, tc.seconds)
-			filterDir := t.TempDir()
-			filter, err := card.videoFilter(filterDir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for name, want := range map[string]string{"label": tc.label, "title": tc.title, "detail": tc.detail, "duration": tc.duration} {
-				if want == "" {
-					continue
-				}
-				got, err := os.ReadFile(filepath.Join(filterDir, name))
-				if err != nil || string(got) != want {
-					t.Fatalf("rendered %s = %q, want %q, err = %v", name, got, want, err)
-				}
-			}
-			if !strings.Contains(filter, "s=640x360:r=25") || !strings.Contains(filter, "showwaves=s=536x88") {
-				t.Fatalf("card canvas or waveform changed: %s", filter)
-			}
-			if card.label != tc.label || card.title != tc.title || card.detail != tc.detail || card.duration != tc.duration || card.accent != tc.accent {
-				t.Fatalf("unexpected card: %+v", card)
-			}
-			var mp4 []byte
-			calls := 0
-			svc := postMediaService(file, &MockVKClient{
-				UploadDocumentFunc: func(context.Context, int64, []byte, string) (string, string, error) {
-					t.Fatal("audio attempted a document upload")
-					return "", "", nil
-				},
-				UploadVideoFunc: func(_ context.Context, groupID int64, data []byte, name string) (string, string, error) {
-					calls++
-					if groupID != 9 || name != mediaFileName(tc.filename, ".mp4") {
-						t.Fatalf("video upload %d %q", groupID, name)
-					}
-					mp4 = data
-					return "video", "-9_42", nil
-				},
-			})
-
-			got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
-
-			if err != nil || !slices.Equal(got, []string{"video-9_42"}) || calls != 1 {
-				t.Fatalf("загрузка: %v, ошибка %v, вызовов %d", got, err, calls)
-			}
-			frame := runAudioTool(t, mp4, "ffmpeg", "-v", "error", "-i", "pipe:0",
-				"-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "pipe:1")
-			if bytes.Equal(previousFrame, frame) {
-				t.Fatal("different templates rendered identical frames")
-			}
-			previousFrame = frame
-			streams := runAudioTool(t, mp4, "ffprobe", "-v", "error", "-show_entries",
-				"stream=codec_name,sample_rate,channels,duration", "-of", "csv=p=0", "pipe:0")
-			_, durationField, found := strings.Cut(strings.TrimSpace(string(streams)), "aac,44100,2,")
-			duration, durationErr := strconv.ParseFloat(durationField, 64)
-			if !strings.Contains(string(streams), "h264") || !found || durationErr != nil || duration < 1.25 || duration > 1.31 {
-				t.Fatalf("unexpected streams: %s", streams)
-			}
-			again, err := audioAsVideo(t.Context(), file)
-			if err != nil || !bytes.Equal(again, mp4) {
-				t.Fatalf("repeated conversion differs: %v", err)
-			}
-		})
 	}
+
+	t.Run("карточка", func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				file := &telegram.DownloadedFile{FileName: tc.filename, Audio: tc.metadata}
+				filterDir := t.TempDir()
+
+				card := makeAudioCard(file, tc.seconds)
+				filter, err := card.videoFilter(filterDir)
+
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, want := range map[string]string{"label": tc.label, "title": tc.title, "detail": tc.detail, "duration": tc.duration} {
+					if want == "" {
+						continue
+					}
+					got, err := os.ReadFile(filepath.Join(filterDir, name))
+					if err != nil || string(got) != want {
+						t.Fatalf("rendered %s = %q, want %q, err = %v", name, got, want, err)
+					}
+				}
+				if !strings.Contains(filter, "s=640x360:r=25") || !strings.Contains(filter, "showwaves=s=536x88") {
+					t.Fatalf("card canvas or waveform changed: %s", filter)
+				}
+				if card.label != tc.label || card.title != tc.title || card.detail != tc.detail || card.duration != tc.duration || card.accent != tc.accent {
+					t.Fatalf("unexpected card: %+v", card)
+				}
+			})
+		}
+	})
+
+	t.Run("загрузка видео", func(t *testing.T) {
+		wav := audioFixture(t, "-c:a", "pcm_s16le", "-f", "wav", "pipe:1")
+		var previousFrame []byte
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				file := &telegram.DownloadedFile{Type: domain.MediaTypeAudio, MimeType: "audio/wav", FileName: tc.filename, Data: wav, Audio: tc.metadata}
+				var mp4 []byte
+				calls := 0
+				svc := postMediaService(file, &MockVKClient{
+					UploadDocumentFunc: func(context.Context, int64, []byte, string) (string, string, error) {
+						t.Fatal("audio attempted a document upload")
+						return "", "", nil
+					},
+					UploadVideoFunc: func(_ context.Context, groupID int64, data []byte, name string) (string, string, error) {
+						calls++
+						if groupID != 9 || name != mediaFileName(tc.filename, ".mp4") {
+							t.Fatalf("video upload %d %q", groupID, name)
+						}
+						mp4 = data
+						return "video", "-9_42", nil
+					},
+				})
+
+				got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
+
+				if err != nil || !slices.Equal(got, []string{"video-9_42"}) || calls != 1 {
+					t.Fatalf("загрузка: %v, ошибка %v, вызовов %d", got, err, calls)
+				}
+				frame := runAudioTool(t, mp4, "ffmpeg", "-v", "error", "-i", "pipe:0",
+					"-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "pipe:1")
+				if bytes.Equal(previousFrame, frame) {
+					t.Fatal("different templates rendered identical frames")
+				}
+				previousFrame = frame
+				streams := runAudioTool(t, mp4, "ffprobe", "-v", "error", "-show_entries",
+					"stream=codec_name,sample_rate,channels,duration", "-of", "csv=p=0", "pipe:0")
+				_, durationField, found := strings.Cut(strings.TrimSpace(string(streams)), "aac,44100,2,")
+				duration, durationErr := strconv.ParseFloat(durationField, 64)
+				if !strings.Contains(string(streams), "h264") || !found || durationErr != nil || duration < 1.25 || duration > 1.31 {
+					t.Fatalf("unexpected streams: %s", streams)
+				}
+				again, err := audioAsVideo(t.Context(), file)
+				if err != nil || !bytes.Equal(again, mp4) {
+					t.Fatalf("repeated conversion differs: %v", err)
+				}
+			})
+		}
+	})
 }
 
 func TestAudioCopiesAACLC(t *testing.T) {

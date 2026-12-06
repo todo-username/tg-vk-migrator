@@ -10,19 +10,26 @@ func TestTelegramGIFTakesPriorityOverVideo(t *testing.T) {
 	doc := &tg.Document{MimeType: "video/mp4", Attributes: []tg.DocumentAttributeClass{
 		&tg.DocumentAttributeVideo{}, &tg.DocumentAttributeAnimated{},
 	}}
-	if got := documentType(doc); got != "animation" {
+
+	got := documentType(doc)
+
+	if got != "animation" {
 		t.Fatalf("тип Telegram GIF = %s", got)
 	}
 }
 
 func TestDocumentTypeTGSSticker(t *testing.T) {
-	for _, doc := range []*tg.Document{
+	docs := []*tg.Document{
 		{MimeType: "application/x-tgsticker"},
 		{MimeType: "application/octet-stream", Attributes: []tg.DocumentAttributeClass{
 			&tg.DocumentAttributeFilename{FileName: "sticker.TGS"},
 		}},
-	} {
-		if got := documentType(doc); got != "tgs" {
+	}
+
+	for _, doc := range docs {
+		got := documentType(doc)
+
+		if got != "tgs" {
 			t.Errorf("TGS sticker type = %q, want tgs", got)
 		}
 	}
@@ -34,7 +41,9 @@ func TestCommentOwnGroupAndChannelHaveNoAuthorPrefix(t *testing.T) {
 		if peer != nil {
 			message.SetFromID(peer)
 		}
+
 		reply, ok := convertComment(message, 10, commentAuthorProfiles{})
+
 		if !ok || reply.Author.Name != "" {
 			t.Fatalf("неожиданная подпись для комментария от имени чата или канала: %+v", reply.Author)
 		}
@@ -123,7 +132,9 @@ func TestConvertCommentWithDocumentAndNoText(t *testing.T) {
 				Media:  &tg.MessageMediaDocument{Document: &tg.Document{Attributes: tc.attributes}},
 			}
 			message.SetFromID(&tg.PeerChannel{ChannelID: 20})
+
 			reply, ok := convertComment(message, 10, commentAuthorProfiles{})
+
 			if !ok || len(reply.Media) != 1 || reply.Media[0].Type != tc.kind {
 				t.Fatalf("ожидался комментарий с вложением %s, получено %+v", tc.kind, reply)
 			}
@@ -136,7 +147,9 @@ func TestConvertCommentWithPoll(t *testing.T) {
 		Media: &tg.MessageMediaPoll{Poll: tg.Poll{Question: tg.TextWithEntities{Text: "Чай?"}}},
 	}
 	message.SetFromID(&tg.PeerUser{UserID: 30})
+
 	reply, ok := convertComment(message, 10, commentAuthorProfiles{})
+
 	if !ok || reply.Poll == nil || reply.Poll.Question != "Чай?" {
 		t.Fatalf("ожидался комментарий с опросом, получено %+v", reply)
 	}
@@ -144,7 +157,6 @@ func TestConvertCommentWithPoll(t *testing.T) {
 
 func TestConvertMessagesWithPoll(t *testing.T) {
 	client := &Client{}
-
 	resp := &tg.MessagesMessages{
 		Messages: []tg.MessageClass{
 			&tg.Message{
@@ -173,29 +185,22 @@ func TestConvertMessagesWithPoll(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("ожидалось 1 сообщение, получено %d", len(messages))
 	}
-
 	msg := messages[0]
-
 	if msg.MessageID != 1 {
 		t.Fatalf("некорректный MessageID: %d", msg.MessageID)
 	}
-
 	if msg.Poll == nil {
 		t.Fatal("опрос не был извлечён")
 	}
-
 	if msg.Poll.Question != "Вы любите Go?" {
 		t.Fatalf("некорректный вопрос опроса: %q", msg.Poll.Question)
 	}
-
 	if len(msg.Poll.Options) != 2 {
 		t.Fatalf("ожидалось 2 варианта ответа, получено %d", len(msg.Poll.Options))
 	}
-
 	if msg.Poll.AllowMultiple {
 		t.Error("опрос не должен допускать множественный выбор")
 	}
-
 	if !msg.Poll.Anonymous {
 		t.Error("опрос должен быть анонимным")
 	}
@@ -211,8 +216,11 @@ func TestRawChannelID(t *testing.T) {
 		1234567890:     1234567890,
 		-123456:        123456,
 	}
+
 	for in, want := range cases {
-		if got := RawChannelID(in); got != want {
+		got := RawChannelID(in)
+
+		if got != want {
 			t.Errorf("RawChannelID(%d) = %d, want %d", in, got, want)
 		}
 	}
@@ -220,7 +228,6 @@ func TestRawChannelID(t *testing.T) {
 
 func TestConvertMessagesMedia(t *testing.T) {
 	client := &Client{}
-
 	resp := &tg.MessagesChannelMessages{
 		Messages: []tg.MessageClass{
 			&tg.MessageService{ID: 1},
@@ -240,15 +247,16 @@ func TestConvertMessagesMedia(t *testing.T) {
 			}}},
 		},
 	}
+	wantTypes := []string{"photo", "video", "document"}
 
 	msgs := client.convertMessages(resp)
+
 	if len(msgs) != 3 {
 		t.Fatalf("ожидалось 3 сообщения (служебное пропускается), получено %d", len(msgs))
 	}
 	if msgs[0].GroupedID != 777 || !msgs[0].HasComments() {
 		t.Errorf("не извлечены grouped_id/комментарии: %+v", msgs[0])
 	}
-	wantTypes := []string{"photo", "video", "document"}
 	for i, want := range wantTypes {
 		if len(msgs[i].Media) != 1 || msgs[i].Media[0].Type != want || msgs[i].Media[0].MessageID != msgs[i].MessageID {
 			t.Errorf("сообщение %d: ожидалось медиа %q, получено %+v", msgs[i].MessageID, want, msgs[i].Media)
@@ -263,7 +271,10 @@ func TestLargestPhotoSize(t *testing.T) {
 		&tg.PhotoSizeProgressive{Type: "y", W: 1280, H: 960},
 		&tg.PhotoSize{Type: "x", W: 800, H: 600},
 	}}
-	if got := largestPhotoSize(photo); got != "y" {
+
+	got := largestPhotoSize(photo)
+
+	if got != "y" {
 		t.Errorf("largestPhotoSize = %q, want y", got)
 	}
 }
@@ -276,12 +287,14 @@ func TestDocumentTypeWebMSticker(t *testing.T) {
 			&tg.DocumentAttributeSticker{},
 		},
 	}
-	if got := documentType(doc); got != "animation" {
-		t.Fatalf("WebM sticker type = %q, want animation", got)
-	}
-	doc.Attributes = doc.Attributes[:1]
-	if got := documentType(doc); got != "video" {
-		t.Fatalf("ordinary WebM type = %q, want video", got)
+	ordinary := *doc
+	ordinary.Attributes = doc.Attributes[:1]
+
+	stickerType := documentType(doc)
+	videoType := documentType(&ordinary)
+
+	if stickerType != "animation" || videoType != "video" {
+		t.Fatalf("WebM sticker = %q, ordinary WebM = %q, want animation and video", stickerType, videoType)
 	}
 }
 
@@ -290,12 +303,13 @@ func TestDocumentTypeStaticSticker(t *testing.T) {
 		MimeType:   "image/webp",
 		Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{}},
 	}
-	if got := documentType(doc); got != "photo" {
-		t.Fatalf("static WebP sticker type = %q, want photo", got)
-	}
-	doc.Attributes = nil
-	if got := documentType(doc); got != "document" {
-		t.Fatalf("ordinary WebP document type = %q, want document", got)
+	ordinary := &tg.Document{MimeType: doc.MimeType}
+
+	stickerType := documentType(doc)
+	ordinaryType := documentType(ordinary)
+
+	if stickerType != "photo" || ordinaryType != "document" {
+		t.Fatalf("WebP sticker = %q, ordinary WebP = %q, want photo and document", stickerType, ordinaryType)
 	}
 }
 
@@ -313,7 +327,11 @@ func TestDocumentTypeUsesTelegramAnimationMetadata(t *testing.T) {
 		{"static WebP sticker", "image/webp", "photo", []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := documentType(&tg.Document{MimeType: tc.mime, Attributes: tc.attributes}); got != tc.want {
+			doc := &tg.Document{MimeType: tc.mime, Attributes: tc.attributes}
+
+			got := documentType(doc)
+
+			if got != tc.want {
 				t.Errorf("document type = %q, want %q", got, tc.want)
 			}
 		})

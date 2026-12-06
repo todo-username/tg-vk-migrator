@@ -134,7 +134,11 @@ func TestAnimationRepairReusesUploadedMediaAfterEditFailure(t *testing.T) {
 			return nil
 		},
 	}
-	svc := buildRepairService(client, repo, comment)
+	svc := buildRepairService(client, repo, comment, &MockTGClient{
+		DownloadCommentMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return &telegram.DownloadedFile{Data: []byte("GIF89a"), MimeType: "image/gif", Type: domain.MediaTypeAnimation, FileName: "test.gif"}, nil
+		},
+	})
 	post := &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}
 	replies := []telegram.Comment{{Message: telegram.Message{
 		MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}},

@@ -135,9 +135,10 @@ func TestPrepareCommentVideosKeepsNativeClipWithoutPlayer(t *testing.T) {
 			{"owner_id":-20,"id":32,"player":"https://example.com/player"}
 		]}}`)
 	})
-	attachments, err := c.prepareCommentVideos(t.Context(), []string{
-		"photo20_1", "video-20_30", "video-20_31", "video-20_32",
-	}, 200*time.Millisecond)
+	source := []string{"photo20_1", "video-20_30", "video-20_31", "video-20_32"}
+
+	attachments, err := c.resolveCommentVideos(t.Context(), source, nil, 200*time.Millisecond)
+
 	if !errors.Is(err, ErrCommentVideosProcessing) || strings.Join(attachments, ",") != "photo20_1,video-20_30,video-20_31,video-20_32" {
 		t.Fatalf("prepare videos = %v, %v", attachments, err)
 	}
