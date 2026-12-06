@@ -24,19 +24,27 @@ func TestPostReplyTargetsDeduplicateAlbumMembers(t *testing.T) {
 }
 
 func TestRewritePostLinksPreservesExactTelegramTargets(t *testing.T) {
-	const text = "https://t.me/c/8/21?single https://t.me/channel/30?comment=122 https://t.me/channel/31?thread=125 https://t.me/channel/32"
+	const text = "https://t.me/channel/70?single https://t.me/c/8/21?single https://t.me/channel/30?comment=122 " +
+		"https://t.me/channel/31?thread=125 https://t.me/channel/33?single&t=5 https://t.me/channel/32"
 	calls := 0
 
 	got, unresolved, err := replaceTelegramPostLinks(text, func(ref telegramPostLink) (string, bool, error) {
 		calls++
+		if ref.messageID == 70 {
+			return "https://vk.ru/wall-7_707", false, nil
+		}
+		if ref.messageID == 21 {
+			return "", true, nil
+		}
 		if ref.messageID != 32 {
 			t.Errorf("rewrote precise link with message ID %d", ref.messageID)
 		}
 		return "https://vk.ru/wall-7_9", false, nil
 	})
 
-	const want = "https://t.me/c/8/21?single https://t.me/channel/30?comment=122 https://t.me/channel/31?thread=125 https://vk.ru/wall-7_9"
-	if err != nil || unresolved || calls != 1 || got != want {
+	const want = "https://vk.ru/wall-7_707 https://t.me/c/8/21?single https://t.me/channel/30?comment=122 " +
+		"https://t.me/channel/31?thread=125 https://t.me/channel/33?single&t=5 https://vk.ru/wall-7_9"
+	if err != nil || !unresolved || calls != 3 || got != want {
 		t.Fatalf("text = %q, unresolved = %v, calls = %d, err = %v", got, unresolved, calls, err)
 	}
 }

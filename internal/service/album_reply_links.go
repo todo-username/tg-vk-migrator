@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/pkg/telegram"
@@ -52,41 +53,28 @@ func (s *MigrationService) postAlbumReplyTargets(ctx context.Context, post *doma
 	return targets
 }
 
-func commentAlbumReplyTargets(replies []telegram.Comment) map[int]albumReplyTarget {
-	targets := make(map[int]albumReplyTarget)
-	for _, album := range groupCommentAlbums(replies) {
-		if len(album.items) < 2 {
-			continue
-		}
-		for index, item := range album.items {
-			targets[item.MessageID] = albumReplyTarget{
-				position: index + 1,
-				message:  domain.TelegramMessageRef{ChannelID: item.DiscussionID, MessageID: item.MessageID},
-			}
-		}
-	}
-	return targets
-}
-
-func (s *MigrationService) albumReplyContext(album commentAlbum, parent commentAlbumParent, commentTargets, postTargets map[int]albumReplyTarget) string {
+func (s *MigrationService) albumReplyContext(album commentAlbum, parent commentAlbumParent, postTargets map[int]albumReplyTarget) string {
 	if parent.messageID != 0 {
-		return s.albumReplyLabel("комментария", commentTargets[parent.messageID])
+		return ""
 	}
 	for _, item := range album.items {
 		if target, ok := postTargets[item.MessageID]; ok {
-			return s.albumReplyLabel("публикации", target)
+			label := fmt.Sprintf("Ответ на элемент №%d альбома публикации", target.position)
+			if link := s.telegramMessageLink(target.message); link != "" {
+				label += ": " + link
+			}
+			return label
 		}
 	}
 	return ""
 }
 
-func (s *MigrationService) albumReplyLabel(kind string, target albumReplyTarget) string {
-	if target.position <= 0 {
-		return ""
+func commentReplyContext(saved string) string {
+	// В ожидающих комментариях может остаться пояснение из прежней версии.
+	if rest, ok := strings.CutPrefix(saved, "Ответ на элемент №"); ok {
+		if _, suffix, found := strings.Cut(rest, " альбома комментария"); found && (suffix == "" || strings.HasPrefix(suffix, ": ")) {
+			return ""
+		}
 	}
-	label := fmt.Sprintf("Ответ на элемент №%d альбома %s", target.position, kind)
-	if link := s.telegramMessageLink(target.message); link != "" {
-		label += ": " + link
-	}
-	return label
+	return saved
 }

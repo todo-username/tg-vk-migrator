@@ -31,7 +31,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		group                   int64
 		kinds, caption          string
 	}{
-		{id: 103, kinds: "p"},
+		{id: 103, kinds: "p", captionID: 103, caption: "https://t.me/fixture_channel/111?single https://t.me/unmapped_channel/111?single"},
 		{id: 104, group: 13000000000000101, kinds: "pppppvvvvv", captionID: 111, caption: "Подпись на восьмом элементе"},
 		{id: 1718},
 		{id: 1719, group: 13000000000000102, kinds: "vvvvvvvvvv", captionID: 1728, caption: "Подпись на последнем видео", threadID: 1719},
@@ -112,6 +112,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 				attachments = append(attachments, msg.PreviewURL)
 			case 3058:
 				msg.PreviewURL = "https://example.test/refused"
+			case 103:
+				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 1718}
 			case 3056:
 				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 3000}
 			}
@@ -144,7 +146,12 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	failLookup, failReplies := true, true
 	uploads, publications := 0, 0
 	var refusedPreviewGUID string
+	const pendingReply = "\n\nОтвет на публикацию: https://t.me/c/1800123401/1718?single"
+	var linkEdits int
 	tg := &MockTGClient{
+		ChannelHasUsernameFunc: func(channelID int64, username string) bool {
+			return channelID == mapping.TelegramChannelID && username == "fixture_channel"
+		},
 		GetChannelHistoryFunc: func(_ context.Context, _ int64, minID int) ([]telegram.Message, error) {
 			historyOffsets = append(historyOffsets, minID)
 			if minID == 0 {
@@ -259,8 +266,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			i := publications
 			post, wantCaption := tests[i], tests[i].caption
 			switch post.id {
-			case 1718:
-				wantCaption = "Викторина из Telegram перенесена как обычный опрос."
+			case 103:
+				wantCaption += pendingReply
 			case 1719:
 				wantCaption += "\n\nОтвет на публикацию: https://vk.ru/wall-98765_10104\nОтвет на публикацию: https://t.me/c/1800123401/1718?single"
 			case 3056:
@@ -284,6 +291,14 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			}
 			publications++
 			return int64(post.id + 10000), nil
+		},
+		EditPostTextFunc: func(_ context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error {
+			want := "https://vk.ru/wall-98765_10104 https://t.me/unmapped_channel/111?single" + pendingReply
+			if groupID != mapping.VKGroupID || postID != 10103 || text != want || carousel || !slices.Equal(attachments, wantAttachments[0]) {
+				t.Fatalf("unexpected deferred edit of %d/%d: %q, attachments %v, carousel %v", groupID, postID, text, attachments, carousel)
+			}
+			linkEdits++
+			return nil
 		},
 		CreateCommentFunc: func(_ context.Context, groupID, postID, parentID int64, comment, guid string, _ ...string) (int64, error) {
 			if groupID != mapping.VKGroupID || postID != 11719 || guid == "" {
@@ -331,6 +346,9 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	s := newService(db)
 	if err := s.MigrateChannel(ctx, mapping); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.SyncPostLinks(ctx, mapping); err != nil || linkEdits != 1 {
+		t.Fatalf("deferred edits = %d, error %v", linkEdits, err)
 	}
 	for _, want := range tests {
 		post, err := s.postRepo.GetByTelegramMessage(ctx, mapping.TelegramChannelID, mapping.VKGroupID, want.id)

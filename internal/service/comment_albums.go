@@ -111,7 +111,6 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		return err
 	}
 	parents := albumCommentParents(albums, telegramCommentParents(replies))
-	commentTargets := commentAlbumReplyTargets(replies)
 	byMessage := make(map[int]telegram.Comment, len(replies))
 	for _, reply := range replies {
 		byMessage[reply.MessageID] = reply
@@ -141,7 +140,7 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		audioOnly := audioOnlyCommentAlbum(album.items)
 		comment.TelegramAudioOnly = &audioOnly
 		comment.TelegramHeader = commentHeader(first, byMessage[parent.messageID])
-		comment.ReplyContext = s.albumReplyContext(album, parent, commentTargets, postTargets)
+		comment.ReplyContext = s.albumReplyContext(album, parent, postTargets)
 		comment.Text = strings.Join(captions, "\n\n")
 		if first.Poll != nil {
 			comment.Text = commentPollText(comment.Text, first.Poll)

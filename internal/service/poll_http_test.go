@@ -71,6 +71,7 @@ func TestMigratePollHTTP(t *testing.T) {
 		name            string
 		text            string
 		wantText        string
+		quiz            bool
 		noPoll          bool
 		anonymous       bool
 		multiple        bool
@@ -81,6 +82,10 @@ func TestMigratePollHTTP(t *testing.T) {
 		saved           bool
 		want            []string
 	}{
+		{name: "quiz without text", quiz: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "quiz with original caption", quiz: true, text: "  Выберите ответ.  ", wantText: "  Выберите ответ.  ",
+			anonymous: true, disableRevoting: true, endDate: 2100000000,
+			want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "public without text", wantText: "Опрос", want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "anonymous with whitespace", text: " \t\n\u00a0", wantText: "Опрос", anonymous: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "multiple and timed with photo and caption", text: "  Выберите ответ.\nСпасибо!  ", wantText: "  Выберите ответ.\nСпасибо!  ", multiple: true, media: true, endDate: 2100000000, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
@@ -202,7 +207,7 @@ func TestMigratePollHTTP(t *testing.T) {
 			source := domain.Post{ID: 20, TelegramMessageID: 122, VKGroupID: 9, Text: tc.text, MediaCount: len(media.items)}
 			if !tc.noPoll {
 				source.Poll = &domain.Poll{
-					Question: "Чай?", Options: []string{"Да, пожалуйста", "Нет"},
+					Question: "Чай?", Options: []string{"Да, пожалуйста", "Нет"}, Quiz: tc.quiz,
 					Anonymous: tc.anonymous, AllowMultiple: tc.multiple, EndDate: tc.endDate, RevotingDisabled: tc.disableRevoting,
 				}
 			}

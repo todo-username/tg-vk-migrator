@@ -624,11 +624,13 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		}
 
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
-		text, _, err := s.rewritePostLinks(ctx, mapping, appendReplyContext(comment.Text, comment.ReplyContext))
+		text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
 		if err != nil {
 			result = errors.Join(result, err)
 			continue
 		}
+
+		text = appendReplyContext(text, commentReplyContext(comment.ReplyContext))
 
 		baseGUID := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
 		var replyTo int64
@@ -957,23 +959,15 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if audioOnly && post.Poll == nil && len(post.ReplyTargets) == 0 {
 		sourceText = ""
 	}
-	if post.Poll != nil {
-		if post.Poll.Quiz {
-			const quizNotice = "Викторина из Telegram перенесена как обычный опрос."
-			if strings.TrimSpace(sourceText) == "" {
-				sourceText = quizNotice
-			} else {
-				sourceText = appendReplyContext(sourceText, quizNotice)
-			}
-		} else if strings.TrimSpace(sourceText) == "" {
-			sourceText = "Опрос"
-		}
+	if post.Poll != nil && !post.Poll.Quiz && strings.TrimSpace(sourceText) == "" {
+		sourceText = "Опрос"
 	}
-	sourceText = appendReplyContext(sourceText, s.postReplyContext(ctx, mapping, post))
+	replyContext := s.postReplyContext(ctx, mapping, post)
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
 	if err != nil {
 		return 0, nil, err
 	}
+	text = appendReplyContext(text, replyContext)
 	explicitPreview := len(attachments) == 0 && validWallPreviewURL(post.PreviewURL)
 	if explicitPreview {
 		attachments = []string{post.PreviewURL}
@@ -1019,7 +1013,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 
 	var edit *domain.PostLinkEdit
 	if unresolved {
-		edit = &domain.PostLinkEdit{OriginalText: sourceText, SentText: text, Attachments: attachments, Carousel: post.Carousel}
+		edit = &domain.PostLinkEdit{OriginalText: sourceText, ReplyContext: replyContext, SentText: text, Attachments: attachments, Carousel: post.Carousel}
 	}
 	return vkPostID, edit, nil
 }
@@ -1309,12 +1303,14 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		if audioOnly != nil && *audioOnly {
 			sourceText = ""
 		}
-		sourceText = appendReplyContext(sourceText, comment.ReplyContext)
+		replyContext := commentReplyContext(comment.ReplyContext)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 		text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
 		if err != nil {
 			return err
 		}
+
+		text = appendReplyContext(text, replyContext)
 
 		firstUpload := comment.VKAttachment == ""
 		attachments, err := s.commentAttachments(ctx, repo, post, comment)
@@ -1423,7 +1419,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		var edit *domain.PostLinkEdit
 		if unresolved {
-			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, sourceText), SentText: parts[0].Text, Attachments: parts[0].Attachments}
+			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, sourceText), ReplyContext: replyContext, SentText: parts[0].Text, Attachments: parts[0].Attachments}
 		}
 		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentIDs[0], edit, vkCommentIDs); err != nil {
 			return fmt.Errorf("save published VK comment %d: %w", vkCommentIDs[0], err)

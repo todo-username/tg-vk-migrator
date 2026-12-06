@@ -127,7 +127,7 @@ func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
 		t.Fatalf("spoiler album = %+v", got)
 	}
 	if got := stored[1]; got.TelegramReplyToID != 81 || got.Text != "к фото" ||
-		got.ReplyContext != "Ответ на элемент №2 альбома комментария: https://t.me/c/42/82?single" {
+		got.ReplyContext != "" {
 		t.Fatalf("album reply = %+v", got)
 	}
 	if got := stored[2]; got.TelegramReplyToID != 84 || got.ReplyContext != "" {

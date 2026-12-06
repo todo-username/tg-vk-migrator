@@ -34,16 +34,12 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 	if err != nil {
 		return telegramPostLink{}
 	}
-	// Ссылка на стену VK не может обозначать отдельное вложение альбома, комментарий, ветку или
-	// позицию воспроизведения.
+	// Ссылка на стену VK не может обозначать комментарий, ветку или позицию воспроизведения.
 	query := parsed.Query()
 	for _, key := range []string{"thread", "comment", "t", "task", "option"} {
 		if query.Has(key) {
 			return telegramPostLink{}
 		}
-	}
-	if query.Has("single") && !strings.HasPrefix(strings.ToLower(parsed.Path), "/s/") {
-		return telegramPostLink{}
 	}
 	host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
 	if parsed.Scheme == "tg" {
@@ -188,6 +184,7 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 	}
 
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
+	text = appendReplyContext(text, edit.ReplyContext)
 	attachments := edit.Attachments
 	if err == nil && len(edit.VideoAttachments) > 0 {
 		attachments, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
