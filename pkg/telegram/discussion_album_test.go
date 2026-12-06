@@ -8,7 +8,6 @@ import (
 )
 
 func TestDiscussionAlbumUsesProvenanceAndExcludesRoot(t *testing.T) {
-	// Arrange
 	forward := func(id, post int, peerID, channelID, group int64) *tg.Message {
 		m := &tg.Message{ID: id, PeerID: &tg.PeerChannel{ChannelID: peerID}}
 		m.SetGroupedID(group)
@@ -25,17 +24,14 @@ func TestDiscussionAlbumUsesProvenanceAndExcludesRoot(t *testing.T) {
 		forward(20, 735, 42, 8, 200),
 	}
 
-	// Act
 	got := discussionAlbum(messages, 8, 735)
 
-	// Assert
 	if got.DiscussionID != 42 || !reflect.DeepEqual(got.Members, map[int]int{21: 736}) {
 		t.Fatalf("discussion album = %+v", got)
 	}
 }
 
 func TestConvertMessageKeepsChannelReplyTarget(t *testing.T) {
-	// Arrange
 	for _, tc := range []struct {
 		name     string
 		explicit tg.PeerClass
@@ -54,10 +50,8 @@ func TestConvertMessageKeepsChannelReplyTarget(t *testing.T) {
 			message := &tg.Message{ID: 10, Post: true, PeerID: &tg.PeerChannel{ChannelID: 8}}
 			message.SetReplyTo(header)
 
-			// Act
 			got := convertMessage(message)
 
-			// Assert
 			if got.ChannelReply.ChannelID != tc.want || tc.want != 0 && got.ChannelReply.MessageID != 7 {
 				t.Fatalf("reply target = %+v, want peer %d", got.ChannelReply, tc.want)
 			}

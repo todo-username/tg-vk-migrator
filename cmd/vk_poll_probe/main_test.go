@@ -40,7 +40,6 @@ func pollFixture(t *testing.T, handler http.HandlerFunc) string {
 }
 
 func TestPublicationModesAndReadback(t *testing.T) {
-	// Arrange.
 	var mu sync.Mutex
 	var calls, messages, guids []string
 	var polls int
@@ -94,7 +93,6 @@ func TestPublicationModesAndReadback(t *testing.T) {
 	var out bytes.Buffer
 	log := logger.NewLogger()
 
-	// Act. Each command constructs a fresh client using the same state directory.
 	for _, opts := range []options{
 		{mode: "inspect", group: 42, poll: 99, state: state, live: true},
 		{mode: "without-text", group: 42, state: state, live: true},
@@ -107,7 +105,6 @@ func TestPublicationModesAndReadback(t *testing.T) {
 		}
 	}
 
-	// Assert.
 	mu.Lock()
 	defer mu.Unlock()
 	want := []string{"polls.getById", "polls.create", "wall.post", "wall.getById", "polls.create", "wall.post", "wall.getById", "wall.getById", "wall.getById"}
@@ -146,7 +143,6 @@ func TestPublicationFailuresAndRestart(t *testing.T) {
 			want:     "wall.getById did not verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange.
 			var mu sync.Mutex
 			var calls []string
 			state := pollFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -173,11 +169,9 @@ func TestPublicationFailuresAndRestart(t *testing.T) {
 			var out bytes.Buffer
 			log := logger.NewLogger()
 
-			// Act.
 			first := run(t.Context(), opts, &out, log)
 			repeat := run(t.Context(), opts, &out, log)
 
-			// Assert.
 			if first == nil || !strings.Contains(first.Error(), tc.want) || repeat == nil {
 				t.Fatalf("first=%v repeat=%v", first, repeat)
 			}
@@ -214,7 +208,6 @@ func TestPublicationFailuresAndRestart(t *testing.T) {
 }
 
 func TestPollProbeConcurrentReservation(t *testing.T) {
-	// Arrange.
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	state := pollFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +236,6 @@ func TestPollProbeConcurrentReservation(t *testing.T) {
 	opts := options{mode: "with-text", group: 42, state: state, live: true}
 	log := logger.NewLogger()
 
-	// Act.
 	first := make(chan error, 1)
 	go func() { first <- run(t.Context(), opts, &bytes.Buffer{}, log) }()
 	select {
@@ -254,7 +246,6 @@ func TestPollProbeConcurrentReservation(t *testing.T) {
 	second := run(t.Context(), opts, &bytes.Buffer{}, log)
 	close(release)
 
-	// Assert.
 	if err := <-first; err != nil {
 		t.Fatal(err)
 	}

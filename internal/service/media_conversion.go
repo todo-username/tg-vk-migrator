@@ -21,14 +21,14 @@ const gifPaletteFilter = "format=rgba,split[a][b];[a]palettegen=reserve_transpar
 func animationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]byte, error) {
 	inputArgs := []string{"-format_whitelist", "mov,matroska,webm"}
 	if webmSticker {
-		// FFmpeg's native VP9 decoder ignores the WebM alpha plane.
+		// Встроенный декодер VP9 в FFmpeg игнорирует альфа-канал WebM.
 		inputArgs = append(inputArgs, "-c:v", "libvpx-vp9")
 	}
 	return convertMedia(ctx, data, ".gif", inputArgs,
 		[]string{"-an", "-vf", "fps=15,scale=w='min(480,iw)':h=-1:flags=lanczos," + gifPaletteFilter, "-gifflags", "0"})
 }
 
-// wallAnimationAsGIF keeps the source frame timing and visible proportions.
+// wallAnimationAsGIF сохраняет длительность кадров и видимые пропорции.
 func wallAnimationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]byte, error) {
 	inputArgs := []string{"-format_whitelist", "mov,matroska,webm"}
 	if webmSticker {

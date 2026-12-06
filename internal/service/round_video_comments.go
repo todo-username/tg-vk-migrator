@@ -30,7 +30,6 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		existingAttachments = strings.Split(attachmentList, ",")
 	}
 
-	// Extract video attachments from existing ones
 	var videoAttachments []string
 	for i, att := range existingAttachments {
 		if (position < 0 || position == i) && (strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip")) {
@@ -38,7 +37,6 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		}
 	}
 
-	// Convert video attachments to comment-friendly format (video-{owner}_{id})
 	var formattedVideos []string
 	for _, att := range videoAttachments {
 		formattedVideos = append(formattedVideos, commentAttachmentFormat(att))
@@ -48,13 +46,11 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		return nil
 	}
 
-	// Get all VK comment IDs (for batched comments)
 	vkCommentIDs := comment.VKCommentIDs
 	if len(vkCommentIDs) == 0 {
 		vkCommentIDs = []int64{comment.VKCommentID}
 	}
 
-	// Prepare video attachments (handle conversion, fallback detection)
 	preparedVideos, err := s.vkClient.PrepareCommentVideos(ctx, formattedVideos)
 	if err != nil {
 		return err
@@ -64,7 +60,6 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 			vkCommentIDs[0], len(formattedVideos), len(preparedVideos))
 	}
 
-	// Replace videos at their original positions.
 	videoIdx := 0
 	for i, att := range existingAttachments {
 		if (position < 0 || position == i) && (strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip")) {
@@ -114,7 +109,6 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		}
 	}
 
-	// Edit each VK comment with the appropriate attachment batches
 	for i, vkID := range vkCommentIDs {
 		if position >= 0 && position/vkMaxAttachmentsPerComment != i {
 			continue
@@ -131,7 +125,6 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		}
 	}
 
-	// Save the repaired attachments back to DB
 	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, parts[0].Text, ""); err != nil {
 		return err
 	}

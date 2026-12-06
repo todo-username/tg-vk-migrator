@@ -24,7 +24,7 @@ func New(requestsPerSecond int) *RateLimiter {
 	}
 }
 
-// Pause delays requests from every worker sharing this limiter.
+// Pause задерживает запросы всех исполнителей с общим ограничителем.
 func (rl *RateLimiter) Pause(duration time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -33,7 +33,7 @@ func (rl *RateLimiter) Pause(duration time.Duration) {
 	}
 }
 
-// SetIntervalMultiplier changes the rate for future grants without shortening a pending pause.
+// SetIntervalMultiplier меняет частоту будущих запросов, сохраняя срок текущей паузы.
 func (rl *RateLimiter) SetIntervalMultiplier(multiplier int) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

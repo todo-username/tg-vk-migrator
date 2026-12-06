@@ -1,4 +1,4 @@
-# Binaries
+# Исполняемые файлы
 *.exe
 *.exe~
 *.dll
@@ -7,21 +7,24 @@
 /migrator
 /create_session
 /vk_auth
+/vk_audio_probe
+/vk_poll_probe
 
-# Test binary
+# Тестовые бинарники
 *.test
 
-# Output of the go coverage tool
+# Отчёты Go о покрытии
 *.out
 
-# Dependency directories
+# Локальные зависимости
 vendor/
 
-# Go workspace file
+# Локальная рабочая область Go
 go.work
 
-# Environment variables
+# Настройки окружения и их резервные копии
 .env
+.env.bak.*
 
 # IDE
 .idea/
@@ -30,23 +33,25 @@ go.work
 *.swo
 *~
 
-# OS
+# Системные файлы
 .DS_Store
 Thumbs.db
 
-# Logs
+# Журналы и резервные копии
 *.log
 logs/
 backups/
+/backup.sql
 
-# Temporary files
+# Временные файлы
 tmp/
 temp/
 
-# Telegram session (содержит ключ авторизации аккаунта!)
+# Сессии и токены
 session/
 session.json
+vk_token.json
 
-# Database
+# Локальные базы данных
 *.db
 *.sqlite

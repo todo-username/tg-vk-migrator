@@ -10,10 +10,11 @@ fi
 
 if [[ ! -f .env ]]; then
     (umask 077; cp .env.example .env)
-    echo "Заполните .env своими данными и повторите запуск scripts/install.sh."
+    echo "Заполните .env и создайте каталог FFMPEG_HOST_TEMP_DIR. Шаги описаны в QUICKSTART.md."
     exit 0
 fi
 
+docker compose config --quiet
 mkdir -p session
 docker compose build migrator
 docker compose run --rm --no-deps migrator sh -ec '

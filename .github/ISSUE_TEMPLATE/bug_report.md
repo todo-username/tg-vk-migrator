@@ -1,5 +1,5 @@
 ---
-name: Bug Report
+name: Сообщение об ошибке
 about: Сообщить об ошибке
 title: '[BUG] '
 labels: bug
@@ -33,7 +33,7 @@ assignees: ''
 
 ## Конфигурация
 ```bash
-# Вставьте .env (без токенов!)
+# Перечислите только относящиеся к ошибке параметры. Уберите пароли, токены и личные ID.
 TELEGRAM_RATE_LIMIT=25
 VK_RATE_LIMIT=3
 BATCH_SIZE=100

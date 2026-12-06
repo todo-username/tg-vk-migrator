@@ -9,7 +9,6 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// renderText preserves Telegram's text entities as readable plain text for VK.
 func renderText(text string, entities []tg.MessageEntityClass) string {
 	if len(entities) == 0 {
 		return text

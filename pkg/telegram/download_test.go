@@ -101,7 +101,6 @@ func TestDocumentAudioMetadata(t *testing.T) {
 }
 
 func TestDownloadMediaLargeVideoLimitBeforeAllocatingPayload(t *testing.T) {
-	// Arrange
 	const size = 1_092_002_221
 	for _, tc := range []struct {
 		name      string
@@ -128,10 +127,8 @@ func TestDownloadMediaLargeVideoLimitBeforeAllocatingPayload(t *testing.T) {
 				Document: &tg.Document{ID: 42, Size: size, MimeType: "video/mp4"},
 			}}
 
-			// Act
 			file, err := client.downloadMedia(t.Context(), msg, tc.limit, nil)
 
-			// Assert
 			if file != nil || err == nil || reads != tc.wantReads {
 				t.Fatalf("file=%v, Telegram requests=%d, error=%v", file, reads, err)
 			}

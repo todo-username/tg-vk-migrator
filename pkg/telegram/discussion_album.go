@@ -6,7 +6,8 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// DiscussionAlbum maps non-root autoforwards in a discussion to channel message IDs.
+// DiscussionAlbum сопоставляет автопересланные элементы обсуждения с сообщениями канала, кроме
+// корневого.
 type DiscussionAlbum struct {
 	DiscussionID int64
 	Members      map[int]int
@@ -35,7 +36,7 @@ func discussionAlbum(messages []tg.MessageClass, channelID int64, threadID int) 
 	if len(messages) == 0 {
 		return DiscussionAlbum{}
 	}
-	// Telegram returns the discussion root as the last message.
+	// Telegram возвращает корень обсуждения последним сообщением.
 	root, ok := messages[len(messages)-1].(*tg.Message)
 	if !ok {
 		return DiscussionAlbum{}

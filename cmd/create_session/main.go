@@ -108,7 +108,6 @@ func main() {
 	fmt.Printf("Сессия успешно сохранена в %s\n", sessionFile)
 }
 
-// loginByQR показывает QR-код и ждёт, пока его отсканируют в приложении Telegram.
 func loginByQR(ctx context.Context, client *telegram.Client, loggedIn qrlogin.LoggedIn, pngPath string) error {
 	show := func(_ context.Context, token qrlogin.Token) error {
 		code, err := qr.Encode(token.URL(), qr.M)
@@ -141,8 +140,7 @@ func loginByQR(ctx context.Context, client *telegram.Client, loggedIn qrlogin.Lo
 	return nil
 }
 
-// printQR выводит QR-код полублоками: один символ — два модуля по вертикали.
-// Рассчитано на тёмный фон терминала (светлые модули рисуются заливкой).
+// Полублоки QR-кода рассчитаны на тёмный фон терминала: заливка обозначает светлый модуль.
 func printQR(code *qr.Code) {
 	const quiet = 2
 	size := code.Size
@@ -186,7 +184,6 @@ func savePNG(token qrlogin.Token, path string) error {
 	return png.Encode(f, img)
 }
 
-// loginByCode — вход по коду с выводом того, куда Telegram отправил код, и возможностью переотправки.
 func loginByCode(ctx context.Context, client *telegram.Client) error {
 	authClient := client.Auth()
 

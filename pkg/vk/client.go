@@ -37,14 +37,12 @@ func IsDocumentFormatRejected(err error) bool {
 	return errors.As(err, &uploadErr) && (uploadErr.Err == "wrong_mp3_file" || uploadErr.Err == "wrong_m4a_file")
 }
 
-// TokenProvider выдаёт актуальный access token VK.
 type TokenProvider interface {
 	AccessToken(ctx context.Context) (string, error)
 	// ForceRefresh обновляет токен, отвергнутый VK. Для статического токена возвращает ошибку.
 	ForceRefresh(ctx context.Context, failedToken string) (string, error)
 }
 
-// StaticToken — неизменяемый токен (VK_ACCESS_TOKEN).
 type StaticToken string
 
 func (t StaticToken) AccessToken(context.Context) (string, error) { return string(t), nil }
@@ -127,7 +125,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		case errors.As(err, &requestErr):
 			err = uploadTransportError(requestErr)
 		case errors.As(err, &responseErr):
-			// Error text and request parameters may echo upload credentials.
+			// Текст ошибки и параметры запроса могут содержать данные доступа к загрузке.
 			if rejected := gifAPIRejection(method, responseErr, params); rejected != nil {
 				if method == "wall.post" {
 					rejected.detail = wallPostAPIError(responseErr)
@@ -159,8 +157,8 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		if c.pollProbe {
 			return resp, err
 		}
-		// Share the existing request-loop budget with rate-limit retries.
-		// Once a request has an unknown outcome, no branch below retries it.
+		// Используем общий лимит попыток с повторами при ограничении частоты. Запрос с неизвестным
+		// результатом больше не повторяется.
 		retryingReply = canRetryReply && replyRetries < 3 && attempt < maxRateLimitRetries &&
 			parent.recent() && responseErr != nil && replyParentParameterError(responseErr)
 		if retryingReply {
@@ -190,7 +188,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	}
 }
 
-// PublicationRejected reports that VK rejected the operation or the request was never sent.
+// PublicationRejected сообщает, что VK отклонил операцию или запрос не был отправлен.
 func PublicationRejected(err error) bool {
 	return errors.Is(err, errPublicationNotSent) || errors.Is(err, api.ErrAuth) || errors.Is(err, api.ErrPermission) ||
 		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrParam) ||
@@ -303,7 +301,6 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 }
 
 func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (object.PhotosPhoto, error) {
-	// Получаем URL для загрузки
 	builder := params.NewPhotosGetWallUploadServerBuilder()
 	builder.GroupID(int(groupID))
 
@@ -312,7 +309,6 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("get VK photo upload server: %w", err))
 	}
 
-	// Загружаем файл
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 	part, err := writer.CreateFormFile("photo", fileName)
@@ -343,7 +339,6 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("VK photo transfer returned HTTP %d", resp.StatusCode))
 	}
 
-	// Читаем ответ
 	uploadResp := struct {
 		Server int    `json:"server"`
 		Photo  string `json:"photo"`
@@ -357,7 +352,6 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 		return object.PhotosPhoto{}, beforeMediaSave(errors.New("VK returned no preliminary photo receipt"))
 	}
 
-	// Сохраняем фото
 	saveBuilder := params.NewPhotosSaveWallPhotoBuilder()
 	saveBuilder.GroupID(int(groupID))
 	saveBuilder.Photo(uploadResp.Photo)
@@ -377,7 +371,6 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 }
 
 func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
-	// Создаем видео
 	builder := params.NewVideoSaveBuilder()
 	builder.GroupID(int(groupID))
 	builder.Name(fileName)
@@ -410,7 +403,6 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 		return "", "", fmt.Errorf("VK rejected video transfer (code %d)", uploadErr.Code)
 	}
 
-	// Ждем обработки видео
 	time.Sleep(5 * time.Second)
 
 	attachmentType := "video"
@@ -425,8 +417,8 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	return attachmentType, attachmentID, nil
 }
 
-// newMediaUploadRequest buffers only the multipart envelope and can replay
-// the same bytes on a method-preserving HTTP redirect.
+// newMediaUploadRequest буферизует только служебные поля multipart и повторяет те же байты при
+// редиректе с сохранением метода.
 func newMediaUploadRequest(ctx context.Context, uploadURL, field, fileName, contentType string, data []byte) (*http.Request, error) {
 	var envelope bytes.Buffer
 	writer := multipart.NewWriter(&envelope)
@@ -458,13 +450,12 @@ func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []
 	return c.uploadDocument(ctx, groupID, fileBytes, fileName, false)
 }
 
-// UploadWallGIF preserves a document access key for wall attachment references.
+// UploadWallGIF сохраняет ключ доступа к документу для вложения на стене.
 func (c *Client) UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 	return c.uploadDocument(ctx, groupID, fileBytes, fileName, true)
 }
 
 func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string, keepAccessKey bool) (string, string, error) {
-	// Получаем URL для загрузки документа
 	builder := params.NewDocsGetWallUploadServerBuilder()
 	builder.GroupID(int(groupID))
 
@@ -491,8 +482,8 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		return "", "", beforeMediaSave(errors.New("VK returned an invalid document upload URL"))
 	}
 
-	// net/http changes POST to GET on 301, 302 and 303. Keep multipart POSTs
-	// on method-preserving redirects and handle other redirects as transfer failures.
+	// net/http меняет POST на GET при 301, 302 и 303. Передача multipart допускает редирект с
+	// сохранением метода. Другие редиректы считаются сбоями передачи.
 	client := *c.httpClient
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if next.Method != http.MethodPost || len(via) >= 10 {
@@ -524,7 +515,6 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		}
 	}
 
-	// Читаем ответ
 	uploadResp := struct {
 		File string `json:"file"`
 		api.UploadError
@@ -546,7 +536,6 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		return "", "", documentTransferFailure(errors.New("VK returned no preliminary document receipt"))
 	}
 
-	// Сохраняем документ
 	saveBuilder := params.NewDocsSaveBuilder()
 	saveBuilder.File(uploadResp.File)
 	saveBuilder.Title(fileName)
@@ -670,7 +659,6 @@ func (c *Client) GetGroupInfo(ctx context.Context, groupID int64) error {
 	return nil
 }
 
-// CheckWallPost verifies that the post belongs to the intended community wall.
 func (c *Client) CheckWallPost(ctx context.Context, groupID, postID int64) error {
 	ref := fmt.Sprintf("-%d_%d", groupID, postID)
 	response, err := c.api.WallGetByID(api.Params{"posts": ref}.WithContext(ctx))

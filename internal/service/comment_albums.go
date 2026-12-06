@@ -170,7 +170,7 @@ func audioOnlyCommentAlbum(items []telegram.Comment) bool {
 	return len(items) > 0
 }
 
-// Previously imported comments have no recorded media classification.
+// У ранее импортированных комментариев тип медиа не сохранён.
 func (s *MigrationService) legacyCommentAudioOnly(ctx context.Context, channelID int64, comment *domain.Comment, threads map[int]map[int]telegram.Comment) (*bool, error) {
 	threadID := comment.TelegramMediaThreadID
 	source, ok := threads[threadID]

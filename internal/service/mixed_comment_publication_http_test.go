@@ -63,7 +63,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					{"593", "591", nested, 1, "Third → Other", "photo1099472842_23"},
 					{"594", "", later, 0, "Later", ""},
 				}
-				// Assign distinct content to each source and give its VK copy a different ID.
+
 				photoContent := make(map[string]uint8)
 				copies := make(map[string]string)
 				for _, expected := range want {

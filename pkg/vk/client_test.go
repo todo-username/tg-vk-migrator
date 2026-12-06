@@ -341,7 +341,6 @@ func TestDocumentTransferSeparatesHTTP413FromTemporaryFailures(t *testing.T) {
 		{http.StatusRequestEntityTooLarge, true}, {http.StatusGatewayTimeout, false},
 	} {
 		t.Run(http.StatusText(tt.status), func(t *testing.T) {
-			// Arrange
 			c := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/method/docs.getWallUploadServer":
@@ -353,10 +352,8 @@ func TestDocumentTransferSeparatesHTTP413FromTemporaryFailures(t *testing.T) {
 				}
 			})
 
-			// Act
 			_, _, err := c.UploadDocument(t.Context(), 9, []byte("data"), "file.pdf")
 
-			// Assert
 			if !errors.Is(err, ErrUploadBeforeSave) || !errors.Is(err, ErrDocumentTransfer) ||
 				errors.Is(err, ErrDocumentTooLarge) != tt.tooLarge {
 				t.Fatalf("HTTP %d classification: %v", tt.status, err)

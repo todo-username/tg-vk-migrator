@@ -120,7 +120,6 @@ func main() {
 	}
 }
 
-// startCallbackServer поднимает локальный HTTP-сервер, если redirect URI указывает на localhost.
 func startCallbackServer(redirectURI string, results chan<- callback) *http.Server {
 	u, err := url.Parse(redirectURI)
 	if err != nil {

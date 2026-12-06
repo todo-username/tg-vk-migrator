@@ -21,8 +21,6 @@ func (r *CommentRepository) DB() *sql.DB {
 	return r.pool
 }
 
-// CommentRepositoryInterface defines the interface for comment repository operations.
-// This is defined as a type alias to the concrete type for ease of use in tests and mocks.
 type CommentRepositoryInterface interface {
 	DB() *sql.DB
 	LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error)
@@ -102,7 +100,7 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 	return err
 }
 
-// ExistingAlbumComment protects already published items from regrouping.
+// ExistingAlbumComment защищает опубликованные элементы от повторной группировки.
 func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int64, memberIDs []int) (canonical int, split bool, err error) {
 	album, err := json.Marshal(memberIDs)
 	if err != nil {
@@ -196,14 +194,15 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	return comments, rows.Err()
 }
 
-// SaveAudioOnly records the source classification before a legacy comment is published.
+// SaveAudioOnly сохраняет тип исходного медиа перед публикацией ранее импортированного
+// комментария.
 func (r *CommentRepository) SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error {
 	result, err := r.db.ExecContext(ctx, `
         UPDATE comments SET telegram_audio_only = $1 WHERE id = $2`, audioOnly, commentID)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save audio classification for comment %d", commentID))
 }
 
-// CheckCommentMediaUploads checks publishing slots before asking Telegram for any files.
+// CheckCommentMediaUploads проверяет позиции вложений перед скачиванием из Telegram.
 func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commentID int64) error {
 	var slot string
 	err := r.db.QueryRowContext(ctx, `
@@ -220,7 +219,8 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 	return fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
 }
 
-// A missing slot is unattempted, JSON null is unresolved, and a string is a saved attachment.
+// Отсутствие позиции означает, что загрузка ещё не началась, null в JSON — что результат
+// неизвестен, строка — что вложение сохранено.
 func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
 	var exists bool
 	var attachment sql.NullString
@@ -258,7 +258,7 @@ func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentI
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save upload for comment %d media %s", commentID, slot))
 }
 
-// SaveCommentPhotoUpload stores evidence and the slot receipt in one write.
+// SaveCommentPhotoUpload сохраняет данные для сверки и квитанцию загрузки одним запросом.
 func (r *CommentRepository) SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error {
 	data, err := json.Marshal(receipt)
 	if err != nil {
@@ -287,7 +287,7 @@ func (r *CommentRepository) CommentPhotoReceipts(ctx context.Context, commentID 
 	}
 	var receipts map[string]domain.CommentPhotoReceipt
 	if err := json.Unmarshal(data, &receipts); err != nil {
-		// JSON errors can include the stored key or receipt content.
+		// Ошибка JSON может содержать сохранённый ключ или содержимое квитанции.
 		return nil, fmt.Errorf("invalid photo receipts for comment %d", commentID)
 	}
 	return receipts, nil
@@ -314,9 +314,9 @@ func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64,
 	return err
 }
 
-// FindCommentParent also recognizes deliberately skipped comments without a VK ID.
-// For multi-part parents it returns the last saved VK comment ID by save order;
-// falls back to legacy single vk_comment_id when there is no multi-part array.
+// FindCommentParent распознаёт намеренно пропущенные комментарии без ID VK. Для родителя из
+// нескольких частей возвращается последний ID в порядке сохранения. Для старой записи без
+// массива используется vk_comment_id.
 func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error) {
 	var vkID int64
 	var complete bool
@@ -369,7 +369,6 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 			return nil, fmt.Errorf("unmarshal vk_comment_ids: %w", err)
 		}
 	}
-	// Backward compatibility: if vk_comment_ids is empty, use vk_comment_id
 	if len(vkCommentIDs) == 0 && vkCommentID > 0 {
 		vkCommentIDs = []int64{vkCommentID}
 	}
@@ -384,7 +383,8 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	return &comment, nil
 }
 
-// LockPost serializes comment publishing for a post across workers and backfill commands.
+// LockPost обеспечивает последовательную публикацию комментариев к посту, включая публикацию из
+// команд восстановления.
 func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error) {
 	conn, err := r.pool.Conn(ctx)
 	if err != nil {
@@ -395,7 +395,7 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 		defer cancel()
 		var released bool
 		if err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", -postID).Scan(&released); err != nil {
-			// A connection with an unknown lock state must not return to the pool.
+			// Соединение с неизвестным состоянием блокировки нельзя возвращать в пул.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		conn.Close()
@@ -407,7 +407,7 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 	return &CommentRepository{db: conn, pool: r.pool}, unlock, nil
 }
 
-// BeginCommentPublication records the attempt before sending it to VK.
+// BeginCommentPublication фиксирует попытку перед запросом в VK.
 func (r *CommentRepository) BeginCommentPublication(ctx context.Context, commentID int64) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_publication_pending = TRUE
@@ -431,7 +431,6 @@ func requirePublicationUpdate(result sql.Result, err error, message string) erro
 	return err
 }
 
-// SaveVKCommentIDs stores all VK comment IDs for a batched comment.
 func (r *CommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int64, vkCommentIDs []int64) error {
 	ids, err := json.Marshal(vkCommentIDs)
 	if err != nil {
@@ -448,7 +447,6 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 	if err != nil {
 		return err
 	}
-	// Store all VK comment IDs if provided
 	if len(vkCommentIDs) > 0 {
 		ids, err := json.Marshal(vkCommentIDs)
 		if err != nil {
@@ -495,8 +493,8 @@ func (r *CommentRepository) MarkFailed(ctx context.Context, commentID int64, err
 	return err
 }
 
-// SaveRoundVideoRepair updates queued link edits as well as the comment, so a
-// later cross-post link update cannot restore the video fallback.
+// SaveRoundVideoRepair также обновляет очередь правок ссылок, чтобы межпостовая правка не
+// вернула временную ссылку на видео.
 func (r *CommentRepository) SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error {
 	_, err := r.db.ExecContext(ctx, `
 		WITH repaired AS (

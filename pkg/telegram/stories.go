@@ -10,7 +10,7 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// ActiveStories returns the IDs of public, unprotected stories in publication order.
+// ActiveStories возвращает ID публичных незащищённых сторис в порядке публикации.
 func (c *Client) ActiveStories(ctx context.Context, channelID int64) ([]int, error) {
 	channel, err := c.ResolveChannel(ctx, channelID)
 	if err != nil {

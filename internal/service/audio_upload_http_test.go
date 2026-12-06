@@ -32,7 +32,7 @@ func (tr localVKTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, errors.New("unexpected test request destination")
 	}
 	if tr.shouldStall(req.URL.Path) {
-		// The server sends no headers on this branch, so there is no body to read.
+		// На этой ветке сервер не отправляет заголовки, поэтому тело ответа недоступно.
 		ctx, cancel := context.WithTimeout(req.Context(), 250*time.Millisecond)
 		defer cancel()
 		req = req.Clone(ctx)

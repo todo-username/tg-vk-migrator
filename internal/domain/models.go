@@ -7,7 +7,6 @@ type ChannelMapping struct {
 	VKGroupID         int64
 }
 
-// TelegramMessageRef identifies a message in a channel or supergroup.
 type TelegramMessageRef struct {
 	ChannelID int64 `json:"channel_id"`
 	MessageID int   `json:"message_id"`
@@ -30,7 +29,7 @@ type Post struct {
 	PreviewURL        string
 	Poll              *Poll
 	CreatedAt         time.Time
-	Status            string // pending, processing, completed, failed, skipped
+	Status            string
 	ErrorMessage      string
 	RetryCount        int
 	RetryAfter        *time.Time
@@ -42,11 +41,11 @@ type Media struct {
 	TelegramFileID     string // ключ "<channel_id>:<message_id>": файл скачивается заново по сообщению
 	TelegramMessageID  int
 	TelegramMediaIndex int
-	TelegramFileType   string // photo, video, document, audio
+	TelegramFileType   string
 	VKAttachmentType   string
 	VKAttachmentID     string
 	VKUploadPending    bool
-	Status             string // pending, downloading, uploading, completed, failed
+	Status             string
 	RetryCount         int
 }
 
@@ -58,14 +57,14 @@ type Comment struct {
 	TelegramAlbumIDs      []int
 	TelegramMediaThreadID int // ID поста в канале, если в комментарии есть файл
 	VKAttachment          string
-	VKCommentID           int64   // Первый VK comment ID (для обратной совместимости)
-	VKCommentIDs          []int64 // Все VK comment IDs (для разбитых комментариев)
+	VKCommentID           int64 // Первый VK comment ID (для обратной совместимости)
+	VKCommentIDs          []int64
 	VKPublicationPending  bool
 	VKPublicationGUID     string
 	VKRepairAttachment    string
 	ReplyContext          string
 	TelegramHeader        string
-	TelegramAudioOnly     *bool // nil for comments imported before audio caption filtering
+	TelegramAudioOnly     *bool // nil у комментариев, импортированных до фильтрации подписей аудио
 	Text                  string
 	CreatedAt             time.Time
 	Status                string
@@ -85,7 +84,7 @@ type Poll struct {
 }
 
 const (
-	StatusUploadTooLarge = "upload_too_large" // confirmed VK document rejection, before saving
+	StatusUploadTooLarge = "upload_too_large" // подтверждённый отказ VK до сохранения документа
 	StatusPending        = "pending"
 	StatusProcessing     = "processing"
 	StatusCompleted      = "completed"
@@ -102,11 +101,11 @@ const (
 	MediaTypeTGS       = "tgs"
 )
 
-// PostLinkEdit carries a published message's source text and immutable attachment IDs.
+// PostLinkEdit содержит исходный текст публикации и неизменяемые ID вложений.
 type PostLinkEdit struct {
 	OriginalText     string
 	SentText         string
 	Attachments      []string
-	VideoAttachments []string // original ordered attachments while processing is pending
+	VideoAttachments []string // вложения в исходном порядке, пока идёт обработка
 	Carousel         bool
 }

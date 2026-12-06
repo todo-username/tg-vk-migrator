@@ -23,7 +23,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
-// A synchronous transport lets synctest advance the real readiness timer.
+// Синхронный транспорт позволяет synctest управлять реальным таймером ожидания готовности.
 type commentVKTransport http.HandlerFunc
 
 func (transport commentVKTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -201,7 +201,7 @@ func TestSyncLinkEditRestoresHistoricalVideoInPlace(t *testing.T) {
 			}
 			visibleText, visibleMedia = originalText, "photo-9_11,"+videoID
 			if edits == 1 {
-				// Simulate a lost response after VK applied the edit.
+				// Имитируем потерю ответа после того, как VK применил правку.
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}

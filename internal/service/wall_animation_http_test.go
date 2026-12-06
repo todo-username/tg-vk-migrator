@@ -423,7 +423,7 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 						} else if tc.mime == "video/mp4" || tc.mime == "video/webm" {
 							width := 32
 							if tc.mime == "video/mp4" {
-								width = 64 // MP4 fixture has sample aspect ratio 2:1.
+								width = 64 // У тестового MP4 соотношение сторон пикселя 2:1.
 							}
 							if frames.Config.Width != width || frames.Config.Height != 48 || len(frames.Image) != 6 {
 								t.Errorf("GIF dimensions or frame count changed: %+v, frames=%d", frames.Config, len(frames.Image))
@@ -629,7 +629,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 243774281, MediaCount: 1 + len(media.extra)}
 
 			err := newService().migratePost(t.Context(), &post)
-			// A fresh service resumes using the same persisted post and media state.
+
 			post.VKPostID = dbState.vkPostID
 			success := outcome == "success" || outcome == "gif refusal" || outcome == "contextual" || outcome == "contextual no key" || outcome == "already keyed"
 			pending := outcome == "unknown" || outcome == "release failed"

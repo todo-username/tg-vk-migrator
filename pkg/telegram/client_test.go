@@ -332,7 +332,6 @@ func TestConvertPollDeadline(t *testing.T) {
 		{name: "absolute takes precedence", date: created + 60, period: 120, want: created + 60},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange.
 			var poll tg.Poll
 			if tc.period > 0 {
 				poll.SetClosePeriod(tc.period)
@@ -341,10 +340,8 @@ func TestConvertPollDeadline(t *testing.T) {
 				poll.SetCloseDate(tc.date)
 			}
 
-			// Act.
 			message := convertMessage(&tg.Message{Date: created, Media: &tg.MessageMediaPoll{Poll: poll}})
 
-			// Assert.
 			if message.Poll == nil || message.Poll.EndDate != tc.want {
 				t.Fatalf("poll = %+v, want end date %d", message.Poll, tc.want)
 			}
@@ -353,32 +350,26 @@ func TestConvertPollDeadline(t *testing.T) {
 }
 
 func TestConvertMessageKeepsDistinctPreviewURL(t *testing.T) {
-	// Arrange
 	const caption = "Сравнение: https://example.test/longer"
 	const previewURL = "https://example.test/long"
 	message := &tg.Message{Message: caption, Media: &tg.MessageMediaWebPage{
 		Webpage: &tg.WebPage{URL: previewURL}, Manual: true,
 	}}
 
-	// Act
 	got := convertMessage(message)
 
-	// Assert
 	if got.Text != caption+"\n"+previewURL || got.PreviewURL != previewURL {
 		t.Fatalf("text = %q, want both URLs", got.Text)
 	}
 }
 
 func TestConvertMessageDoesNotRepeatExistingPreviewURL(t *testing.T) {
-	// Arrange
 	const link = "https://example.test/a_(b)"
 	const caption = "Ссылка (" + link + ")."
 	message := &tg.Message{Message: caption, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{URL: link}}}
 
-	// Act
 	got := convertMessage(message)
 
-	// Assert
 	if got.Text != caption || got.PreviewURL != "" {
 		t.Fatalf("automatic preview modified the text or became explicit: %+v", got)
 	}

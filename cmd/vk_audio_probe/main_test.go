@@ -14,16 +14,13 @@ import (
 )
 
 func TestDefaultIsOffline(t *testing.T) {
-	// Arrange
 	t.Setenv("VK_TOKEN_FILE", filepath.Join(t.TempDir(), "missing-token"))
 	t.Setenv("VK_ACCESS_TOKEN", "")
 	state := filepath.Join(t.TempDir(), "unused")
 	var out bytes.Buffer
 
-	// Act
 	err := run(t.Context(), options{stage: "A", state: state}, &out)
 
-	// Assert
 	if err != nil || !strings.Contains(out.String(), "Offline") {
 		t.Fatalf("expected offline execution: %v", err)
 	}
@@ -33,7 +30,6 @@ func TestDefaultIsOffline(t *testing.T) {
 }
 
 func TestPublicationKeepsIDAndPreventsRepeatAfterReadFailure(t *testing.T) {
-	// Arrange
 	state := t.TempDir()
 	caseDir := filepath.Join(state, "fixture")
 	if err := os.Mkdir(caseDir, 0700); err != nil {
@@ -67,11 +63,9 @@ func TestPublicationKeepsIDAndPreventsRepeatAfterReadFailure(t *testing.T) {
 	o := options{stage: "C", live: true, target: "post", group: 42, state: state, label: "fixture"}
 	var out bytes.Buffer
 
-	// Act
 	err := run(t.Context(), o, &out)
 	repeatErr := run(t.Context(), o, &out)
 
-	// Assert
 	if err == nil || !strings.Contains(err.Error(), "temporary_failure") ||
 		repeatErr == nil || !strings.Contains(repeatErr.Error(), "already attempted") ||
 		writes.Load() != 1 || reads.Load() != 1 {
@@ -88,7 +82,6 @@ func TestPublicationKeepsIDAndPreventsRepeatAfterReadFailure(t *testing.T) {
 }
 
 func TestPublicationWithoutAttachedObjectFailsVerification(t *testing.T) {
-	// Arrange
 	state := t.TempDir()
 	caseDir := filepath.Join(state, "fixture")
 	if err := os.Mkdir(caseDir, 0700); err != nil {
@@ -116,10 +109,8 @@ func TestPublicationWithoutAttachedObjectFailsVerification(t *testing.T) {
 	o := options{stage: "C", live: true, target: "comment", group: 42, post: 10, state: state, label: "fixture"}
 	var out bytes.Buffer
 
-	// Act
 	err := run(t.Context(), o, &out)
 
-	// Assert
 	if err == nil || !strings.Contains(err.Error(), "did not match") ||
 		!strings.Contains(out.String(), `"attachments":[]`) ||
 		!strings.Contains(out.String(), `"same_object_and_type":false`) {

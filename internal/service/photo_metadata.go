@@ -38,7 +38,7 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 		end := offset + size
 		payload := data[offset+2 : end]
 		switch {
-		case marker == 0xda: // Start of scan.
+		case marker == 0xda: // Начало скана JPEG.
 			if profileParts != profileTotal {
 				return metadata, errors.New("incomplete JPEG ICC profile")
 			}
@@ -78,8 +78,8 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 	return metadata, errors.New("missing JPEG image scan")
 }
 
-// jpegSampleCount bounds the coefficient storage used for progressive scans.
-// DecodeConfig has already validated the frame dimensions and sampling factors.
+// jpegSampleCount ограничивает память под коэффициенты прогрессивного JPEG. Размеры кадра и
+// факторы выборки уже проверены в DecodeConfig.
 func jpegSampleCount(frame []byte) int64 {
 	width := int(binary.BigEndian.Uint16(frame[3:5]))
 	height := int(binary.BigEndian.Uint16(frame[1:3]))
@@ -100,7 +100,7 @@ func jpegSampleCount(frame []byte) int64 {
 
 func readPNGMetadata(data []byte) (photoMetadata, error) {
 	var metadata photoMetadata
-	gray := data[25] == 0 || data[25] == 4 // IHDR color type, validated by DecodeConfig.
+	gray := data[25] == 0 || data[25] == 4 // Тип цвета IHDR уже проверен в DecodeConfig.
 	seenColors := make(map[string]bool)
 	for offset := 8; len(data)-offset >= 12; {
 		size := uint64(binary.BigEndian.Uint32(data[offset:]))

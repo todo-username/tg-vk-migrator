@@ -61,8 +61,8 @@ func (c *Client) UploadCommentPhoto(ctx context.Context, groupID int64, data []b
 	if err != nil {
 		return "", "", domain.CommentPhotoReceipt{}, err
 	}
-	// The upload has succeeded. Optional CDN evidence must not turn it into
-	// a retryable upload failure, even if the caller has been cancelled.
+	// Загрузка уже прошла. Сбой необязательной проверки CDN, включая отмену, не должен вести к её
+	// повтору.
 	evidenceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	receipt := domain.CommentPhotoReceipt{
@@ -96,9 +96,9 @@ func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object
 	return photos[0], true
 }
 
-// Only the largest advertised area can establish identity. The long-edge
-// minimum excludes preview-only responses while allowing panoramas and tall
-// photos whose full-size rendition has a short edge below 512 pixels.
+// Для подтверждения подлинности используется заявленная версия с наибольшей площадью. Минимум
+// длинной стороны исключает превью, сохраняя поддержку панорам и узких изображений с короткой
+// стороной менее 512 пикселей.
 func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
 	return largestPhotoRenditions(photo, 1024)
 }
@@ -154,8 +154,8 @@ func fingerprintsMatch(a, b []domain.PhotoFingerprint) bool {
 	return false
 }
 
-// verifyCommentPhotoCopies compares only the positions whose attachment IDs
-// changed. Exact IDs elsewhere already anchor those positions.
+// verifyCommentPhotoCopies сверяет только позиции, в которых сменился ID вложения. Остальные
+// позиции подтверждаются по точным ID.
 func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallWallComment, expected []string, positions []int, photos []object.PhotosPhoto) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -190,8 +190,8 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		}
 		references := refs
 		if len(renditions) == 0 {
-			// A small rendition can prove identity only against the exact
-			// upload. Matching two CDN renditions could match thumbnails.
+			// Уменьшенную версию можно подтверждать по точным данным загрузки. Две копии CDN могут совпасть
+			// лишь по миниатюре.
 			references = uploads
 			if uploads[i][0] != (domain.PhotoFingerprint{}) {
 				renditions = largestPhotoRenditions(photo, 0)

@@ -19,7 +19,7 @@ func NewPostRepository(db *sql.DB) *PostRepository {
 	return &PostRepository{db: db}
 }
 
-// postColumns — nullable-колонки обёрнуты в COALESCE, иначе Scan в string/int64 падает на NULL.
+// COALESCE нужен, поскольку Scan в string и int64 не принимает NULL.
 const postColumns = `
 	id, telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
 	COALESCE(vk_post_id, 0), COALESCE(text, ''), COALESCE(media_type, ''),
@@ -126,7 +126,8 @@ func (r *PostRepository) RecordCommentCheck(ctx context.Context, postID int64, r
 	return err
 }
 
-// CreateWithMedia stores a post and all its media before advancing the history checkpoint.
+// CreateWithMedia сохраняет пост и все его вложения перед продвижением контрольной точки
+// истории.
 func (r *PostRepository) CreateWithMedia(ctx context.Context, post *domain.Post, media []*domain.Media) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -145,7 +146,6 @@ func (r *PostRepository) CreateWithMedia(ctx context.Context, post *domain.Post,
 	return tx.Commit()
 }
 
-// createPost fills post.ID for both new and previously imported posts.
 func createPost(ctx context.Context, db commentQueries, post *domain.Post) error {
 	var pollData sql.NullString
 	if post.Poll != nil {
@@ -209,7 +209,6 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 	).Scan(&post.ID)
 
 	if err == sql.ErrNoRows {
-		// Пост уже существует, получаем его ID
 		return db.QueryRowContext(ctx,
 			"SELECT id FROM posts WHERE telegram_channel_id = $1 AND vk_group_id = $2 AND telegram_message_id = $3",
 			post.TelegramChannelID, post.VKGroupID, post.TelegramMessageID,
@@ -219,7 +218,7 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 	return err
 }
 
-// GetNextPost also returns exhausted failures so later posts cannot overtake them.
+// GetNextPost возвращает и посты с исчерпанными попытками, чтобы следующие их не обогнали.
 func (r *PostRepository) GetNextPost(ctx context.Context, channelID, groupID int64) (*domain.Post, error) {
 	post, err := scanPost(r.db.QueryRowContext(ctx, `SELECT `+postColumns+`
 		FROM posts p
@@ -252,7 +251,6 @@ func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error
 	return err
 }
 
-// MarkFailed помечает пост как failed и увеличивает счётчик попыток.
 func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg string, retryAfter *time.Time) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE posts
@@ -262,7 +260,7 @@ func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg 
 	return err
 }
 
-// HasOversizedMedia checks for a confirmed size refusal without touching upload reservations.
+// HasOversizedMedia проверяет подтверждённый отказ по размеру, сохраняя состояние загрузок.
 func (r *PostRepository) HasOversizedMedia(ctx context.Context, postID int64) (bool, error) {
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM media WHERE post_id = $1 AND status = $2)`,
@@ -333,7 +331,7 @@ func (r *PostRepository) ResetProcessing(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
-// MaxMessageID returns zero until the pair has completed its first history scan.
+// MaxMessageID возвращает ноль до завершения первого обхода истории для пары каналов.
 func (r *PostRepository) MaxMessageID(ctx context.Context, channelID, groupID int64) (int, error) {
 	var maxID int
 	err := r.db.QueryRowContext(ctx, `

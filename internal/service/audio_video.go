@@ -155,7 +155,7 @@ func probeAudioVideo(ctx context.Context, dir, name, formats, selection string) 
 	return info, nil
 }
 
-// Streamed containers may have no duration in their headers.
+// В заголовках потоковых контейнеров длительность может отсутствовать.
 func probeAudioSamples(ctx context.Context, dir, sampleRate string) (float64, error) {
 	rate, err := strconv.Atoi(sampleRate)
 	if err != nil || rate <= 0 {
@@ -202,7 +202,8 @@ func checkAudioVideoDuration(source float64, output audioVideoProbe) error {
 			video = mediaDuration(stream.Duration)
 		}
 	}
-	// Container estimates, AAC padding and the final video frame can differ.
+	// Оценка длительности контейнера, дополнение AAC и последний кадр видео могут давать разные
+	// значения.
 	const tolerance = 0.25
 	if audio == 0 || video == 0 || math.Abs(source-audio) > tolerance || math.Abs(source-video) > tolerance {
 		return fmt.Errorf("MP4 duration differs from source audio: source %.3fs, audio %.3fs, video %.3fs", source, audio, video)
@@ -225,7 +226,7 @@ func (card audioCard) videoFilter(dir string) (string, error) {
 		if line.text == "" {
 			continue
 		}
-		// Metadata is literal text, never part of a filter expression.
+		// Метаданные передаются как текст за пределами выражения фильтра.
 		runes := []rune(strings.Join(strings.FieldsFunc(line.text, func(r rune) bool {
 			return unicode.IsSpace(r) || unicode.IsControl(r)
 		}), " "))

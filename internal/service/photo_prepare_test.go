@@ -135,7 +135,7 @@ func TestPhotoEXIFOrientations(t *testing.T) {
 }
 
 func TestPostPhotoTG145DimensionsOrientationAndRetry(t *testing.T) {
-	// Synthetic SDR base raster with the original's geometry and metadata layout.
+	// Синтетический растр SDR с геометрией и структурой метаданных исходника.
 	var base bytes.Buffer
 	raster := image.NewYCbCr(image.Rect(0, 0, 8160, 6120), image.YCbCrSubsampleRatio420)
 	if err := jpeg.Encode(&base, raster, nil); err != nil {

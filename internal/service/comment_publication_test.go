@@ -289,7 +289,6 @@ func TestPublishPostRejectsOverflowBeforeMediaUpload(t *testing.T) {
 }
 
 func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
-	// Arrange four saved Telegram groups. Video 6 is unavailable on the first run.
 	comments := []*domain.Comment{
 		{ID: 1, TelegramMessageID: 157, TelegramMediaThreadID: 109, Text: "first", TelegramHeader: "Ivan (@ivan)", TelegramAlbumIDs: []int{157, 158, 159},
 			VKAttachment: "video-9_1,video-9_2,video-9_3"},
@@ -389,7 +388,6 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 		{0, "Max", "video-9_14", "14bf59fa223a1edca932e479_2"},
 	}
 
-	// Act and assert partial progress, then restart with the same stored state.
 	err := newService().migrateComments(t.Context(), post, 409, false, false)
 	if err == nil || !strings.Contains(err.Error(), "160 is waiting for videos in part 2 of 3") ||
 		!slices.Equal(calls, want[:3]) || !slices.Equal(comments[1].VKCommentIDs, []int64{503}) ||

@@ -20,7 +20,6 @@ const (
 	vkPhotoMaxBytes  = 50_000_000
 	vkPhotoMaxAspect = 20
 
-	// Bound decompression and the combined source/destination rasters.
 	photoMaxPixels     = 55_000_000
 	photoRasterBudget  = 512 << 20
 	photoMaxInputBytes = 64 << 20
@@ -110,7 +109,7 @@ func prepareVKPhoto(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	sourceRaster := int64(w) * int64(h) * int64(srcBytesPerPixel)
 	decodeRaster := sourceRaster + 4*metadata.progressiveSamples
-	if format == "png" && data[28] == 1 { // Adam7 uses an additional pass raster.
+	if format == "png" && data[28] == 1 { // Adam7 использует дополнительный растр прохода.
 		decodeRaster += int64(w) * int64((h+1)/2) * int64(srcBytesPerPixel)
 	}
 	rasterBytes := decodeRaster
@@ -166,7 +165,6 @@ func prepareVKPhoto(ctx context.Context, data []byte) ([]byte, error) {
 
 func photoFitSize(w, h int) (int, int) {
 	sum := w + h
-	// Round to the closest pixel and keep the result within both VK limits.
 	minSide := (vkPhotoMaxSides + vkPhotoMaxAspect) / (vkPhotoMaxAspect + 1)
 	width := (w*vkPhotoMaxSides + sum/2) / sum
 	width = max(minSide, min(vkPhotoMaxSides-minSide, width))
@@ -198,8 +196,8 @@ func photoResizeTarget(img image.Image, orientation, w, h, bytesPerPixel int) ph
 	}
 }
 
-// photoSourcePoint maps a display pixel back to the stored raster, including
-// the four mirrored EXIF orientations. The encoder writes display pixels.
+// photoSourcePoint сопоставляет отображаемый пиксель с исходным растром, включая четыре
+// зеркальные ориентации EXIF. Кодировщик записывает пиксели в порядке отображения.
 func photoSourcePoint(x, y, w, h, orientation int) (int, int) {
 	switch orientation {
 	case 2:
@@ -259,7 +257,8 @@ func resizePhoto(ctx context.Context, src image.RGBA64Image, dst photoRaster, or
 				bottom := float64(r)*(1-sx.frac) + float64(s)*sx.frac
 				return uint16(top*(1-sy.frac) + bottom*sy.frac + 0.5)
 			}
-			// RGBA64At supplies premultiplied samples, avoiding transparent color fringes.
+			// RGBA64At возвращает значения с учётом альфа-канала и предотвращает цветные ореолы у прозрачных
+			// границ.
 			dst.SetRGBA64(x, y, color.RGBA64{R: blend(a.R, b.R, c.R, d.R), G: blend(a.G, b.G, c.G, d.G),
 				B: blend(a.B, b.B, c.B, d.B), A: blend(a.A, b.A, c.A, d.A)})
 		}
@@ -319,7 +318,7 @@ func encodeVKPhoto(ctx context.Context, format string, img image.Image, colors [
 	if format == "jpeg" {
 		err = jpeg.Encode(out, img, &jpeg.Options{Quality: 95})
 	} else {
-		// PNG color information belongs after IHDR and before the image data.
+		// Цветовые данные PNG размещаются после IHDR перед данными изображения.
 		out.headerBytes = 33
 		err = png.Encode(out, img)
 	}

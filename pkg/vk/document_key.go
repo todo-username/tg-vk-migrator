@@ -14,7 +14,7 @@ var (
 	documentAccessKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 )
 
-// DocumentAccessKey reads the key of a saved document using its bare owner/ID.
+// DocumentAccessKey получает ключ сохранённого документа по владельцу и ID без суффикса.
 func (c *Client) DocumentAccessKey(ctx context.Context, id string) (string, error) {
 	if !documentID.MatchString(id) {
 		return "", fmt.Errorf("invalid VK document ID")

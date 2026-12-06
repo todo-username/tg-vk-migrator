@@ -5,6 +5,7 @@
 | `cmd/migrator` | Запуск сервиса и команды `backfill-comments`, `migrate-story` |
 | `cmd/create_session` | Создание пользовательской MTProto-сессии |
 | `cmd/vk_auth` | Авторизация VK ID и сохранение токена |
+| `cmd/vk_audio_probe`, `cmd/vk_poll_probe` | Отдельные инструменты диагностики VK |
 | `internal/app` | Сборка зависимостей, запуск и остановка рабочих циклов |
 | `internal/config` | Загрузка переменных окружения и валидация сопоставлений |
 | `internal/domain` | Модели постов, комментариев, опросов и вложений |

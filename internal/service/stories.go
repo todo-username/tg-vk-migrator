@@ -59,7 +59,6 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 		}
 	}()
 
-	// Recheck visibility before making the story public on VK, including on retries.
 	file, expiresAt, err := s.tgClient.DownloadStory(ctx, channelID, storyID, s.cfg.MaxFileSizeBytes())
 	if err != nil {
 		return 0, err

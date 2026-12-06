@@ -12,8 +12,8 @@ run: ## Запустить сервис
 stop: ## Остановить сервис
 	docker compose down
 
-clean: ## Удалить контейнеры и том PostgreSQL
-	docker compose down -v
+clean: ## Удалить контейнеры с сохранением тома PostgreSQL
+	docker compose down
 
 logs: ## Показать логи
 	docker compose logs -f migrator
@@ -22,9 +22,10 @@ test: ## Запустить тесты
 	go test -v ./...
 
 db-shell: ## Подключиться к PostgreSQL
-	docker compose exec postgres psql -U migrator -d migrator
+	docker compose exec postgres sh -c 'exec psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"'
 
-dev: ## Запустить в режиме разработки
+dev: ## Запустить локально с DATABASE_URL из окружения
+	@: "$${DATABASE_URL:?Передайте DATABASE_URL в окружении. См. README.md.}"
 	go run ./cmd/migrator
 
 lint: ## Проверить Go-код

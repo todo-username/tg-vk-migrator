@@ -25,8 +25,7 @@ import (
 )
 
 func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
-	// Arrange. The snapshot contains IDs, media types and caption positions.
-	// Text and attachment contents are synthetic.
+	// Снимок содержит ID, типы медиа и позиции подписей. Текст и содержимое вложений синтетические.
 	tests := []struct {
 		id, captionID, threadID int
 		group                   int64
@@ -63,8 +62,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		database != "tg_vk_audit" || addresses != "" {
 		t.Fatalf("expected isolated Unix-only database, got %q with listen_addresses=%q: %v", database, addresses, err)
 	}
-	// Each test invocation owns its schema. All simulated restarts within
-	// this invocation use it through a fresh connection pool.
+	// У каждого запуска теста своя схема. Каждый имитируемый перезапуск подключается к ней через
+	// новый пул.
 	schema := "history_audit_" + strings.ToLower(rand.Text())
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
@@ -317,7 +316,6 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			cfg: &config.Config{BatchSize: 20, RetryMaxAttempts: 3}, log: nopLogger{}}
 	}
 
-	// Act and assert after each failure, then restart with fresh repositories and connections.
 	for _, wantErr := range []error{lookupErr, repliesErr} {
 		s := newService(db)
 		if err := s.MigrateChannel(ctx, mapping); !errors.Is(err, wantErr) {
@@ -375,7 +373,6 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	}
 
 	t.Run("persisted rejection blocks the queue before Telegram history", func(t *testing.T) {
-		// Arrange
 		svc := newService(openDB())
 		blocked := &domain.Post{TelegramChannelID: mapping.TelegramChannelID, VKGroupID: mapping.VKGroupID,
 			TelegramMessageID: 5573, CreatedAt: time.Unix(5573, 0), Status: domain.StatusFailed, MediaCount: 1}
@@ -387,10 +384,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		}
 		before := len(historyOffsets)
 
-		// Act
 		err := newService(openDB()).MigrateChannel(ctx, mapping)
 
-		// Assert
 		var postErr *PostError
 		if !errors.Is(err, vk.ErrDocumentTooLarge) || !errors.As(err, &postErr) ||
 			postErr.PostID != blocked.ID || len(historyOffsets) != before || publications != len(tests) {

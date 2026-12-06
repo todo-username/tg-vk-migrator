@@ -22,7 +22,7 @@ func singlePreviewURL(group []telegram.Message) string {
 }
 
 func validWallPreviewURL(raw string) bool {
-	// VK serializes the whole attachment list as one comma-separated value.
+	// VK передаёт все вложения одним значением с разделителем-запятой.
 	if strings.ContainsAny(raw, ", \t\r\n") {
 		return false
 	}

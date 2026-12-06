@@ -38,7 +38,6 @@ const (
 	refreshBefore = 5 * time.Minute
 )
 
-// Token — сохраняемое состояние авторизации.
 type Token struct {
 	ClientID     string    `json:"client_id"`
 	AccessToken  string    `json:"access_token"`
@@ -49,7 +48,6 @@ type Token struct {
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 
-// tokenResponse — ответ https://id.vk.com/oauth2/auth.
 type tokenResponse struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
@@ -70,13 +68,11 @@ func RandomString(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf)[:n], nil
 }
 
-// CodeChallenge вычисляет PKCE code_challenge (S256) для code_verifier.
 func CodeChallenge(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// BuildAuthURL формирует ссылку для входа пользователя.
 func BuildAuthURL(clientID, redirectURI, scope, state, codeChallenge string) string {
 	q := url.Values{}
 	q.Set("response_type", "code")
@@ -89,7 +85,6 @@ func BuildAuthURL(clientID, redirectURI, scope, state, codeChallenge string) str
 	return AuthorizeURL + "?" + q.Encode()
 }
 
-// Exchange обменивает authorization code на токены.
 func Exchange(ctx context.Context, httpClient *http.Client, clientID, redirectURI, code, codeVerifier, deviceID, state string) (*Token, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
@@ -115,7 +110,6 @@ func Exchange(ctx context.Context, httpClient *http.Client, clientID, redirectUR
 	}, nil
 }
 
-// Refresh получает новую пару токенов по refresh token.
 func Refresh(ctx context.Context, httpClient *http.Client, t *Token) (*Token, error) {
 	state, err := RandomString(32)
 	if err != nil {
@@ -201,7 +195,6 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// LoadToken читает токен из файла.
 func LoadToken(path string) (*Token, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -267,14 +260,12 @@ func NewTokenSource(path string) (*TokenSource, error) {
 	}, nil
 }
 
-// UserID возвращает ID пользователя VK, выдавшего токен.
 func (s *TokenSource) UserID() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.token.UserID
 }
 
-// AccessToken возвращает действующий токен, обновляя его, если он скоро истечёт.
 func (s *TokenSource) AccessToken(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

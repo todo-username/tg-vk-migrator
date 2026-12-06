@@ -9,18 +9,20 @@ import (
 )
 
 var (
-	// ErrDocumentTooLarge identifies a definite HTTP 413 before docs.save.
+	// ErrDocumentTooLarge означает подтверждённый HTTP 413 до docs.save.
 	ErrDocumentTooLarge = errors.New("VK rejected document size (HTTP 413)")
-	// ErrUploadBeforeSave means no request to create the permanent media object was made.
+	// ErrUploadBeforeSave означает, что запрос на создание постоянного объекта ещё не отправлялся.
 	ErrUploadBeforeSave = errors.New("VK upload stopped before saving media")
-	// ErrDocumentTransfer identifies a preliminary document transfer eligible for fallback.
+	// ErrDocumentTransfer обозначает сбой предварительной передачи документа, допускающий запасной
+	// способ загрузки.
 	ErrDocumentTransfer = errors.New("VK preliminary document transfer failed")
-	// ErrDocumentTransferTimeout identifies a timeout during the preliminary HTTP transfer.
+	// ErrDocumentTransferTimeout обозначает превышение времени ожидания при предварительной
+	// HTTP-передаче.
 	ErrDocumentTransferTimeout = errors.New("VK preliminary document transfer timed out")
 )
 
-// Upload URLs contain credentials. Preserve cancellation and timeout without
-// exposing the URL or arbitrary text returned by the transport.
+// URL загрузки содержат секреты. Сохраняем признаки отмены и превышения времени ожидания без
+// вывода URL и произвольного текста транспортной ошибки.
 func uploadTransportError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):

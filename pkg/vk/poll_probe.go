@@ -14,8 +14,8 @@ import (
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 )
 
-// NewPollProbeClient uses the production request builders and skips rate-limit
-// retries and redirects. A definitive authorization refusal can refresh the token.
+// NewPollProbeClient переиспользует построение запросов мигратора без редиректов и повторов при
+// ограничении частоты. При подтверждённом отказе авторизации возможно обновление токена.
 func NewPollProbeClient(tokens TokenProvider, limiter *ratelimiter.RateLimiter, log logger.Logger) *Client {
 	client := NewClient(tokens, limiter, log)
 	client.pollProbe = true
@@ -23,7 +23,6 @@ func NewPollProbeClient(tokens TokenProvider, limiter *ratelimiter.RateLimiter, 
 	return client
 }
 
-// InspectWallPoll reads the existing poll using the same API as migration.
 func (c *Client) InspectWallPoll(ctx context.Context, groupID, pollID int64) error {
 	_, err := c.readWallPoll(ctx, groupID, pollID)
 	return err
@@ -49,8 +48,8 @@ func hasPollAttachment(parameters []api.Params) bool {
 	return false
 }
 
-// Only fixed vocabulary is emitted. Values, IDs, quoted data, URLs, and
-// unfamiliar fragments of error_msg can contain credentials or user content.
+// В вывод допускаются только известные сообщения. Значения, ID, цитаты, URL и неизвестные
+// фрагменты error_msg могут содержать секреты или пользовательский текст.
 var (
 	pollErrorContractions = strings.NewReplacer("can't", "cannot", "can’t", "cannot")
 	pollErrorWords        = regexp.MustCompile(`[\pL\pN_-]+`)
@@ -89,8 +88,8 @@ func pollAPIError(method string, response *api.Error, cause error, token string)
 	return &pollRequestError{cause: cause, detail: detail, accessFailure: pollErrorAccess.MatchString(message)}
 }
 
-// PollProbeFailure distinguishes explicit refusals from outcomes which cannot
-// be inferred from transport errors, timeouts, or malformed responses.
+// PollProbeFailure отличает явный отказ от неизвестного результата при сетевой ошибке,
+// превышении времени ожидания или повреждённом ответе.
 func PollProbeFailure(err error, write bool) string {
 	var response *pollRequestError
 	hasResponse := errors.As(err, &response)

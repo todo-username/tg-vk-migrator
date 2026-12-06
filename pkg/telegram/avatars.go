@@ -66,7 +66,7 @@ func (c *Client) fullChannel(ctx context.Context, input *tg.InputChannel) (*tg.C
 	return info, current, nil
 }
 
-// ChatAvatar accepts signed Telegram chat IDs. Supergroups use the -100 prefix.
+// ChatAvatar принимает знаковые ID чатов Telegram. У супергрупп префикс -100.
 func (c *Client) ChatAvatar(ctx context.Context, chatID int64) (*Avatar, error) {
 	if chatID <= -1_000_000_000_000 {
 		return c.supergroupAvatar(ctx, chatID)

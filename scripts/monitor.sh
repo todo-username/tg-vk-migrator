@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 docker compose ps
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U migrator -d migrator \
+docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh \
     -c 'SELECT status, count(*) FROM posts GROUP BY status ORDER BY status;' \
     -c 'SELECT status, count(*) FROM media GROUP BY status ORDER BY status;' \
     -c 'SELECT status, count(*) FROM comments GROUP BY status ORDER BY status;' \

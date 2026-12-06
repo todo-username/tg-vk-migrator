@@ -34,15 +34,14 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 	if err != nil {
 		return telegramPostLink{}
 	}
-	// A VK wall link cannot represent album items, comments, threads or timestamps.
+	// Ссылка на стену VK не может обозначать отдельное вложение альбома, комментарий, ветку или
+	// позицию воспроизведения.
 	query := parsed.Query()
 	for _, key := range []string{"thread", "comment", "t", "task", "option"} {
 		if query.Has(key) {
 			return telegramPostLink{}
 		}
 	}
-	// Keep the existing rewrite of Telegram's /s/ web previews. The
-	// direct message links we generate use the documented deep-link paths.
 	if query.Has("single") && !strings.HasPrefix(strings.ToLower(parsed.Path), "/s/") {
 		return telegramPostLink{}
 	}
@@ -96,7 +95,6 @@ func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.C
 	})
 }
 
-// lookup reports whether an unchanged link is waiting for publication.
 func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replacement string, wait bool, err error)) (string, bool, error) {
 	unresolved := false
 	last := 0
@@ -121,7 +119,7 @@ func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replac
 			continue
 		}
 		result.WriteString(text[last:start])
-		// Keep literal text-formatting markers outside VK's autolink.
+		// Оставляем символы форматирования за пределами ссылки, которую распознаёт VK.
 		if suffix := raw[len(trimmed):]; strings.ContainsAny(suffix, "*_~`|") {
 			result.WriteByte('(')
 			result.WriteString(replacement)

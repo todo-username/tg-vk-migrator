@@ -260,7 +260,6 @@ func TestMigrateStoryStopsAfterLostUploadReceiptAndRestart(t *testing.T) {
 }
 
 func TestCommentResumeReusesSavedVideoWithoutDownloading(t *testing.T) {
-	// Arrange
 	state := &commentMediaState{receipts: map[string]string{"1:0": "video-9_41_key"}}
 	var stored string
 	state.SaveAttachmentFunc = func(_ context.Context, _ int64, value string) error {
@@ -277,10 +276,8 @@ func TestCommentResumeReusesSavedVideoWithoutDownloading(t *testing.T) {
 		vkClient: client, cfg: &config.Config{}, log: nopLogger{}}
 	comment := &domain.Comment{ID: 3, TelegramMediaThreadID: 10, TelegramAlbumIDs: []int{1, 2}}
 
-	// Act
 	got, err := svc.commentAttachments(t.Context(), state, post, comment)
 
-	// Assert
 	if err != nil || !slices.Equal(got, []string{"video-9_41_key", "photo-9_42"}) ||
 		stored != "video-9_41_key,photo-9_42" || downloads != 1 || uploads != 1 {
 		t.Fatalf("attachments=%v saved=%q downloads=%d uploads=%d error=%v", got, stored, downloads, uploads, err)

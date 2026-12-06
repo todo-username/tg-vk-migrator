@@ -15,7 +15,6 @@ import (
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
-// nopLogger — простой noop-логер для тестов.
 type nopLogger struct{}
 
 func (nopLogger) Info(msg string, keysAndValues ...any)  {}
@@ -24,7 +23,6 @@ func (nopLogger) Warn(msg string, keysAndValues ...any)  {}
 func (nopLogger) Fatal(msg string, keysAndValues ...any) {}
 func (nopLogger) Sync() error                            { return nil }
 
-// compile-time check: nopLogger must implement logger.Logger.
 var _ logger.Logger = (*nopLogger)(nil)
 
 func TestVKUploadMediaType(t *testing.T) {
@@ -128,14 +126,14 @@ func TestCommentAttachmentFormat(t *testing.T) {
 		input    string
 		expected string
 	}{
-		// VK owner IDs have the same sign on posts and comments.
+		// Знак ID владельца VK одинаков для постов и комментариев.
 		{"video243774281_456239116", "video243774281_456239116"},
-		{"video-243774281_456239116", "video-243774281_456239116"},   // Already correct
-		{"video--243774281_456239116", "video--243774281_456239116"}, // Malformed IDs are rejected at the VK API boundary.
-		// A legacy bare ID gets a prefix without changing the owner.
+		{"video-243774281_456239116", "video-243774281_456239116"},
+		{"video--243774281_456239116", "video--243774281_456239116"}, // Некорректные ID отклоняются на границе VK API.
+
 		{"243774281_456239116", "video243774281_456239116"},
-		{"-243774281_456239116", "video-243774281_456239116"}, // negative owner
-		// Other attachment types unchanged
+		{"-243774281_456239116", "video-243774281_456239116"},
+
 		{"photo-123_456", "photo-123_456"},
 		{"doc-789_101", "doc-789_101"},
 		{"clip-123_456", "clip-123_456"},
@@ -147,10 +145,9 @@ func TestCommentAttachmentFormat(t *testing.T) {
 }
 
 func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
-	// Симуляция формата id из uploadMedia: "{owner}_{id}" где owner может быть отрицательным
 	ownerID := int64(-243774281)
 	videoID := int64(456239116)
-	id := fmt.Sprintf("%d_%d", ownerID, videoID) // "-243774281_456239116"
+	id := fmt.Sprintf("%d_%d", ownerID, videoID)
 
 	attachment := commentAttachmentFormat(id)
 
@@ -163,24 +160,20 @@ func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
 	}
 }
 
-// TestCommentAttachmentBatching тестирует пакетную миграцию комментариев с вложениями
-// Критерий приемки:
-// Telegram 4 комментария с 3, 5, 1 и 5 вложениями → VK 9 комментариев с распределением 2+1, 2+2+1, 1, 2+2+1
 func TestCommentAttachmentBatching(t *testing.T) {
-	// Подготовка данных
 	testCases := []struct {
 		name                  string
 		totalAttachments      int
 		expectedVKComments    int
-		expectedAttachmentMap map[int][]int // vkCommentIdx -> indices of attachments
+		expectedAttachmentMap map[int][]int
 	}{
 		{
 			name:               "3 вложения → 2+1",
 			totalAttachments:   3,
 			expectedVKComments: 2,
 			expectedAttachmentMap: map[int][]int{
-				0: {0, 1}, // первая часть VK: 2 вложения (индексы 0, 1)
-				1: {2},    // вторая часть VK: 1 вложение (индекс 2)
+				0: {0, 1},
+				1: {2},
 			},
 		},
 		{
@@ -188,9 +181,9 @@ func TestCommentAttachmentBatching(t *testing.T) {
 			totalAttachments:   5,
 			expectedVKComments: 3,
 			expectedAttachmentMap: map[int][]int{
-				0: {0, 1}, // первая часть VK: 2 вложения
-				1: {2, 3}, // вторая часть VK: 2 вложения
-				2: {4},    // третья часть VK: 1 вложение
+				0: {0, 1},
+				1: {2, 3},
+				2: {4},
 			},
 		},
 		{
@@ -198,7 +191,7 @@ func TestCommentAttachmentBatching(t *testing.T) {
 			totalAttachments:   1,
 			expectedVKComments: 1,
 			expectedAttachmentMap: map[int][]int{
-				0: {0}, // первая часть VK: 1 вложение
+				0: {0},
 			},
 		},
 	}
@@ -210,7 +203,6 @@ func TestCommentAttachmentBatching(t *testing.T) {
 				attachments[i] = fmt.Sprintf("photo_%d", i)
 			}
 
-			// Симуляция разбиения вложений по частям комментария (vkMaxAttachmentsPerComment = 2)
 			var vkComments []string
 			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
 				end := i + vkMaxAttachmentsPerComment
@@ -224,7 +216,6 @@ func TestCommentAttachmentBatching(t *testing.T) {
 				t.Errorf("ожидалось %d VK комментариев, получено %d", tc.expectedVKComments, len(vkComments))
 			}
 
-			// Проверка распределения вложений
 			vkIdx := 0
 			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
 				end := i + vkMaxAttachmentsPerComment
@@ -244,13 +235,11 @@ func TestCommentAttachmentBatching(t *testing.T) {
 	}
 }
 
-// TestCommentBatchingWithRetry тестирует повторные попытки и пропуск уже опубликованных частей
 func TestCommentBatchingWithRetry(t *testing.T) {
-	totalAttachments := 5 // 5 вложений → 2+2+1 = 3 комментария (vkMaxAttachmentsPerComment = 2)
+	totalAttachments := 5
 
-	// Симуляция частично опубликованного комментария: уже опубликованы 2 первые части (2+2 вложения)
-	vkCommentIDs := []int64{100, 101} // уже опубликованные VK комментарии
-	// Уже опубликовано 4 вложения (2 части по 2 вложения в каждой)
+	vkCommentIDs := []int64{100, 101}
+
 	attachmentsPublished := len(vkCommentIDs) * vkMaxAttachmentsPerComment
 
 	attachments := make([]string, totalAttachments)
@@ -258,8 +247,7 @@ func TestCommentBatchingWithRetry(t *testing.T) {
 		attachments[i] = fmt.Sprintf("photo_%d", i)
 	}
 
-	// Проверка, что цикл начинается с уже опубликованных частей
-	startIndex := attachmentsPublished // уже опубликовано 4 вложения
+	startIndex := attachmentsPublished
 
 	var newVKComments []int64
 	var batchesPublished int
@@ -268,11 +256,10 @@ func TestCommentBatchingWithRetry(t *testing.T) {
 		if end > totalAttachments {
 			end = totalAttachments
 		}
-		newVKComments = append(newVKComments, int64(1000+i)) // симуляция публикации новых частей
+		newVKComments = append(newVKComments, int64(1000+i))
 		batchesPublished++
 	}
 
-	// Должна быть опубликована только 1 новая часть (оставшиеся 1 вложение)
 	if len(newVKComments) != 1 {
 		t.Errorf("ожидалась 1 новая часть при retry, получено %d", len(newVKComments))
 	}
@@ -280,22 +267,19 @@ func TestCommentBatchingWithRetry(t *testing.T) {
 		t.Errorf("ожидалось 1 публикация batch, получено %d", batchesPublished)
 	}
 
-	// Общее количество частей должно быть 3
 	totalParts := len(vkCommentIDs) + len(newVKComments)
 	if totalParts != 3 {
 		t.Errorf("ожидалось 3 части в итоге, получено %d", totalParts)
 	}
 }
 
-// TestTextOnlyComment тестирует публикацию текстового комментария без вложений
 func TestTextOnlyComment(t *testing.T) {
 	totalAttachments := 0
 
 	vkCommentIDs := make([]int64, 0)
 
 	if totalAttachments == 0 {
-		// Публикация текстового комментария без вложений
-		vkCommentIDs = append(vkCommentIDs, 200) // симуляция публикации
+		vkCommentIDs = append(vkCommentIDs, 200)
 	}
 
 	if len(vkCommentIDs) != 1 {
@@ -303,9 +287,7 @@ func TestTextOnlyComment(t *testing.T) {
 	}
 }
 
-// TestReplyRelationships тестирует сохранение reply-связей
 func TestReplyRelationships(t *testing.T) {
-	// Child comment has 5 attachments → 2+2+1 = 3 VK parts
 	childAttachments := make([]string, 5)
 	for i := range childAttachments {
 		childAttachments[i] = fmt.Sprintf("photo_%d", i)
@@ -314,16 +296,14 @@ func TestReplyRelationships(t *testing.T) {
 	var vkCommentIDs []int64
 	var replyToVkCommentID int64
 
-	// Публикация частей child комментария
 	for i := 0; i < len(childAttachments); i += vkMaxAttachmentsPerComment {
 		end := i + vkMaxAttachmentsPerComment
 		if end > len(childAttachments) {
 			end = len(childAttachments)
 		}
 
-		// Только первая часть отвечает на родительский комментарий
 		if i == 0 {
-			replyToVkCommentID = 999 // ID первой части родительского комментария
+			replyToVkCommentID = 999
 		}
 
 		vkCommentIDs = append(vkCommentIDs, int64(3000+len(vkCommentIDs)))
@@ -333,15 +313,13 @@ func TestReplyRelationships(t *testing.T) {
 		t.Errorf("ожидалось 3 части для child комментария, получено %d", len(vkCommentIDs))
 	}
 
-	// Проверка, что replyTo установлен только для первой части
 	if replyToVkCommentID == 0 {
 		t.Errorf("replyTo должен быть установлен для первой части child комментария")
 	}
 }
 
-// TestProgressSavingDuringBatching тестирует сохранение прогресса после каждой публикации batch
 func TestProgressSavingDuringBatching(t *testing.T) {
-	totalAttachments := 5 // 5 вложений → 2+2+1 = 3 комментария (vkMaxAttachmentsPerComment = 2)
+	totalAttachments := 5
 
 	attachments := make([]string, totalAttachments)
 	for i := range attachments {
@@ -357,14 +335,11 @@ func TestProgressSavingDuringBatching(t *testing.T) {
 			end = totalAttachments
 		}
 
-		// Публикация batch вложений
 		vkCommentIDs = append(vkCommentIDs, int64(4000+len(vkCommentIDs)))
 
-		// Сохранение прогресса после каждой публикации
 		saves++
 	}
 
-	// Должно быть 3 сохранения (по одному после каждой части)
 	if saves != 3 {
 		t.Errorf("ожидалось 3 сохранения прогресса, получено %d", saves)
 	}
@@ -374,13 +349,11 @@ func TestProgressSavingDuringBatching(t *testing.T) {
 	}
 }
 
-// TestFullMigrationScenario тестирует полный сценарий миграции 4 комментариев
 func TestFullMigrationScenario(t *testing.T) {
-	// Telegram 4 комментария с 3, 5, 1 и 5 вложениями
 	commentAttachmentCounts := []int{3, 5, 1, 5}
-	expectedVKComments := []int{2, 3, 1, 3} // 2+1, 2+2+1, 1, 2+2+1
+	expectedVKComments := []int{2, 3, 1, 3}
 	expectedTotalVKComments := 9
-	expectedTotalAttachments := 14 // 3+5+1+5
+	expectedTotalAttachments := 14
 
 	var totalVKComments int
 	var totalAttachmentsPublished int
@@ -407,30 +380,20 @@ func TestFullMigrationScenario(t *testing.T) {
 	}
 }
 
-// TestBackfillForceDoesNotDeleteCompleted тестирует, что backfill с force не удаляет завершенные комментарии
 func TestBackfillForceDoesNotDeleteCompleted(t *testing.T) {
-	// Сценарий: пост имеет 3 комментария, уже все опубликованы в VK
-	// При повторном backfill с force=true не должен удалять существующие VK комментарии
 
-	// Существующие VK комментарии для каждого Telegram комментария
 	existingVKComments := map[int][]int64{
-		1: {100, 101},      // Telegram комментарий 1 → VK комментарии 100, 101 (2 части)
-		2: {200},           // Telegram комментарий 2 → VK комментарий 200 (1 часть)
-		3: {300, 301, 302}, // Telegram комментарий 3 → VK комментарии 300, 301, 302 (3 части)
+		1: {100, 101},
+		2: {200},
+		3: {300, 301, 302},
 	}
 
-	// При backfill с force=true:
-	// - Должны быть опущены существующие VK комментарии (для Telegram 1, 2, 3)
-	// - Созданы новые комментарии только для новых Telegram комментариев
-
-	// Проверка, что существующие VK комментарии не удаляются
 	for tgID, vkIDs := range existingVKComments {
 		if len(vkIDs) == 0 {
 			t.Errorf("Telegram комментарий %d не должен иметь пустых VK комментариев", tgID)
 		}
 	}
 
-	// Общее количество существующих VK комментариев
 	totalExisting := 0
 	for _, vkIDs := range existingVKComments {
 		totalExisting += len(vkIDs)
@@ -441,18 +404,14 @@ func TestBackfillForceDoesNotDeleteCompleted(t *testing.T) {
 	}
 }
 
-// TestRepairRoundVideoComment тестирует восстановление видео в комментарии
 func TestRepairRoundVideoComment(t *testing.T) {
-	// Сценарий: существуют 2 вложения (video и photo), нужно заменить video на новый format
 	existingAttachments := []string{"video-123_456", "photo-789_101"}
 	preparedVideos := []string{"video-243774281_456239116", "clip-111_222"}
 
-	// Имитация алгоритма repairRoundVideoComment
 	vkMaxAttachments := 2
 	var fullAttachments []string
 	videoIdx := 0
 
-	// First pass: replace existing videos with prepared ones
 	for _, att := range existingAttachments {
 		if len(fullAttachments) >= vkMaxAttachments {
 			break
@@ -467,7 +426,6 @@ func TestRepairRoundVideoComment(t *testing.T) {
 		}
 	}
 
-	// Second pass: add remaining prepared videos that weren't in existing attachments
 	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachments {
 		newAtt := preparedVideos[videoIdx]
 		alreadyPresent := false
@@ -483,32 +441,26 @@ func TestRepairRoundVideoComment(t *testing.T) {
 		videoIdx++
 	}
 
-	// Должны быть 2 вложения: замененный video и сохраненный photo
 	if len(fullAttachments) != 2 {
 		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
 	}
 
-	// Первое вложение должно быть замененным видео
 	if !strings.HasPrefix(fullAttachments[0], "video-") && !strings.HasPrefix(fullAttachments[0], "clip-") {
 		t.Errorf("первое вложение должно быть video/clip, получено %q", fullAttachments[0])
 	}
 
-	// Второе вложение должно быть сохраненным photo
 	if !strings.HasPrefix(fullAttachments[1], "photo-") {
 		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
 	}
 }
 
-// TestRepairCommentAnimations тестирует замену GIF/анимации с сохранением других вложений
 func TestRepairCommentAnimations(t *testing.T) {
-	// Сценарий: существуют 2 вложения (video и photo), заменяем video на new attachment
 	existingAttachments := []string{"video-123_456", "photo-789_101"}
-	newAttachment := "photo-999_888" // new GIF/attachment
+	newAttachment := "photo-999_888"
 
 	previousType := "video"
 	vkMaxAttachments := 2
 
-	// Имитация алгоритма repairCommentAnimations
 	var fullAttachments []string
 	found := false
 
@@ -531,25 +483,20 @@ func TestRepairCommentAnimations(t *testing.T) {
 		t.Errorf("не найдено вложение для замены")
 	}
 
-	// Должны быть 2 вложения: замененное video и сохраненный photo
 	if len(fullAttachments) != 2 {
 		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
 	}
 
-	// Первое вложение должно быть замененным
 	if fullAttachments[0] != newAttachment {
 		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
 	}
 
-	// Второе вложение должно быть сохраненным photo
 	if !strings.HasPrefix(fullAttachments[1], "photo-") {
 		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
 	}
 }
 
-// TestRepairCommentAnimationsPreserveNonAnimation тестирует сохранение неанимированных вложений
 func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
-	// Сценарий: 3 вложения (video, doc, photo), заменяем video на new attachment
 	existingAttachments := []string{"video-123_456", "doc-789_101", "photo-111_222"}
 	newAttachment := "video-243_666"
 
@@ -560,7 +507,7 @@ func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
 
 	for _, att := range existingAttachments {
 		if len(fullAttachments) >= vkMaxAttachments {
-			break // Respect 2-attachment limit
+			break
 		}
 		if !found && previousType == "video" && strings.Contains(att, "video") {
 			fullAttachments = append(fullAttachments, newAttachment)
@@ -577,23 +524,19 @@ func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
 		t.Errorf("не найдено вложение для замены")
 	}
 
-	// Должны быть максимум 2 вложения (vkMaxAttachments limit)
 	if len(fullAttachments) != 2 {
 		t.Errorf("ожидалось 2 вложения (limite), получено %d", len(fullAttachments))
 	}
 
-	// Первое вложение должно быть замененным video
 	if fullAttachments[0] != newAttachment {
 		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
 	}
 
-	// Второе вложение должно быть сохраненным doc
 	if !strings.HasPrefix(fullAttachments[1], "doc-") {
 		t.Errorf("второе вложение должно быть doc, получено %q", fullAttachments[1])
 	}
 }
 
-// TestPlanCommentAttachmentBatches тестирует планирование разбиения вложений на части
 func TestPlanCommentAttachmentBatches(t *testing.T) {
 	tests := []struct {
 		name              string
@@ -702,7 +645,6 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 				t.Errorf("ожидался текст %q в первой части, получено %q", tt.expectedFirstText, parts[0].Text)
 			}
 
-			// Проверить GUID части
 			for i, part := range parts {
 				expectedGUID := fmt.Sprintf("%s_%d", tt.baseGUID, i)
 				if part.GUID != expectedGUID {
@@ -710,7 +652,6 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 				}
 			}
 
-			// Проверка: текст только в первой части
 			for i, part := range parts {
 				if i == 0 && part.Text != tt.text {
 					t.Errorf("текст должен быть только в первой части, в части %d получено %q", i, part.Text)
@@ -725,7 +666,6 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 				}
 			}
 
-			// Проверка: порядок вложений сохранен
 			if tt.checkOrder {
 				allAttachments := []string{}
 				for _, part := range parts {
@@ -741,7 +681,6 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 				}
 			}
 
-			// Проверка: нет потерь вложений
 			if tt.checkNoLoss {
 				allAttachments := []string{}
 				for _, part := range parts {
@@ -755,7 +694,6 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 	}
 }
 
-// MockTGClient реализует TelegramDownloader интерфейс для тестов.
 type MockTGClient struct {
 	DownloadCommentMediaFunc func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMediaFunc        func(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
@@ -836,7 +774,6 @@ func (m *MockTGClient) VisitCommentAttachments(ctx context.Context, channelID in
 	return nil
 }
 
-// MockVKClient реализует частичную реализацию VK Client для тестов
 type MockVKClient struct {
 	VerifyCommentFunc            func(context.Context, int64, int64, int64, ...string) error
 	CreatePostFunc               func(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
@@ -1010,7 +947,6 @@ func (m *MockVKClient) SetChatAvatar(ctx context.Context, chatID int64, image []
 	return nil
 }
 
-// MockCommentRepository реализует частичную реализацию commentRepository для тестов
 type MockCommentRepository struct {
 	SaveAudioOnlyFunc                     func(context.Context, int64, bool) error
 	DBFunc                                func() *sql.DB
@@ -1178,18 +1114,14 @@ func (m *MockCommentRepository) SaveRoundVideoRepair(ctx context.Context, commen
 	return nil
 }
 
-// TestRepairCommentAnimationsWithMocks тестирует repairCommentAnimations с mock-зависимостями
 func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 
-	// Сценарий 1: Успешная замена video attachment
 	t.Run("successful video replacement", func(t *testing.T) {
 		mockVKClient := &MockVKClient{}
 		mockRepo := &MockCommentRepository{}
 
-		// Вложение для замены
 		newAttachment := "video-999_888"
 
-		// Подготовка комментария с existing attachments
 		existingComment := &domain.Comment{
 			ID:                1,
 			VKCommentID:       100,
@@ -1199,43 +1131,30 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			Text:              "Test comment",
 		}
 
-		// Мок для GetPublishedCommentWithAttachment
 		mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
 			return existingComment, nil
 		}
 
-		// Мок для PrepareCommentVideos - возвращаетAttachments без изменений
 		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
 			return attachments, nil
 		}
 
-		// Мок для EditComment - успешно редактирует
 		editCallCount := 0
 		mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 			editCallCount++
 			return nil
 		}
 
-		// Сценарий: замена video-123_456 на video-999_888 в позиции 0
-		// existingAttachments = ["video-123_456", "photo-789_101"]
-		// replaceIndex = 0 (из reply.Media[0].Index)
-		// fullAttachments = ["video-999_888", "photo-789_101"]
-
-		// Создаем MigrationService с mock-зависимостями
-		// (в реальном коде это было бы через конструктор, но для теста используем прямое присвоение)
 		_ = &MigrationService{
 			vkClient: mockVKClient,
 		}
 
-		// Создаем mock post
 		_ = &domain.Post{
 			ID:        1,
 			VKGroupID: -123,
 			VKPostID:  456,
 		}
 
-		// Создаем reply с media
-		// Примечание: встроенные поля Message инициализируются до внешних полей
 		reply := telegram.Comment{
 			Message: telegram.Message{
 				MessageID: 1000,
@@ -1243,19 +1162,13 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 				Media: []telegram.Media{
 					{
 						Type:  domain.MediaTypeAnimation,
-						Index: 0, // Заменить на позиции 0
+						Index: 0,
 					},
 				},
 			},
 			Author: telegram.CommentAuthor{Name: "Test User"},
 		}
 
-		// Вызываем repairCommentAnimations
-		// Поскольку this is a private method, we need to test it indirectly
-		// или make it accessible для тестов
-		// Для этого создадим отдельный тест, который тестирует логику замены
-
-		// Проверка: replaceIndex определяется корректно
 		existingAttachments := []string{"video-123_456", "photo-789_101"}
 		replyIndex := -1
 		if len(reply.Media) > 0 && reply.Media[0].Index >= 0 && reply.Media[0].Index < len(existingAttachments) {
@@ -1266,7 +1179,6 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			t.Errorf("ожидался replaceIndex=0, получено %d", replyIndex)
 		}
 
-		// Проверка: замена вложения по позиции
 		var fullAttachments []string
 		replaceIndex := replyIndex
 
@@ -1296,7 +1208,6 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 	})
 
-	// Сценарий 2: Ошибка EditComment - должен прервать цикл и не сохранить
 	t.Run("edit comment error handling", func(t *testing.T) {
 		mockVKClient := &MockVKClient{}
 		mockRepo := &MockCommentRepository{}
@@ -1317,7 +1228,6 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			return attachments, nil
 		}
 
-		// EditComment возвращает ошибку на втором вызове
 		editCallCount := 0
 		mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
 			editCallCount++
@@ -1327,7 +1237,6 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			return nil
 		}
 
-		// Создаем MigrationService
 		_ = &MigrationService{
 			vkClient: mockVKClient,
 		}
@@ -1352,7 +1261,6 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 			},
 		}
 
-		// Проверка логики замены
 		existingAttachments := []string{"video-111_222", "photo-333_444"}
 		replaceIndex := -1
 		if len(reply.Media) > 0 && reply.Media[0].Index >= 0 && reply.Media[0].Index < len(existingAttachments) {
@@ -1373,26 +1281,22 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 	})
 
-	// Сценарий 3: Несогласованность VK ID и частей
 	t.Run("inconsistent VK comment IDs", func(t *testing.T) {
 		existingComment := &domain.Comment{
 			ID:                3,
 			VKCommentID:       300,
-			VKCommentIDs:      []int64{300, 301, 302}, // 3 ID
+			VKCommentIDs:      []int64{300, 301, 302},
 			VKAttachment:      "video-111_222,photo-333_444",
 			TelegramMessageID: 3000,
 		}
 
-		// План частей: 2 вложения = 1 часть (vkMaxAttachmentsPerComment = 2)
 		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "photo-777_666"}, 0, "test_123")
 
-		// Проверка: количество частей не должно превышать количество VK comment IDs
 		if len(parts) > len(existingComment.VKCommentIDs) {
 			t.Errorf("количество частей (%d) не должно превышать количество VK comment IDs (%d)", len(parts), len(existingComment.VKCommentIDs))
 		}
 	})
 
-	// Сценарий 4: Ошибка при недостатке VK comment IDs
 	t.Run("error when insufficient VK comment IDs", func(t *testing.T) {
 		mockVKClient := &MockVKClient{}
 		mockRepo := &MockCommentRepository{}
@@ -1400,7 +1304,7 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		existingComment := &domain.Comment{
 			ID:                4,
 			VKCommentID:       400,
-			VKCommentIDs:      []int64{400}, // 1 ID, но нужно 2 части (3 вложения)
+			VKCommentIDs:      []int64{400},
 			VKAttachment:      "video-111_222,video-222_333,video-333_444",
 			TelegramMessageID: 4000,
 			Text:              "Test comment",
@@ -1411,32 +1315,25 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 		}
 
 		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
-			// Вернем 3 подготовленных вложения
 			return []string{"video-999_888", "video-888_777", "video-777_666"}, nil
 		}
 
-		// Мок для EditComment не нужен — ошибка будет до вызова
-
-		// Создаем MigrationService
 		svc := &MigrationService{
 			vkClient: mockVKClient,
 		}
 
-		// Создаем mock post
 		post := &domain.Post{
 			ID:        4,
 			VKGroupID: -123,
 			VKPostID:  456,
 		}
 
-		// План частей: 3 вложения = 2 части (2 + 1)
 		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "video-888_777", "video-777_666"}, 0, "test_456")
 
 		if len(parts) != 2 {
 			t.Errorf("ожидалось 2 части для 3 вложений, получено %d", len(parts))
 		}
 
-		// Проверка: repairRoundVideoComment должен вернуть ошибку
 		err := svc.RepairRoundVideoComment(context.Background(), mockRepo, post, 4000)
 		if err == nil {
 			t.Errorf("ожидалась ошибка при недостатке VK comment IDs")
@@ -1446,15 +1343,7 @@ func TestRepairCommentAnimationsWithMocks(t *testing.T) {
 	})
 }
 
-// TestRepairRoundVideoCommentMoreVKIDsThanParts — регрессионный тест для дефекта
-// «panic: index out of range» в repairRoundVideoComment.
-//
-// Причина дефекта: цикл `for i, vkID := range vkCommentIDs { part := parts[i] }`
-// индексировал parts по количеству VK comment ID. Если количество сохранённых
-// vk_comment_ids БОЛЬШЕ, чем количество запланированных частей (например, комментарий
-// когда-то был разбит на 2 VK комментария для 3 вложений, а потом вложений стало 1 —
-// 1 часть), то parts[i] выходит за границы среза и код падает в панике.
-// Раньше был guard только в одну сторону (parts > vkCommentIDs).
+// Сохранённых ID может оказаться больше, чем частей после нового разбиения вложений.
 func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
@@ -1463,8 +1352,8 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       200,
-		VKCommentIDs:      []int64{200, 201}, // 2 ID VK-комментария
-		VKAttachment:      "video-111_222",   // 1 видео → 1 часть при планировании
+		VKCommentIDs:      []int64{200, 201},
+		VKAttachment:      "video-111_222",
 		TelegramMessageID: 5000,
 		Text:              "T",
 	}
@@ -1500,13 +1389,9 @@ func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsCreateFailureNoSaveAttachment — проверяет требование #1:
-// при ошибке CreateComment или SaveVKCommentIDs запрещено вызывать SaveAttachment с полным списком.
 func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 
-	// Сценарий: 5 вложений → 3 батча (2,2,1). 1 сохранённый VK comment ID (батч 0).
-	// Батч 1 создаётся успешно, SaveVKCommentIDs вызывается. Батч 2 — ошибка CreateComment.
 	vkCommentIDs := []int64{200}
 
 	var existingComment *domain.Comment
@@ -1526,7 +1411,6 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		return mockRepo, func() {}, nil
 	}
 
-	// Mock GetAllByPostID: no blocking later comments (only pending with no VK IDs).
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
 		return []*domain.Comment{existingComment}, nil
 	}
@@ -1583,16 +1467,16 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 				groupID, postID, replyToCommentID, text, guid, attachments)
 		}
 		if createIdx == 1 {
-			return int64(301), nil // часть 1 создаётся успешно
+			return int64(301), nil
 		}
-		return 0, fmt.Errorf("VK API rate limit") // часть 2 — ошибка
+		return 0, fmt.Errorf("VK API rate limit")
 	}
 
 	existingComment = &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
 		VKCommentIDs:      vkCommentIDs,
-		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча (2,2,1)
+		VKAttachment:      "a,b,c,d,e",
 		TelegramMessageID: 1000,
 		TelegramReplyToID: 100,
 		TelegramHeader:    "Test → Max",
@@ -1617,7 +1501,7 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	}
 	post := &domain.Post{
 		ID:        1,
-		VKGroupID: 123, // положительный VKGroupID
+		VKGroupID: 123,
 		VKPostID:  456,
 	}
 
@@ -1631,14 +1515,10 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 
 	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
 
-	// CreateComment вызван для части 1 (успех) и части 2 (ошибка).
-	// Цикл создания идёт до первой ошибки.
 	if createIdx != 2 {
 		t.Errorf("ожидался 2 вызова CreateComment, получено %d", createIdx)
 	}
 
-	// SaveVKCommentIDs вызван один раз после успешного CreateComment для части 1.
-	// Содержит исходный ID [200] + ID созданной части [301].
 	if saveVKCallCount != 1 {
 		t.Fatalf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
 	}
@@ -1652,7 +1532,6 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 		}
 	}
 
-	// EditComment вызван только для существующего VK comment ID (200) — editLimit=savedCount=1.
 	if len(editCallLog) != 1 {
 		t.Fatalf("ожидался 1 вызов EditComment, получено %d", len(editCallLog))
 	}
@@ -1660,7 +1539,7 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	if editCallLog[0].commentID != 200 || editCallLog[0].text != "Test → Max\nTest comment with attachments" {
 		t.Fatalf("unexpected edit during repair: %+v", editCallLog[0])
 	}
-	// SaveAttachment НЕ должен быть вызван при частичном провале создания.
+
 	if len(saveAttachmentCalls) > 0 {
 		t.Errorf("SaveAttachment не должен быть вызван при ошибке создания части, получено %d вызовов", len(saveAttachmentCalls))
 	}
@@ -1670,21 +1549,17 @@ func TestRepairCommentAnimationsCreateFailureNoSaveAttachment(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns — проверяет требование #2 и #3:
-// успешно сохранённые VK comment IDs сохраняются между повторными запусками,
-// и отсутствуют дубликаты при реинвокации после частичного провала.
 func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	// Сценарий: 5 вложений → 3 батча (2,2,1). 2 существующих VK comment ID (батч 0,1), батч 2 — провалён.
 	vkCommentIDs := []int64{200, 250}
 
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
 		VKCommentIDs:      vkCommentIDs,
-		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча (2,2,1)
+		VKAttachment:      "a,b,c,d,e",
 		TelegramMessageID: 1000,
 		Text:              "Test comment with attachments",
 	}
@@ -1725,7 +1600,6 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 		return attachments, nil
 	}
 
-	// Mock GetAllByPostID: only the current comment (no blocking later comments).
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
 		return []*domain.Comment{existingComment}, nil
 	}
@@ -1764,7 +1638,7 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	}
 	post := &domain.Post{
 		ID:        1,
-		VKGroupID: 123, // положительный VKGroupID
+		VKGroupID: 123,
 		VKPostID:  456,
 	}
 
@@ -1781,20 +1655,18 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 		t.Fatalf("ожидалась успешная репарация, получено: %v", err)
 	}
 
-	// Должен быть создан ровно 1 VK комментарий для части 2.
 	if len(createCommentsCalls) != 1 {
 		t.Fatalf("ожидался 1 вызов CreateComment, получено %d", len(createCommentsCalls))
 	}
-	// Проверка GUID: должна соответствовать part index 2 → baseGUID_2
+
 	if createCommentsCalls[0].guid != "825cd21830b5cdee8471338a_2" {
 		t.Errorf("ожидается GUID %q, получено %q", "825cd21830b5cdee8471338a_2", createCommentsCalls[0].guid)
 	}
 
-	// SaveVKCommentIDs должен быть вызван ровно 1 раз (для newly созданного комментария).
 	if saveVKCallCount != 1 {
 		t.Errorf("ожидался 1 вызов SaveVKCommentIDs, получено %d", saveVKCallCount)
 	}
-	// Проверка фактического сохранённого списка: [200, 250, 301].
+
 	expectedSaved := []int64{200, 250, 301}
 	if len(lastSavedIDs) != 3 {
 		t.Fatalf("ожидается 3 saved ID, получено %d: %v", len(lastSavedIDs), lastSavedIDs)
@@ -1805,16 +1677,12 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 		}
 	}
 
-	// SaveAttachment должен быть вызван 1 раз (все части успешно отредактированы).
 	if len(saveAttachmentCalls) != 1 {
 		t.Fatalf("ожидался 1 вызов SaveAttachment, получено %d", len(saveAttachmentCalls))
 	}
 
-	// Требование #3: повторный запуск не создаст дубликатов.
-	// На втором вызове GetPublishedCommentWithAttachment вернёт [200, 250, 301] (3 ID для 3 частей).
-	// savedCount = 3 == len(parts), цикл создания не войдёт → никаких CreateComment.
+	// Повторный запуск видит сохранённый ID через тот же репозиторий.
 
-	// Симулируем второй запуск: обновим comment.VKCommentIDs на [200, 250, 301].
 	existingComment.VKCommentIDs = []int64{200, 250, 301}
 	saveVKCallCount = 0
 	createCommentsCalls = nil
@@ -1829,21 +1697,17 @@ func TestRepairCommentAnimationsPreserveSavedIDsBetweenRuns(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSuccess — проверка:
-// SaveVKCommentIDs падает после успешного создания первой промежуточной части.
-// Последующая часть не должна создаваться, SaveAttachment НЕ должен быть вызван.
 func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSuccess(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	// 5 вложений → 3 батча. 1 сохранённый VK ID → создаются батчи 1 и 2 (2 CreateComment).
 	vkCommentIDs := []int64{99}
 
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       0,
-		VKCommentIDs:      vkCommentIDs, // [99] → savedCount=1
-		VKAttachment:      "a,b,c,d,e",  // 5 вложений → 3 батча (2,2,1)
+		VKCommentIDs:      vkCommentIDs,
+		VKAttachment:      "a,b,c,d,e",
 		TelegramMessageID: 1000,
 		Text:              "Test comment with attachments",
 	}
@@ -1855,7 +1719,6 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 		return existingComment, nil
 	}
 
-	// Mock GetAllByPostID: only the current comment (no blocking later comments).
 	mockRepo.GetAllByPostIDFunc = func(ctx context.Context, postID int64) ([]*domain.Comment, error) {
 		return []*domain.Comment{existingComment}, nil
 	}
@@ -1889,7 +1752,7 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 		saveVKCallCount++
 		capturedSavedIDs = make([]int64, len(ids))
 		copy(capturedSavedIDs, ids)
-		// Ошибка сохранения после первого CreateComment — прерываем цикл.
+
 		if saveVKCallCount == 1 {
 			return fmt.Errorf("saveVKCommentIDs disk full")
 		}
@@ -1928,12 +1791,10 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 
 	err := service.repairCommentAnimations(context.Background(), post, 100, replies)
 
-	// Первый CreateComment вызван, второй — нет из-за ошибки SaveVKCommentIDs.
 	if createIdx != 1 {
 		t.Errorf("ожидался createIdx == 1, получено %d", createIdx)
 	}
 
-	// SaveVKCommentIDs вызван ровно 1 раз и содержит [99, 101].
 	if saveVKCallCount != 1 {
 		t.Fatalf("ожидался saveVKCallCount == 1, получено %d", saveVKCallCount)
 	}
@@ -1946,12 +1807,10 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 		}
 	}
 
-	// EditComment вызван только для существующего VK comment ID (99) — editLimit=savedCount=1.
 	if len(editCallIDs) != 1 || editCallIDs[0] != 99 {
 		t.Errorf("ожидался EditComment для ID [99], получено %v", editCallIDs)
 	}
 
-	// SaveAttachment НЕ должен быть вызван — partCreateErr != nil.
 	if len(saveAttachmentCalls) > 0 {
 		t.Errorf("SaveAttachment не должен быть вызван при ошибке SaveVKCommentIDs промежуточной части, получено %d вызовов", len(saveAttachmentCalls))
 	}
@@ -1961,11 +1820,6 @@ func TestRepairCommentAnimationsSaveVKCommentIDFailureAfterIntermediatePartSucce
 	}
 }
 
-// TestPlanCommentAttachmentBatchesControlScenario — проверка реального
-// производственного плана разбиения на части (PlanCommentAttachmentBatches)
-// на контрольном сценарии «4 комментария с 3/5/1/5 вложениями».
-//
-// buildRepairService — helper for repairCommentAnimations tests.
 func buildRepairService(
 	mockVKClient *MockVKClient,
 	mockRepo *MockCommentRepository,
@@ -1990,25 +1844,22 @@ func buildRepairService(
 	}
 }
 
-// TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation —
-// Недостающая часть и последующий completed-комментарий: создание запрещено.
 func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
 		VKCommentIDs:      vkCommentIDs,
-		VKAttachment:      "a,b,c,d,e", // 5 вложений → 3 батча
+		VKAttachment:      "a,b,c,d,e",
 		TelegramMessageID: 1000,
 		Text:              "Test comment",
 	}
 
 	service := buildRepairService(mockVKClient, mockRepo, existingComment)
 
-	// Последующий completed комментарий.
 	laterComment := &domain.Comment{
 		ID:                2,
 		PostID:            1,
@@ -2072,13 +1923,11 @@ func TestRepairCommentAnimationsChronologyGuardLaterCompletedBlocksCreation(t *t
 	}
 }
 
-// TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation —
-// Недостающая часть и последующий failed-комментарий с сохранёнными VKCommentIDs: создание запрещено.
 func TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
@@ -2090,7 +1939,6 @@ func TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation(t *testi
 
 	service := buildRepairService(mockVKClient, mockRepo, existingComment)
 
-	// Последующий failed комментарий, но с сохранёнными VK IDs.
 	laterComment := &domain.Comment{
 		ID:                2,
 		PostID:            1,
@@ -2154,13 +2002,11 @@ func TestRepairCommentAnimationsChronologyGuardSavedVKIDsBlocksCreation(t *testi
 	}
 }
 
-// TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation —
-// Недостающая часть и последующий pending-комментарий без VK ID: создание разрешено.
 func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
@@ -2172,7 +2018,6 @@ func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *te
 
 	service := buildRepairService(mockVKClient, mockRepo, existingComment)
 
-	// Последующий pending комментарий без VK IDs.
 	laterComment := &domain.Comment{
 		ID:                2,
 		PostID:            1,
@@ -2261,13 +2106,11 @@ func TestRepairCommentAnimationsChronologyGuardPendingNoVKIDAllowsCreation(t *te
 	}
 }
 
-// TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation —
-// Ошибка GetAllByPostID: создание запрещено.
 func TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
@@ -2333,13 +2176,11 @@ func TestRepairCommentAnimationsGetAllByPostIDErrorBlocksCreation(t *testing.T) 
 	}
 }
 
-// TestRepairCommentAnimationsCurrentCommentNotFoundInList —
-// Текущий комментарий отсутствует в GetAllByPostID: диагностическая ошибка.
 func TestRepairCommentAnimationsCurrentCommentNotFoundInList(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	vkCommentIDs := []int64{200} // 1 ID, но нужно 3 батча
+	vkCommentIDs := []int64{200}
 	existingComment := &domain.Comment{
 		ID:                1,
 		VKCommentID:       vkCommentIDs[0],
@@ -2351,7 +2192,6 @@ func TestRepairCommentAnimationsCurrentCommentNotFoundInList(t *testing.T) {
 
 	service := buildRepairService(mockVKClient, mockRepo, existingComment)
 
-	// Список не содержит комментарий с ID=1.
 	laterComment := &domain.Comment{
 		ID:                99,
 		PostID:            1,
@@ -2414,13 +2254,11 @@ func TestRepairCommentAnimationsCurrentCommentNotFoundInList(t *testing.T) {
 	}
 }
 
-// TestRepairCommentAnimationsAllPartsExistEditMode —
 // Все части существуют: редактирование работает без дополнительной проверки хронологии.
 func TestRepairCommentAnimationsAllPartsExistEditMode(t *testing.T) {
 	mockVKClient := &MockVKClient{}
 	mockRepo := &MockCommentRepository{}
 
-	// 3 ID для 3 батчей → savedCount == len(parts), хронология не нужна.
 	vkCommentIDs := []int64{200, 250, 300}
 	existingComment := &domain.Comment{
 		ID:                1,
@@ -2475,19 +2313,12 @@ func TestRepairCommentAnimationsAllPartsExistEditMode(t *testing.T) {
 		t.Fatal("ожидается SaveAttachment при успешном редактировании")
 	}
 
-	// GetAllByPostID НЕ должен быть вызван когда savedCount == len(parts).
 	if getAllCallCount != 0 {
 		t.Fatalf("GetAllByPostID не должен вызываться когда все части существуют, получено %d вызовов", getAllCallCount)
 	}
 }
 
-// В отличие от TestFullMigrationScenario (который пересчитывает арифметику локально,
-// не вызывая производственный код), этот тест вызывает PlanCommentAttachmentBatches
-// и проверяет требования к его результату:
-//   - лимит 2 вложения на VK комментарий (требование 9/лимит);
-//   - текст и reply только у первой части (требование 5);
-//   - порядок вложений сохранён, нет потерь (требование 6);
-//   - итог: 3→2+1, 5→2+2+1, 1→1, 5→2+2+1 = 9 частей, 14 вложений.
+// Сценарий проходит через рабочий планировщик разбиения комментариев.
 func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
 	counts := []int{3, 5, 1, 5}
 	expectedPartsPerComment := []int{2, 3, 1, 3}

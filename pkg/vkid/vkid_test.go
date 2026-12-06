@@ -14,7 +14,7 @@ import (
 )
 
 func TestCodeChallengeRFC7636(t *testing.T) {
-	// Пример из RFC 7636, Appendix B.
+	// Пример из приложения B к RFC 7636.
 	got := CodeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
 	if want := "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"; got != want {
 		t.Fatalf("CodeChallenge = %q, want %q", got, want)
@@ -43,7 +43,6 @@ func TestBuildAuthURL(t *testing.T) {
 	}
 }
 
-// fakeVKID имитирует https://id.vk.com/oauth2/auth.
 func fakeVKID(t *testing.T, refreshCalls *int32) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -93,7 +92,7 @@ func TestExchangeAndTokenSource(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "vk_token.json")
-	tok.ExpiresAt = time.Now().Add(-time.Minute) // уже истёк
+	tok.ExpiresAt = time.Now().Add(-time.Minute)
 	if err := SaveToken(path, tok); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +102,6 @@ func TestExchangeAndTokenSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Истёкший токен обновляется, новый refresh token сохраняется в файл.
 	access, err := ts.AccessToken(ctx)
 	if err != nil || access != "access-2" {
 		t.Fatalf("AccessToken = %q, %v", access, err)
@@ -113,12 +111,10 @@ func TestExchangeAndTokenSource(t *testing.T) {
 		t.Fatalf("в файле не сохранён новый refresh token: %+v, %v", saved, err)
 	}
 
-	// Действующий токен повторно не обновляется.
 	if access, _ := ts.AccessToken(ctx); access != "access-2" || atomic.LoadInt32(&refreshCalls) != 1 {
 		t.Fatalf("лишнее обновление: %q, calls=%d", access, refreshCalls)
 	}
 
-	// ForceRefresh по устаревшему токену не тратит refresh token.
 	if access, _ := ts.ForceRefresh(ctx, "access-1"); access != "access-2" || atomic.LoadInt32(&refreshCalls) != 1 {
 		t.Fatalf("ForceRefresh по старому токену: %q, calls=%d", access, refreshCalls)
 	}

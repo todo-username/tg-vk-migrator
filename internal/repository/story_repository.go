@@ -14,7 +14,7 @@ func NewStoryRepository(db *sql.DB) *StoryRepository {
 	return &StoryRepository{db: db}
 }
 
-// Claim reserves an unpublished story long enough to perform a bounded upload and save.
+// Claim временно резервирует неопубликованную сторис для загрузки и сохранения.
 func (r *StoryRepository) Claim(ctx context.Context, channelID, groupID int64, storyID int) (string, bool, error) {
 	var uploadResult string
 	var uploadPending bool

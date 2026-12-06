@@ -17,8 +17,8 @@ import (
 
 var errMediaUploadIDNotSaved = errors.New("VK upload ID not saved")
 
-// recordMediaUpload persists the intent before the first VK call and saves the
-// returned ID before another upload or publication can start.
+// recordMediaUpload сохраняет намерение до первого вызова VK, а полученный ID — до следующей
+// загрузки или публикации.
 func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64, file *telegram.DownloadedFile,
 	begin, cancelUpload func(context.Context) error, save func(context.Context, string, string) error,
 ) (string, string, error) {
@@ -71,16 +71,16 @@ func uploadRejected(err error) bool {
 	return errors.As(err, &gifRejected) || errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
-// A fresh upload URL can recover a transfer failure. Explicit VK input and
-// access rejections require a change outside the immediate retry loop.
+// При сбое передачи может помочь новый URL. Явные отказы VK по правам или параметрам требуют
+// действий за пределами цикла повторов.
 func permanentMediaError(err error) bool {
 	return errors.Is(err, errInvalidPhoto) || errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
 		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrPermission) ||
 		errors.Is(err, vk.ErrDocumentTooLarge) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
-// commentMediaAttachment reuses the saved VK attachment even if composing or
-// storing the complete album failed in a prior run.
+// commentMediaAttachment переиспользует сохранённое вложение VK после сбоя сборки или сохранения
+// всего альбома.
 func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo commentRepository, groupID, commentID int64, slot string, prepare func() (*telegram.DownloadedFile, error)) (string, error) {
 	attachment, err := repo.CommentMediaUpload(ctx, commentID, slot)
 	if err != nil || attachment != "" {
@@ -122,8 +122,8 @@ func commentPhotoContext(ctx context.Context, repo commentRepository, commentID 
 	return vk.WithCommentPhotoReceipts(ctx, receipts), nil
 }
 
-// reserveVKOperation releases a reservation when cancellation is observed
-// before handing the operation to the VK client.
+// reserveVKOperation снимает резервирование, если отмена обнаружена до передачи операции клиенту
+// VK.
 func reserveVKOperation(ctx context.Context, begin, release func(context.Context) error) error {
 	if err := ctx.Err(); err != nil {
 		return err

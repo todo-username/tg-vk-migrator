@@ -48,12 +48,11 @@ func TestCommentReplyUsesPublishedAlbumCanonicalID(t *testing.T) {
 }
 
 func TestCommentAlbumFromPost4921(t *testing.T) {
-	// Metadata read from the Telegram discussion of @todo_channelname/4921.
 	var replies []telegram.Comment
 	for id := 5582; id <= 5588; id++ {
 		replies = append(replies, telegram.Comment{
 			Message:   telegram.Message{MessageID: id, GroupedID: 14265714048577466, Media: []telegram.Media{{Type: "photo"}}},
-			ReplyToID: 5572, // discussion's automatic post copy
+			ReplyToID: 5572, // автоматическая копия поста в обсуждении
 		})
 	}
 	albums := groupCommentAlbums(replies)
@@ -91,7 +90,6 @@ func TestForcedCommentBackfillPreservesStoredProgress(t *testing.T) {
 }
 
 func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
-	// Arrange
 	var stored []*domain.Comment
 	repo := &MockCommentRepository{
 		CreateFunc: func(_ context.Context, comment *domain.Comment) error {
@@ -111,10 +109,8 @@ func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
 		{Message: telegram.Message{MessageID: 85, Text: "к комментарию"}, ReplyToID: 84, DiscussionID: 42},
 	}
 
-	// Act
 	err := svc.storeCommentAlbums(t.Context(), 5, 6, replies, nil, false)
 
-	// Assert
 	if err != nil || len(stored) != 3 {
 		t.Fatalf("stored = %v, err = %v", stored, err)
 	}

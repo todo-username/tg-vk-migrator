@@ -165,12 +165,12 @@ func TestCommentPhotoReceiptAndPublicationRestart(t *testing.T) {
 				sourceSizes += "," + rendition("thumbnail", 4)
 			}
 			if tc.wide && tc.smallerVariant {
-				// Both objects expose the same smaller rendition, which must not be fetched.
+				// Обе записи содержат одну и ту же уменьшенную версию. Её скачивать не требуется.
 				const small = `,{"url":"https://photo.userapi.com/smaller","width":1280,"height":235}`
 				sourceSizes += small
 				copySizes += small
 			} else if tc.smallerVariant {
-				// A smaller match cannot override the largest published raster.
+				// Совпадение уменьшенных копий не отменяет расхождения самых крупных версий.
 				copySizes += "," + rendition("unchanged", 1200)
 			}
 			log := &audioUploadLog{}

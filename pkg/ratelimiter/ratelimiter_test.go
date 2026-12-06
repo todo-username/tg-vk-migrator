@@ -43,7 +43,7 @@ func TestWaitWithCancelledContext(t *testing.T) {
 	defer rl.Stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Отменяем контекст сразу
+	cancel()
 
 	err := rl.Wait(ctx)
 	if err == nil {
@@ -58,7 +58,6 @@ func TestStop(t *testing.T) {
 	rl := New(10)
 	rl.Stop()
 
-	// Проверяем, что можем вызвать Stop несколько раз без паники
 	rl.Stop()
 }
 
@@ -69,7 +68,6 @@ func TestRateLimiting(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Делаем больше запросов, чем лимит
 	requests := requestsPerSecond + 3
 	start := time.Now()
 

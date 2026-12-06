@@ -52,7 +52,6 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 	}
 
 	t.Run("publication keys survive schema upgrade and repository restart", func(t *testing.T) {
-		// Recreate the absence of the columns on this isolated database.
 		if _, err := db.ExecContext(ctx, `ALTER TABLE posts DROP COLUMN vk_publication_guid;
 			ALTER TABLE comments DROP COLUMN vk_publication_guid`); err != nil {
 			t.Fatal(err)
@@ -317,7 +316,7 @@ func TestRecoveryOnIsolatedPostgres(t *testing.T) {
 			t.Fatalf("unverified publication receipt after reopen: %+v, %v", pending, err)
 		}
 
-		// Recreate a historical row already marked complete while its native video is pending.
+		// Воссоздаём старую завершённую запись с видео, которое ещё обрабатывается.
 		edit := &domain.PostLinkEdit{
 			OriginalText: "Author (@author)\ncaption", SentText: "Author (@author)\ncaption\nhttps://vk.ru/" + attachment,
 			VideoAttachments: []string{attachment},

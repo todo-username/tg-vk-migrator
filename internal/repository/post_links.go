@@ -53,7 +53,7 @@ func (r *PostRepository) PendingLinkEdits(ctx context.Context, mapping domain.Ch
 	return edits, rows.Err()
 }
 
-// ReloadCommentLinkEdit loads the current edit after the post's comment lock is held.
+// ReloadCommentLinkEdit перечитывает правку после получения блокировки комментариев к посту.
 func (r *PostRepository) ReloadCommentLinkEdit(ctx context.Context, edit PendingPostLinkEdit) (*PendingPostLinkEdit, error) {
 	var data []byte
 	err := r.db.QueryRowContext(ctx, `

@@ -23,7 +23,6 @@ func TestMediaUploadDoesNotAllocateAnotherFileSizedBuffer(t *testing.T) {
 }
 
 func testMediaUploadAllocation(t *testing.T, kind, method, response string) {
-	// Arrange
 	payload := bytes.Repeat([]byte{0x5a}, 8<<20)
 	limiter := ratelimiter.New(1_000_000)
 	t.Cleanup(limiter.Stop)
@@ -45,7 +44,7 @@ func testMediaUploadAllocation(t *testing.T, kind, method, response string) {
 	if kind == "document" {
 		upload = client.UploadDocument
 	}
-	// Act
+
 	result := testing.Benchmark(func(b *testing.B) {
 		for b.Loop() {
 			_, _, err := upload(t.Context(), 9, payload, "video.mp4")
@@ -56,7 +55,6 @@ func testMediaUploadAllocation(t *testing.T, kind, method, response string) {
 		}
 	})
 
-	// Assert
 	got := result.AllocedBytesPerOp()
 	t.Logf("multipart upload allocated %d bytes for a %d-byte file", got, len(payload))
 	if got >= int64(len(payload)/2) {

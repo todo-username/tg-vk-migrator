@@ -174,7 +174,6 @@ func TestVerifySmallCommentPhotoRequiresExactUploadEvidence(t *testing.T) {
 		{name: "different image at original dimensions", width: 800, marker: 2, want: ErrCommentPhotoUnverified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange
 			upload := photoFingerprint(t.Context(), encode(800, 1, png.NoCompression), 0, 0)
 			if tc.staleRaster {
 				upload.RasterV2 = "different-saved-raster"
@@ -205,10 +204,8 @@ func TestVerifySmallCommentPhotoRequiresExactUploadEvidence(t *testing.T) {
 				Width: float64(tc.width), Height: float64(tc.width / 2), URL: "https://cdn.userapi.com/candidate",
 			}}}
 
-			// Act
 			err := client.verifyCommentPhotoCopies(ctx, object.WallWallComment{ID: 1}, []string{source}, []int{0}, []object.PhotosPhoto{photo})
 
-			// Assert
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("verification error = %v, want %v", err, tc.want)
 			}

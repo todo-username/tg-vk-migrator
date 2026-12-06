@@ -35,7 +35,7 @@ func auditClient(t *testing.T, invoke func(bin.Encoder) (tg.MessagesMessagesClas
 }
 
 func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
-	// Arrange. The recorded boundary is 5572, within album 5563–5572.
+	// Сохранённая граница истории находится внутри альбома.
 	const group = 14360258485939818
 	const caption = "Подпись фотоальбома"
 	var album []tg.MessageClass
@@ -70,10 +70,8 @@ func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
 		}
 	})
 
-	// Act.
 	messages, err := c.GetChannelHistory(t.Context(), auditChannelID, 5562)
 
-	// Assert.
 	if err != nil || len(messages) != 10 || !slices.Equal(offsets, []int{0, 5572}) {
 		t.Fatalf("history: %d messages, offsets %v, error %v", len(messages), offsets, err)
 	}
@@ -92,7 +90,7 @@ func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
 }
 
 func TestAuditCommentThreadsPerMessage(t *testing.T) {
-	// Arrange. Only 719 and 783 have markers; 783 has a confirmed empty branch.
+	// Маркеры есть только у двух веток. Для одной подтверждено отсутствие ответов.
 	rpcErr := errors.New("discussion lookup failed")
 	for _, lookupErr := range []error{nil, rpcErr} {
 		c := auditClient(t, func(request bin.Encoder) (tg.MessagesMessagesClass, error) {
@@ -114,10 +112,8 @@ func TestAuditCommentThreadsPerMessage(t *testing.T) {
 			return &tg.MessagesChannelMessages{Messages: rows}, nil
 		})
 
-		// Act.
 		threads, err := c.GetCommentThreads(t.Context(), auditChannelID, []int{3, 4, 11, 718, 719, 720, 728, 783, 2056, 3884, 3885})
 
-		// Assert.
 		if lookupErr != nil {
 			if !errors.Is(err, lookupErr) || threads != nil {
 				t.Fatalf("lookup returned %v, %v", threads, err)
@@ -132,8 +128,8 @@ func TestAuditCommentThreadsPerMessage(t *testing.T) {
 
 func TestAuditGetCommentsPagination(t *testing.T) {
 	pageErr := errors.New("getReplies failed")
-	// The snapshot has no thread with two nonempty pages. Use the actual IDs
-	// from thread 719, then vary how a server could paginate those replies.
+	// В снимке нет ветки с двумя непустыми страницами. Моделируем альтернативную разбивку ответов
+	// существующей ветки на страницы.
 	messages := func(ids ...int) []tg.MessageClass {
 		var rows []tg.MessageClass
 		for _, id := range ids {
@@ -185,7 +181,6 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 		{name: "empty thread 783", threadID: 783, first: &tg.MessagesMessages{}, wantCalls: []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange.
 			var offsets []int
 			c := auditClient(t, func(request bin.Encoder) (tg.MessagesMessagesClass, error) {
 				req := request.(*tg.MessagesGetRepliesRequest)
@@ -209,10 +204,8 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 				}
 			})
 
-			// Act.
 			comments, err := c.GetComments(t.Context(), auditChannelID, tc.threadID)
 
-			// Assert.
 			var ids []int
 			for _, comment := range comments {
 				ids = append(ids, comment.MessageID)

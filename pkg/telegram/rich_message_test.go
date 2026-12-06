@@ -50,7 +50,7 @@ func TestRenderTextUTF16LinkAndFormatting(t *testing.T) {
 		&tg.MessageEntityBold{Offset: 3, Length: 4},
 		&tg.MessageEntityItalic{Offset: 3, Length: 4},
 		&tg.MessageEntityUnderline{Offset: 8, Length: 3},
-		&tg.MessageEntityStrike{Offset: 1, Length: 4}, // UTF-16 offset inside the emoji.
+		&tg.MessageEntityStrike{Offset: 1, Length: 4}, // Смещение UTF-16 внутри эмодзи.
 	}
 	if got, want := renderText("😀 сюда ещё", entities), "😀 сюда (https://t.me/todo_gv/81) ещё"; got != want {
 		t.Fatalf("text = %q, want %q", got, want)

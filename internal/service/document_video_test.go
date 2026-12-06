@@ -14,7 +14,6 @@ import (
 )
 
 func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
-	// Arrange
 	mp4 := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
 	m4a := []byte("\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A isom")
 	for _, tt := range []struct {
@@ -42,10 +41,8 @@ func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
 			s := &MigrationService{vkClient: &MockVKClient{UploadVideoFunc: upload("video"), UploadDocumentFunc: upload("doc")}}
 			file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, MimeType: tt.mime, FileName: "20261120_213456.mp4", Data: tt.payload}
 
-			// Act
 			kind, id, err := s.uploadMedia(t.Context(), 9, file)
 
-			// Assert
 			if err != nil || kind != tt.want || id != "-9_42" || calls != 1 {
 				t.Fatalf("upload = %q/%q, calls=%d, error=%v", kind, id, calls, err)
 			}
@@ -54,7 +51,6 @@ func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
 }
 
 func TestStoredDocumentMP4ResumesWithVideoReceipt(t *testing.T) {
-	// Arrange
 	payload := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
 	state := &postMediaState{media: domain.Media{ID: 99, TelegramMessageID: 163, TelegramFileType: domain.MediaTypeDocument}}
 	downloads, uploads := 0, 0
@@ -77,11 +73,9 @@ func TestStoredDocumentMP4ResumesWithVideoReceipt(t *testing.T) {
 		return &MigrationService{mediaRepo: state, tgClient: tg, vkClient: client, cfg: &config.Config{}, log: nopLogger{}}
 	}
 
-	// Act
 	first, _, firstErr := makeService().processMedia(t.Context(), post)
 	resumed, _, resumedErr := makeService().processMedia(t.Context(), post)
 
-	// Assert
 	if firstErr != nil || resumedErr != nil || downloads != 1 || uploads != 1 ||
 		!slices.Equal(first, []string{"video-9_42_key"}) || !slices.Equal(resumed, first) ||
 		state.media.TelegramFileType != domain.MediaTypeDocument || state.pending {
@@ -90,7 +84,6 @@ func TestStoredDocumentMP4ResumesWithVideoReceipt(t *testing.T) {
 }
 
 func TestCommentDocumentMP4UsesVideoAttachment(t *testing.T) {
-	// Arrange
 	payload := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
 	tg := retryCommentDownloader{&MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
 		return &telegram.DownloadedFile{Type: domain.MediaTypeDocument, MimeType: "video/mp4", Data: payload}, nil
@@ -101,10 +94,8 @@ func TestCommentDocumentMP4UsesVideoAttachment(t *testing.T) {
 	}}, cfg: &config.Config{}, log: nopLogger{}}
 	comment := &domain.Comment{ID: 1, TelegramMessageID: 163, TelegramMediaThreadID: 3}
 
-	// Act
 	attachments, err := svc.commentAttachments(t.Context(), state, &domain.Post{VKGroupID: 9}, comment)
 
-	// Assert
 	if err != nil || !slices.Equal(attachments, []string{"video-9_42_key"}) || state.receipts["163:0"] != "video-9_42_key" {
 		t.Fatalf("attachments=%v receipts=%v error=%v", attachments, state.receipts, err)
 	}
@@ -121,7 +112,6 @@ func (s *postMediaState) UpdateStatus(_ context.Context, _ int64, status, _ stri
 }
 
 func TestConfirmedDocumentSizeRejectionDoesNotDownloadOrUploadAgain(t *testing.T) {
-	// Arrange
 	state := &postMediaState{media: domain.Media{ID: 99, TelegramMessageID: 163, TelegramFileType: domain.MediaTypeDocument}}
 	downloads, uploads := 0, 0
 	tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
@@ -137,11 +127,9 @@ func TestConfirmedDocumentSizeRejectionDoesNotDownloadOrUploadAgain(t *testing.T
 		return &MigrationService{mediaRepo: state, tgClient: tg, vkClient: client, cfg: &config.Config{RetryMaxAttempts: 5}, log: nopLogger{}}
 	}
 
-	// Act
 	_, _, firstErr := makeService().processMedia(t.Context(), post)
 	_, _, resumedErr := makeService().processMedia(t.Context(), post)
 
-	// Assert
 	if !errors.Is(firstErr, vk.ErrDocumentTooLarge) || !errors.Is(resumedErr, vk.ErrDocumentTooLarge) ||
 		errors.Is(firstErr, repository.ErrVKUploadPending) || downloads != 1 || uploads != 1 ||
 		state.pending || state.media.Status != domain.StatusUploadTooLarge {

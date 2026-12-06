@@ -3,15 +3,17 @@ services:
     image: postgres:15-alpine
     container_name: migrator-postgres
     environment:
-      POSTGRES_DB: migrator
-      POSTGRES_USER: migrator
-      POSTGRES_PASSWORD: migrator
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND_ADDRESS}:${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U migrator"]
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
       interval: 10s
       timeout: 5s
       retries: 5
@@ -28,46 +30,38 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      # Telegram API ID и Hash
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
 
-      # Файл сессии MTProto (лежит в смонтированной директории ./session)
       TELEGRAM_SESSION_FILE: /root/session/session.json
 
-      # VK: токен VK ID (создаётся ./vk_auth, обновляется автоматически) —
-      # используется, если файл существует; иначе берётся VK_ACCESS_TOKEN
+      # Файл VK ID имеет приоритет над статическим токеном.
       VK_TOKEN_FILE: /root/session/vk_token.json
       VK_CLIENT_ID: ${VK_CLIENT_ID:-}
       VK_REDIRECT_URI: ${VK_REDIRECT_URI:-http://localhost:8765/callback}
       VK_ACCESS_TOKEN: ${VK_ACCESS_TOKEN:-}
       VK_SCOPE: ${VK_SCOPE:-}
 
-      # Database
-      DATABASE_URL: postgres://migrator:migrator@127.0.0.1:5432/migrator?sslmode=disable
+      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE}"
 
-      # Channel Mappings (JSON format)
       CHANNEL_MAPPINGS: ${CHANNEL_MAPPINGS}
       EXISTING_POST_MAPPINGS: ${EXISTING_POST_MAPPINGS:-}
       VK_CHAT_MAPPINGS: ${VK_CHAT_MAPPINGS:-}
 
-      # Rate Limits
       TELEGRAM_RATE_LIMIT: ${TELEGRAM_RATE_LIMIT:-25}
       VK_RATE_LIMIT: ${VK_RATE_LIMIT:-3}
 
-      # Processing Settings
       BATCH_SIZE: ${BATCH_SIZE:-100}
       RETRY_MAX_ATTEMPTS: ${RETRY_MAX_ATTEMPTS:-5}
       RETRY_INITIAL_DELAY: ${RETRY_INITIAL_DELAY:-1}
-      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-512}
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2048}
       FFMPEG_TEMP_DIR: /ffmpeg-tmp
     restart: unless-stopped
     volumes:
-      # Монтируем директорию, а не файл: если файла нет, docker создал бы на его месте директорию.
-      # Сессию создаёт: docker compose run --rm migrator ./create_session
+      # При монтировании отсутствующего файла Docker может создать каталог на его месте.
       - ./session:/root/session
       - type: bind
-        source: /mnt/media_nas/tg-vk-migrator-ffmpeg-tmp
+        source: ${FFMPEG_HOST_TEMP_DIR:-./tmp/ffmpeg}
         target: /ffmpeg-tmp
         bind:
           create_host_path: false

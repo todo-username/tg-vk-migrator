@@ -183,8 +183,8 @@ func TestMigrateCommentReplyWithNoUsernames(t *testing.T) {
 
 func TestMigrateReplyIdentifiesExactAlbumMember(t *testing.T) {
 	replies := commentWithVideos(10, 3, 0, 100, telegram.CommentAuthor{Name: "First"}, "")
-	// A member has different profile metadata. Resolve the name by message ID
-	// even though VK uses the last published ID of the combined album.
+	// Имя участника определяем по ID сообщения: у него собственные данные профиля, хотя VK
+	// использует последний опубликованный ID альбома.
 	replies[1].Author = telegram.CommentAuthor{Name: "Mentioned", Username: "mentioned"}
 	replies = append(replies, telegram.Comment{Message: telegram.Message{MessageID: 13, Text: "answer"}, ReplyToID: 11})
 

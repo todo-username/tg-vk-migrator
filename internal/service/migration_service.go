@@ -27,16 +27,15 @@ const (
 	commentCheckBatchSize      = 25
 )
 
-// CommentAttachmentPartInfo содержит информацию о части комментария при планировании.
 type CommentAttachmentPartInfo struct {
-	PartIndex   int      // Индекс части комментария (0-based)
-	Attachments []string // Вложения для этой части
-	GUID        string   // GUID для этой части (уникален)
-	ReplyToID   int64    // ID комментария-родителя для реплая
-	Text        string   // Подпись и, в первой части, исходный текст
+	PartIndex   int
+	Attachments []string
+	GUID        string
+	ReplyToID   int64
+	Text        string // Подпись и, в первой части, исходный текст
 }
 
-// PlanCommentAttachmentBatches splits attachments without moving a part out of its reply.
+// PlanCommentAttachmentBatches делит вложения на части, сохраняя связь ответа у каждой части.
 func PlanCommentAttachmentBatches(header, text string, attachments []string, replyToID int64, baseGUID string) []CommentAttachmentPartInfo {
 	if len(attachments) == 0 {
 		return []CommentAttachmentPartInfo{{
@@ -69,7 +68,7 @@ func commentTextWithHeader(header, text string) string {
 	return header + "\n" + text
 }
 
-// commentAttachmentFormat accepts legacy bare video IDs and preserves VK ownership.
+// commentAttachmentFormat принимает старые ID видео без префикса, сохраняя владельца VK.
 func commentAttachmentFormat(attachment string) string {
 	owner, _, ok := strings.Cut(attachment, "_")
 	if ownerID, err := strconv.ParseInt(owner, 10, 64); ok && err == nil && ownerID != 0 {
@@ -78,14 +77,8 @@ func commentAttachmentFormat(attachment string) string {
 	return attachment
 }
 
-// commentRepository интерфейс для работы с комментариями.
-// Используется для мокирования в тестах.
-// commentRepository is an alias to repository.CommentRepositoryInterface for convenience.
-// This allows using the interface without fully qualifying the package name.
 type commentRepository = repository.CommentRepositoryInterface
 
-// VKClient defines the interface for VK API operations.
-// This allows mocking in tests.
 type VKClient interface {
 	CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error)
 	EditPostText(ctx context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error
@@ -136,8 +129,6 @@ type MigrationService struct {
 	log         logger.Logger
 }
 
-// TelegramDownloader определяет минимальный набор методов, необходимых для работы
-// с Telegram API. Это позволяет мокать его в тестах.
 type TelegramDownloader interface {
 	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
@@ -197,8 +188,8 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 		"telegram_channel_id", mapping.TelegramChannelID,
 		"vk_group_id", mapping.VKGroupID)
 
-	// A blocked queue head cannot advance. Defer the next history request
-	// until the transient cooldown expires or the confirmed rejection is resolved.
+	// Пока первый пост заблокирован, откладываем чтение истории до окончания паузы или устранения
+	// подтверждённого отказа.
 	head, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
 	if err != nil {
 		return err
@@ -221,7 +212,6 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 		}
 	}
 
-	// Каждый цикл догружаем новые сообщения (при первом запуске — всю историю).
 	if err := s.fetchAndStorePosts(ctx, mapping); err != nil {
 		return fmt.Errorf("failed to fetch posts: %w", err)
 	}
@@ -373,7 +363,6 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 	return nil
 }
 
-// BackfillComments copies comments to the existing VK post using its saved mapping.
 func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64, messageID int, force bool) error {
 	groupID, ok := s.cfg.ChannelMappings[channelID]
 	if !ok {
@@ -576,7 +565,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 		if media.Type == domain.MediaTypeVideo {
-			// A persisted repair plan must finish as a whole.
+			// Сохранённый план восстановления требуется выполнить целиком.
 			if comment.VKRepairAttachment != "" {
 				position = -1
 			}
@@ -598,7 +587,8 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 					return err
 				}
 				if reply.MessageID == comment.TelegramMessageID && media.Index == 0 {
-					// Older repairs could reserve only the first attachment of the canonical message.
+					// В старых версиях восстановления могло резервироваться только первое вложение основного
+					// сообщения.
 					replacement, err = repo.CommentMediaUpload(ctx, comment.ID, "repair")
 					if err != nil || replacement != "" {
 						return err
@@ -620,13 +610,11 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			fullAttachments[position] = replacement
 		}
 
-		// Get all VK comment IDs for batched comments
 		vkCommentIDs := comment.VKCommentIDs
 		if len(vkCommentIDs) == 0 {
 			vkCommentIDs = []int64{comment.VKCommentID}
 		}
 
-		// Use PrepareCommentVideos to get the correct attachment format for comments
 		attachments, err := s.vkClient.PrepareCommentVideos(ctx, fullAttachments)
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("prepare comment videos for VK comment %d: %w", comment.TelegramMessageID, err))
@@ -644,21 +632,16 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
-		// Use PlanCommentAttachmentBatches to plan comment parts
-		// GUID must be unique for each part: baseGUID_partIndex
 		baseGUID := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
-		// For repairs, we need to determine replyTo based on whether this is a reply to another comment
 		var replyTo int64
 		if comment.TelegramReplyToID > 0 {
-			// This is a reply - find parent's VK comment ID
 			parentVKID, known, complete, err := repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
 			if err != nil {
 				result = errors.Join(result, fmt.Errorf("find parent of comment %d: %w", comment.TelegramMessageID, err))
 				continue
 			}
 			if !known || !complete {
-				// Parent not found or partially migrated — skip reply link.
-				// Requirement 8: do not publish without a complete parent.
+				// Если родитель отсутствует или перенесён частично, нативная ссылка недоступна.
 				continue
 			}
 			replyTo = parentVKID
@@ -671,16 +654,11 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
-		// Check consistency BEFORE any edits. An extra VK comment (more IDs than
-		// parts) is a genuine inconsistency — surface it as an error. When there
-		// are fewer IDs than parts, create the missing VK comment parts below so
-		// the edit loop can repair all batches of a partially-published comment.
 		if len(vkCommentIDs) > len(parts) {
 			result = errors.Join(result, fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID))
 			continue
 		}
 
-		// Track the initial count of saved VK comment IDs before creation.
 		savedCount := len(vkCommentIDs)
 
 		if savedCount < len(parts) {
@@ -697,11 +675,10 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// Track part creation errors explicitly instead of relying on list length.
-		// This prevents a false skipSaveAttachment when partial saves inflate the ID count.
+		// Отдельно фиксируем ошибки создания частей: после частичного сохранения число ID может
+		// создавать ложное впечатление, что все операции прошли.
 		var partCreateErr error
 
-		// Create new VK comment parts for batches that have no saved VK comment yet.
 		if savedCount < len(parts) {
 			newVKCommentIDs := make([]int64, savedCount)
 			copy(newVKCommentIDs, vkCommentIDs)
@@ -728,15 +705,10 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// If any part creation failed (fewer IDs than parts) or edit loop had errors, do not save attachments —
-		// partial repairs would corrupt the comment state. This satisfies the requirement:
-		// on CreateComment or SaveVKCommentIDs failure, skipSaveAttachment must prevent
-		// calling SaveAttachment with the full attachment list (requirement #1).
 		skipSaveAttachment := partCreateErr != nil || len(vkCommentIDs) < len(parts)
 
-		// Limit edit loop to originally saved IDs when there was a partial failure.
-		// Newly created VK comments without committed IDs should not receive edits
-		// until the full repair succeeds (requirement: do not leave orphan state).
+		// При частичном сбое редактируем только изначально сохранённые ID. Новые комментарии без
+		// подтверждённых ID ждут завершения восстановления.
 		editLimit := len(vkCommentIDs)
 		if partCreateErr != nil {
 			editLimit = savedCount
@@ -778,10 +750,8 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// If any edit failed or part creation was incomplete, do not save to DB.
-		// skipSaveAttachment covers requirement #1: never call SaveAttachment with
-		// the full list when CreateComment or SaveVKCommentIDs fails — partial state
-		// would corrupt the comment.
+		// При ошибке правки или незавершённом создании частей сохранение вложений пропускается, чтобы не
+		// записать неполное состояние.
 		if partCreateErr != nil {
 			return result
 		}
@@ -789,7 +759,6 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
-		// Save the updated attachments back to DB (save full list, not truncated)
 		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, strings.Join(attachments, ",")))
 	}
 	return result
@@ -810,7 +779,7 @@ func telegramCommentParents(comments []telegram.Comment) map[int]int {
 	return parents
 }
 
-// The input is in Telegram date order. A parent takes priority over its reply.
+// На вход поступают сообщения по времени Telegram. Родитель обрабатывается раньше ответа.
 func orderCommentsByParent(comments []*domain.Comment) ([]*domain.Comment, error) {
 	pending := make(map[int]*domain.Comment, len(comments))
 	for _, comment := range comments {
@@ -876,7 +845,7 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 	}
 
 	fail := func(err error) error {
-		// Используем отдельный контекст: при shutdown статус всё равно нужно записать.
+		// При остановке процесса статус нужно записать даже после отмены основного контекста.
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if errors.Is(err, repository.ErrVKUploadPending) {
@@ -1014,8 +983,8 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
 	if explicitPreview && rejected && ctx.Err() == nil &&
 		(vk.WallPostAttachmentRejected(err) || errors.Is(err, api.ErrWallLinksForbidden)) {
-		// The first attempt was definitely refused and its reservation released.
-		// Keep the URL in the text and retry with the same publication identity.
+		// Первая попытка получила явный отказ, и её резервирование снято. Оставляем URL в тексте и
+		// повторяем с тем же идентификатором публикации.
 		attachments = nil
 		vkPostID, rejected, err = s.submitWallPost(ctx, post, text, attachments)
 	}
@@ -1057,8 +1026,8 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	return vkPostID, edit, nil
 }
 
-// submitWallPost permits changing attachments only after a definite refusal
-// and successful release of the original publication reservation.
+// submitWallPost разрешает менять вложения после явного отказа и успешного снятия исходного
+// резервирования.
 func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post, text string, attachments []string) (int64, bool, error) {
 	var guid string
 	if err := reserveVKOperation(ctx,
@@ -1089,8 +1058,8 @@ func (s *MigrationService) retryOperation(ctx context.Context, operation func() 
 	return s.newRetryOperation(ctx, nil)(operation)
 }
 
-// newRetryOperation owns one retry budget. Media preparation shares it with
-// uploads so an upload can retry while its source is still in memory.
+// newRetryOperation задаёт общий лимит попыток для подготовки медиа и загрузки. Повтор загрузки
+// может использовать исходные данные в памяти.
 func (s *MigrationService) newRetryOperation(ctx context.Context, stop func(error) bool) func(func() error) error {
 	maxAttempts := max(1, s.cfg.RetryMaxAttempts)
 	delay := time.Duration(s.cfg.RetryInitialDelay) * time.Second
@@ -1224,8 +1193,8 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 		return upload(ctx, groupID, data, name)
 	}
 	kind := vkUploadMediaType(file.Type, file.Data)
-	// Telegram can send MP4 as a file with only a filename attribute.
-	// Keep explicit audio, animation and sticker classifications authoritative.
+	// Telegram может отправить MP4 как файл, указав только имя. Явная классификация аудио, анимации
+	// и стикеров имеет приоритет.
 	if kind == domain.MediaTypeDocument && file.MimeType == "video/mp4" && http.DetectContentType(file.Data) == "video/mp4" {
 		kind = domain.MediaTypeVideo
 	}
@@ -1414,7 +1383,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			} else {
 				prepared, err = s.vkClient.CheckCommentVideos(ctx, part.Attachments, nil)
 			}
-			// Persist recovered keys even when another upload in this part is still processing.
+			// Сохраняем восстановленные ключи, даже если другое вложение этой части ещё обрабатывается.
 			if len(prepared) == len(part.Attachments) && !slices.Equal(part.Attachments, prepared) {
 				copy(part.Attachments, prepared)
 				value := strings.Join(attachments, ",")
@@ -1503,8 +1472,8 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 		return ids, fmt.Errorf("VK returned invalid or repeated ID %d for comment %d part %d", id, comment.ID, part.PartIndex)
 	}
 
-	// Save the write receipt before any independent reads. The next cycle
-	// verifies this exact ID before advancing to the next part or replies.
+	// Сохраняем квитанцию записи до любых проверочных чтений. Следующий цикл проверит именно этот ID
+	// перед переносом следующей части или ответов.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	updated := append(slices.Clone(ids), id)
 	saveErr := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) })
@@ -1533,7 +1502,7 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 	return updated, nil
 }
 
-// checkCommentChronology runs under the post lock before appending comments.
+// checkCommentChronology проверяет порядок добавления комментариев под блокировкой поста.
 func checkCommentChronology(ctx context.Context, repo commentRepository, postID int64, comment *domain.Comment) error {
 	allComments, err := repo.GetAllByPostID(ctx, postID)
 	if err != nil {
@@ -1573,7 +1542,6 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 	}
 	if comment.VKAttachment != "" {
 		attachments := strings.Split(comment.VKAttachment, ",")
-		// Convert stored attachment format to comment-friendly format
 		for i, att := range attachments {
 			attachments[i] = commentAttachmentFormat(att)
 		}

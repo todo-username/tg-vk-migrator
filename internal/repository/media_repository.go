@@ -9,7 +9,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
-// ErrVKUploadPending indicates that replay could duplicate a completed VK operation.
+// ErrVKUploadPending означает, что повтор может продублировать уже выполненную операцию VK.
 var ErrVKUploadPending = errors.New("unresolved VK upload")
 
 type MediaRepository struct {
@@ -116,7 +116,7 @@ func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAtt
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK upload for missing media %d", mediaID))
 }
 
-// SaveDocumentAccessKey enriches an existing receipt without resetting upload state.
+// SaveDocumentAccessKey дополняет квитанцию без сброса состояния загрузки.
 func (r *MediaRepository) SaveDocumentAccessKey(ctx context.Context, mediaID int64, oldID, newID string) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE media SET vk_attachment_id = $1

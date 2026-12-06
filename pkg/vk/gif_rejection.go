@@ -8,8 +8,8 @@ import (
 	"github.com/SevereCloud/vksdk/v3/api"
 )
 
-// GIFRejection describes an explicit format refusal. It carries only a stage,
-// an optional document ID, and the sanitized API code.
+// GIFRejection описывает явный отказ формата и содержит этап, необязательный ID документа и
+// безопасный код API.
 type GIFRejection struct {
 	Stage      string
 	Attachment string
@@ -78,7 +78,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 		if len(matches) == 1 {
 			rejection.Attachment = matches[0][1]
 		} else if len(matches) > 1 {
-			// A list of IDs does not identify a specific rejected document.
+			// Список ID не указывает, какой именно документ был отклонён.
 			return nil
 		}
 	}

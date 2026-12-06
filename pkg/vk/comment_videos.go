@@ -13,12 +13,12 @@ import (
 	"github.com/SevereCloud/vksdk/v3/object"
 )
 
-// ErrCommentVideosProcessing means VK has yet to confirm every video is ready.
+// ErrCommentVideosProcessing означает, что VK ещё не подтвердил готовность всех видео.
 var ErrCommentVideosProcessing = errors.New("VK comment videos are not ready")
 
 const commentVideoWait = 90 * time.Second
 
-// PrepareCommentVideos waits up to commentVideoWait for uploaded videos.
+// PrepareCommentVideos ждёт готовности загруженных видео до commentVideoWait.
 func (c *Client) PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error) {
 	return c.prepareCommentVideos(ctx, attachments, commentVideoWait)
 }
@@ -27,9 +27,9 @@ func (c *Client) prepareCommentVideos(ctx context.Context, attachments []string,
 	return c.resolveCommentVideos(ctx, attachments, nil, timeout)
 }
 
-// CheckCommentVideos checks just the pending uploads once, retaining attachments
-// VK has already displayed. A processing result retains the entire ordered
-// attachment list so callers can persist access keys for the next check.
+// CheckCommentVideos однократно проверяет ожидающие загрузки и сохраняет уже показанные VK
+// вложения. Пока идёт обработка, возвращается весь упорядоченный список, чтобы сохранить ключи
+// для следующей проверки.
 func (c *Client) CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error) {
 	return c.resolveCommentVideos(ctx, attachments, published, 0)
 }
@@ -48,7 +48,7 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 				return nil, fmt.Errorf("invalid VK comment video attachment at position %d", i+1)
 			}
 			if !keyed {
-				// A previous check may have added a key to a legacy attachment.
+				// На предыдущей проверке к старому вложению мог быть добавлен ключ.
 				for _, sent := range published {
 					if strings.HasPrefix(sent, attachment+"_") {
 						resolved[attachment] = sent
@@ -91,8 +91,8 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		for _, video := range response.Items {
 			identity := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
 			observed[identity] = video
-			// Player is optional metadata. Match the requested identity and
-			// wait only while VK reports processing or omits the item.
+			// Поле Player необязательно. Сверяем ID и ждём, только если VK сообщает об обработке или не
+			// возвращает объект.
 			for requested, id := range pending {
 				if identity != id {
 					continue
@@ -148,8 +148,8 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 	return updated, nil
 }
 
-// CommentWithOnlyVideoLink recognizes a comment published with our video
-// fallback. A comment containing an attachment or a different link is ignored.
+// CommentWithOnlyVideoLink распознаёт комментарий с временной ссылкой на видео. Вложения или
+// другая ссылка исключают совпадение.
 func (c *Client) CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error) {
 	response, err := c.api.WallGetComment(api.Params{
 		"owner_id": -groupID, "comment_id": commentID,

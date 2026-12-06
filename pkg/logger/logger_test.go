@@ -16,7 +16,6 @@ func TestLoggerMethods(t *testing.T) {
 	log := NewLogger()
 	defer log.Sync()
 
-	// Проверяем, что методы не вызывают панику
 	log.Info("Test info message", "key", "value")
 	log.Warn("Test warn message", "key", "value")
 	log.Error("Test error message", "key", "value")
@@ -24,11 +23,11 @@ func TestLoggerMethods(t *testing.T) {
 
 func TestLoggerSync(t *testing.T) {
 	log := NewLogger()
-	
+
 	err := log.Sync()
 	if err != nil {
-		// Sync может вернуть ошибку на некоторых системах (например, /dev/stdout)
-		// Это нормально, просто проверяем, что метод работает
+		// Некоторые системы не поддерживают Sync для /dev/stdout.
+
 		t.Logf("Sync returned error (may be expected): %v", err)
 	}
 }

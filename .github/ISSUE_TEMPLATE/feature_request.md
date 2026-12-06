@@ -1,5 +1,5 @@
 ---
-name: Feature Request
+name: Предложение функции
 about: Предложить новую функцию
 title: '[FEATURE] '
 labels: enhancement

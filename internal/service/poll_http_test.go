@@ -98,7 +98,6 @@ func TestMigratePollHTTP(t *testing.T) {
 		{name: "unknown wall.post", wantText: "Опрос", first: "lose wall response", want: []string{"polls.create", "polls.getById", "wall.post"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange.
 			const attachment = "poll-9_42"
 			const guid = "tg14_9"
 			database := &pollHTTPSQL{roundPostSQL: roundPostSQL{t: t, guid: guid}}
@@ -220,7 +219,6 @@ func TestMigratePollHTTP(t *testing.T) {
 				return err
 			}
 
-			// Act and assert the failure checkpoint before constructing a new service.
 			err := run()
 			if tc.first != "" {
 				if err == nil || database.completed {
@@ -243,7 +241,6 @@ func TestMigratePollHTTP(t *testing.T) {
 				err = run()
 			}
 
-			// Assert.
 			mu.Lock()
 			defer mu.Unlock()
 			unknown := strings.HasPrefix(tc.first, "lose ")

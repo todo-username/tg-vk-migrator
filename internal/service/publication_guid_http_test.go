@@ -105,7 +105,7 @@ func publicationRepo(t *testing.T, rows []*domain.Comment) *MockCommentRepositor
 }
 
 func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
-	// VK remembers all successful GUIDs even after the local DB and target post change.
+	// VK помнит успешные GUID даже после смены локальной БД и целевого поста.
 	type publishedPart struct {
 		id, post, reply   int64
 		guid, media, text string

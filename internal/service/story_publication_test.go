@@ -26,7 +26,6 @@ type storyPublicationState struct {
 }
 
 func (s *storyPublicationState) Claim(context.Context, int64, int64, int) (string, bool, error) {
-	// Model an expired claim and a previous upload that has already been saved.
 	return "existing receipt", true, nil
 }
 

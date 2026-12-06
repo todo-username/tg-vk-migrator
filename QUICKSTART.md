@@ -7,11 +7,11 @@
 1. Если `.env` ещё нет, скопируйте пример.
 
    ```bash
-   cp .env.example .env
+   (umask 077; cp .env.example .env)
    ```
 
    Заполните `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `CHANNEL_MAPPINGS` и
-   параметры авторизации ВК. В `CHANNEL_MAPPINGS` укажите ID Telegram-канала и
+   параметры авторизации ВК. Для новой базы задайте пароль по [правилам PostgreSQL](README.md#подключение-postgresql). В `CHANNEL_MAPPINGS` укажите ID Telegram-канала и
    положительный ID сообщества ВК. Пример и пояснения есть в [README](README.md#запуск-в-docker).
 
 2. Подготовьте [папку конвертации](README.md#временные-файлы-медиа). Сделайте

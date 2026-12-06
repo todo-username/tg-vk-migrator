@@ -23,14 +23,13 @@ func RunMigrations(db *sql.DB) error {
 			error_message TEXT,
 			retry_count INTEGER DEFAULT 0
 		)`,
-		// Добавляем отсутствующие колонки, если таблица уже существовала
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_reply_targets JSONB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_preview_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_channel_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_group_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_post_id BIGINT`,
-		// Existing rows retain the legacy operation key; only new rows get a UUID.
+		// Старые записи сохраняют прежний ключ операции. Только новые получают UUID.
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_publication_guid UUID`,
 		`ALTER TABLE posts ALTER COLUMN vk_publication_guid SET DEFAULT gen_random_uuid()`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS text TEXT`,
@@ -62,7 +61,6 @@ func RunMigrations(db *sql.DB) error {
 		END $$`,
 		// Строки с нулевыми ID остались от старой схемы и не соответствуют ни одному посту.
 		`DELETE FROM posts WHERE telegram_channel_id = 0 OR telegram_message_id = 0`,
-		// Keep existing rows and scope future imports to a source and destination pair.
 		`DROP INDEX IF EXISTS unique_posts_channel_msg`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_channel_group_msg ON posts(telegram_channel_id, vk_group_id, telegram_message_id)`,
 		`ALTER TABLE posts DROP CONSTRAINT IF EXISTS posts_telegram_channel_id_telegram_message_id_key`,

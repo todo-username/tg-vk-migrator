@@ -46,7 +46,6 @@ type floodTestLogger struct {
 func (l *floodTestLogger) Warn(msg string, fields ...any) { l.fields = fields }
 
 func TestTelegramFloodWaitReportsRPCAndTotals(t *testing.T) {
-	// Arrange
 	limiter := ratelimiter.New(100)
 	defer limiter.Stop()
 	log := &floodTestLogger{Logger: logger.NewLogger()}
@@ -57,10 +56,8 @@ func TestTelegramFloodWaitReportsRPCAndTotals(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 
-	// Act
 	err := rpc(ctx, &tg.UploadGetFileRequest{}, &tg.UploadFileBox{})
 
-	// Assert
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("RPC error = %v", err)
 	}
@@ -74,7 +71,6 @@ func TestTelegramFloodWaitReportsRPCAndTotals(t *testing.T) {
 
 func TestTelegramFloodWaitAcrossConcurrentWorkersAndRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Arrange
 		limiter := ratelimiter.New(100)
 		defer limiter.Stop()
 		calls := 0
@@ -90,7 +86,6 @@ func TestTelegramFloodWaitAcrossConcurrentWorkersAndRecovery(t *testing.T) {
 		otherCtx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
-		// Act
 		go func() { download <- rpc(t.Context(), &tg.UploadGetFileRequest{}, &tg.UploadFileBox{}) }()
 		synctest.Wait()
 		otherErr := rpc(otherCtx, &tg.HelpGetConfigRequest{}, &tg.Config{})
@@ -102,12 +97,11 @@ func TestTelegramFloodWaitAcrossConcurrentWorkersAndRecovery(t *testing.T) {
 			}
 		}
 		slowElapsed := time.Since(slowStart)
-		// One previously granted interval still uses the reduced rate.
+		// Один уже выданный интервал ещё использует пониженную частоту.
 		_ = rpc(t.Context(), &tg.HelpGetConfigRequest{}, &tg.Config{})
 		recoveredStart := time.Now()
 		_ = rpc(t.Context(), &tg.HelpGetConfigRequest{}, &tg.Config{})
 
-		// Assert
 		if !errors.Is(otherErr, context.DeadlineExceeded) || err != nil || calls != 36 {
 			t.Fatalf("other worker=%v, download=%v, requests=%d", otherErr, err, calls)
 		}

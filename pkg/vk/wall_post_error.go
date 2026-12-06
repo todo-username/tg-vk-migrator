@@ -28,15 +28,15 @@ func (e *wallPostError) Error() string {
 
 func (e *wallPostError) Unwrap() error { return e.code }
 
-// WallPostAttachmentRejected recognizes a parameter rejection for attachments.
-// The service still needs to confirm the type and identity of the attachment.
+// WallPostAttachmentRejected распознаёт отказ по параметру attachments. Сервису ещё нужно
+// подтвердить тип и ID вложения.
 func WallPostAttachmentRejected(err error) bool {
 	var response *wallPostError
 	return errors.As(err, &response) && response.code == api.ErrParam && response.attachmentParameter
 }
 
-// VK's request_params is an echo of the request, not a list of invalid
-// parameters. Extract known identifiers from the original error_msg instead.
+// VK повторяет параметры запроса в request_params без указания ошибочных полей. Извлекаем
+// известные идентификаторы из исходного error_msg.
 var wallPostParameter = regexp.MustCompile(`\b(owner_id|from_group|attachments|message|guid|access_key|primary_attachments_mode|signed|publish_date|post_id|friends_only|copyright|close_comments|lat|long|place_id|services|topic_id)\b`)
 
 func wallPostAccessFailure(message string) bool {
@@ -48,8 +48,8 @@ func wallPostAccessFailure(message string) bool {
 	return false
 }
 
-// wallPostAPIError extracts diagnostics without logging arbitrary server text.
-// VK can echo request values, including captions, access keys and signed URLs.
+// wallPostAPIError извлекает диагностику без вывода произвольного текста сервера. VK может
+// вернуть подписи, ключи доступа и подписанные URL.
 func wallPostAPIError(err *api.Error) error {
 	message := vkErrorMessageForDiagnosis(err.Message)
 	var details []string

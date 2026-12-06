@@ -27,7 +27,6 @@ func newProbeFixture(t *testing.T, handler http.HandlerFunc, report func(AudioPr
 func TestAudioProbeUploadAndPublication(t *testing.T) {
 	for _, mode := range []string{"doc", "voice"} {
 		t.Run(mode, func(t *testing.T) {
-			// Arrange
 			const key = "fixture-secret"
 			kind, uploadMethod := "doc", "docs.getWallUploadServer"
 			if mode == "voice" {
@@ -100,7 +99,7 @@ func TestAudioProbeUploadAndPublication(t *testing.T) {
 					if r.FormValue("owner_id") != "-42" || r.FormValue("comment_id") != "11" {
 						t.Error("wrong readback comment reference")
 					}
-					// A publish success with a changed attachment proves why readback is needed.
+					// Успешная публикация с подменённым вложением показывает необходимость последующей сверки.
 					fmt.Fprint(w, `{"response":{"items":[{"id":11,"post_id":10,"attachments":[{"type":"doc","doc":{"owner_id":-42,"id":77}}]}]}}`)
 				default:
 					t.Errorf("unexpected request to %s", r.URL.Path)
@@ -108,7 +107,6 @@ func TestAudioProbeUploadAndPublication(t *testing.T) {
 				}
 			}, func(event AudioProbeEvent) { events = append(events, event) })
 
-			// Act
 			ctx := t.Context()
 			object, err := probe.Upload(ctx, 42, 17, mode, "voice.ogg", "audio/ogg", []byte("OggS fixture"))
 			if err != nil {
@@ -125,7 +123,6 @@ func TestAudioProbeUploadAndPublication(t *testing.T) {
 			comment, commentErr := probe.Publish(ctx, 42, post, "comment", "fixture", object)
 			commentAttachments, commentReadErr := probe.ReadPublication(ctx, 42, post, comment, "comment")
 
-			// Assert
 			if object.Type != kind || object.ID != 8 || object.OwnerID != -42 || object.AccessKey == "" ||
 				post != 10 || comment != 11 || postErr != nil || commentErr != nil || postReadErr != nil || commentReadErr != nil {
 				t.Fatalf("unexpected result: post %d (%v, %v), comment %d (%v, %v)", post, postErr, postReadErr, comment, commentErr, commentReadErr)
@@ -169,7 +166,6 @@ func TestAudioProbeFailureClassification(t *testing.T) {
 		{"publication HTTP 504", "wall.post", "private-secret", "unknown_outcome", 504, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Arrange
 			var mu sync.Mutex
 			var events []AudioProbeEvent
 			var calls []string
@@ -194,7 +190,6 @@ func TestAudioProbeFailureClassification(t *testing.T) {
 				}
 			}, func(e AudioProbeEvent) { events = append(events, e) })
 
-			// Act
 			var err error
 			switch tc.method {
 			case "audio.getUploadServer":
@@ -205,7 +200,6 @@ func TestAudioProbeFailureClassification(t *testing.T) {
 				_, err = probe.Upload(t.Context(), 42, 0, "doc", "test.mp3", "audio/mpeg", []byte("fixture"))
 			}
 
-			// Assert
 			if err == nil || strings.Contains(err.Error(), "private-secret") || len(events) == 0 {
 				t.Fatal("expected a safe, reported error")
 			}

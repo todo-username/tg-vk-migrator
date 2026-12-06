@@ -58,7 +58,7 @@ for length in short long; do
         esac
         verify "$out/stereo-$length.$format" "$codec" "$seconds" 2 "Synthetic stereo-$length"
     done
-    # Compare decoded lossless PCM and check that FFmpeg can decode every sample.
+    # Совпадение декодированного PCM подтверждает, что FLAC сохранил сигнал WAV без потерь.
     wav_hash=$(ffmpeg -nostdin -v error -i "$out/stereo-$length.wav" -map 0:a:0 -f hash -)
     flac_hash=$(ffmpeg -nostdin -v error -i "$out/stereo-$length.flac" -map 0:a:0 -f hash -)
     test "$wav_hash" = "$flac_hash"

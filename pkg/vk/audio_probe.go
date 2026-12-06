@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// AudioProbe uses the migration client's credentials, API version and rate limiter.
-// It makes one HTTP attempt per step, including operations with an ambiguous outcome.
+// AudioProbe использует авторизацию, версию API и ограничитель мигратора. На каждый этап
+// приходится одна HTTP-попытка, включая операции с неопределённым исходом.
 type AudioProbe struct {
 	Client *Client
 	Report func(AudioProbeEvent)
@@ -135,7 +135,7 @@ func (p AudioProbe) Upload(ctx context.Context, groupID, peerID int64, mode, fil
 			return false
 		}
 		object.Type = kind
-		// Record IDs even if the returned type or key cannot be used for publication.
+		// Сохраняем ID, даже если полученный тип или ключ не подходит для публикации.
 		return object.OwnerID != 0 && object.ID > 0
 	})
 	return object, err
@@ -155,8 +155,8 @@ func (p AudioProbe) LookupDocument(ctx context.Context, object AudioProbeObject)
 	return hasKey, err
 }
 
-// Publish tries the returned attachment type as a wall reference. In particular,
-// audio_message is an experimental reference syntax for these wall methods.
+// Publish пробует передать тип вложения из ответа VK в ссылке для стены. Синтаксис audio_message
+// для этих методов экспериментальный.
 func (p AudioProbe) Publish(ctx context.Context, groupID, postID int64, target, label string, object AudioProbeObject) (int64, error) {
 	if !object.Valid() || groupID <= 0 {
 		return 0, fmt.Errorf("invalid attachment or wall")

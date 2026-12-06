@@ -15,7 +15,6 @@ import (
 )
 
 func main() {
-	// Инициализация логгера
 	log := logger.NewLogger()
 	defer log.Sync()
 
@@ -28,45 +27,39 @@ func main() {
 		return
 	}
 
-	// Загрузка конфигурации
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatal("Failed to load configuration", "error", err)
 	}
 
-	// Создание контекста с отменой
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Инициализация приложения
 	application, err := app.New(cfg, log)
 	if err != nil {
 		log.Fatal("Failed to initialize application", "error", err)
 	}
 	defer application.Close()
 
-	// Запуск приложения
 	if err := application.Start(ctx); err != nil {
 		log.Error("Failed to start application", "error", err)
 		application.Close()
-		// docker перезапускает контейнер сразу (restart: unless-stopped); без паузы
-		// частые переподключения и перебор диалогов приводят к FLOOD_WAIT в Telegram.
+		// Пауза между запусками защищает от FLOOD_WAIT при частых переподключениях
+		// и повторном переборе диалогов после автоматического перезапуска Docker.
 		time.Sleep(time.Minute)
 		os.Exit(1)
 	}
 
-	// Обработка сигналов для graceful shutdown
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 
 	<-sigChan
 	log.Info("Shutdown signal received, gracefully stopping...")
 
-	// Даем время на завершение текущих операций
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 
-	cancel() // Отменяем основной контекст
+	cancel()
 
 	application.Shutdown(shutdownCtx)
 	log.Info("Application stopped successfully")
@@ -77,7 +70,7 @@ func runCommand(ctx context.Context, log logger.Logger, command string, args []s
 	var messageID int
 	var force bool
 
-	// Parse arguments: support --force flag before or after positional args
+	// Флаг --force допустим до и после позиционных аргументов.
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--force" {
 			force = true

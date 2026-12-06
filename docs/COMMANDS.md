@@ -35,7 +35,7 @@ docker compose exec -T migrator ./migrator migrate-story -1001234567890 3
 ## PostgreSQL
 
 ```bash
-docker compose exec postgres psql -U migrator -d migrator
+docker compose exec postgres sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 ```sql
@@ -58,18 +58,18 @@ ORDER BY created_at;
 
 ```bash
 umask 077
-docker compose exec -T postgres pg_dump -U migrator migrator > backup.sql
+docker compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > backup.sql
 ```
 
 Сохраните `.env` и `session/` отдельно в защищённом месте. Эти файлы
 содержат данные для входа. Для восстановления остановите мигратор и запустите
-только PostgreSQL с подготовленной пустой базой. После успешного восстановления
+только PostgreSQL с подготовленной пустой базой. Для проверки дампа используйте отдельное окружение с другим томом и портом. После успешного восстановления
 запустите мигратор.
 
 ```bash
 docker compose stop migrator
 docker compose up -d --wait postgres &&
-docker compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U migrator -d migrator < backup.sql &&
+docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backup.sql &&
 docker compose up -d migrator
 ```
 
@@ -91,6 +91,7 @@ PostgreSQL, и при запуске на то же сообщество мог�
   Перед запуском подготовьте [папку конвертации](../README.md#временные-файлы-медиа).
 - `bash scripts/update.sh` сохраняет дамп БД и пересобирает мигратор.
 - `bash scripts/monitor.sh` выводит статусы контейнеров и данные из БД.
-- `bash scripts/uninstall.sh` после подтверждения удаляет Docker-сервисы
-  и том PostgreSQL. Файлы проекта и сессии сохраняются.
+- `bash scripts/uninstall.sh` и `make clean` удаляют контейнеры с сохранением тома.
+- `bash scripts/uninstall.sh --volumes` отдельно запрашивает подтверждение удаления
+  тома PostgreSQL и предлагает создать дамп. Файлы проекта и сессии сохраняются.
 - `make help` выводит доступные команды, включая `make test` и `make lint`.

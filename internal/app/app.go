@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/session"
-	_ "github.com/jackc/pgx/v5/stdlib" // Registers the pgx database/sql driver.
+	_ "github.com/jackc/pgx/v5/stdlib" // Регистрирует драйвер pgx для database/sql.
 
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
@@ -32,9 +32,7 @@ type App struct {
 	cancelWorkers    context.CancelFunc
 }
 
-// New initializes the database and clients used by the migrator.
 func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
-	// Подключение к БД
 	db, err := sql.Open("pgx", cfg.DatabaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
@@ -54,17 +52,14 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	// Применение миграций
 	if err := repository.RunMigrations(db); err != nil {
 		return nil, fmt.Errorf("failed to run migrations: %w", err)
 	}
 
-	// Инициализация репозиториев
 	postRepo := repository.NewPostRepository(db)
 	mediaRepo := repository.NewMediaRepository(db)
 	commentRepo := repository.NewCommentRepository(db)
 
-	// Инициализация VK клиента
 	vkRateLimiter := ratelimiter.New(cfg.VKRateLimit)
 	var vkTokens vk.TokenProvider
 	if cfg.UseVKID() {
@@ -98,7 +93,6 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 		return nil, fmt.Errorf("failed to create telegram client: %w", err)
 	}
 
-	// Инициализация сервиса миграции
 	migrationService := service.NewMigrationService(
 		tgClient,
 		vkClient,
@@ -137,7 +131,6 @@ func (a *App) Start(ctx context.Context) error {
 	a.log.Info("Starting migration service",
 		"channels", len(a.cfg.ChannelMappings))
 
-	// Проверяем доступы до запуска воркеров, чтобы ошибка конфигурации была видна сразу.
 	initCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
@@ -157,7 +150,6 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
-	// Возвращаем в очередь посты, зависшие в processing после остановки.
 	n, err := repository.NewPostRepository(a.db).ResetProcessing(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to reset processing posts: %w", err)
@@ -225,7 +217,6 @@ func (a *App) Shutdown(ctx context.Context) {
 		a.cancelWorkers()
 	}
 
-	// Ждем завершения всех воркеров
 	done := make(chan struct{})
 	go func() {
 		a.wg.Wait()

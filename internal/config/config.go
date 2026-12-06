@@ -18,24 +18,20 @@ type Config struct {
 	VKTokenFile         string // токен VK ID (создаётся ./vk_auth); имеет приоритет над VKAccessToken
 	DatabaseURL         string
 
-	// Маппинг каналов: Telegram channel ID -> VK group ID
 	ChannelMappings map[int64]int64
 	ExistingPosts   []ExistingPost
 	VKChatMappings  map[int64]int64 // подписанный ID чата Telegram -> chat_id VK
 
-	// Настройки rate limiting
 	TelegramRateLimit int // запросов в секунду
 	VKRateLimit       int // запросов в секунду
 
-	// Настройки обработки
 	BatchSize         int
 	RetryMaxAttempts  int
 	RetryInitialDelay int // секунды
-	MaxFileSizeMB     int // файлы крупнее не скачиваются из Telegram
-
+	MaxFileSizeMB     int
 }
 
-// ExistingPost links a manually published Telegram post and VK wall post.
+// ExistingPost связывает публикации Telegram и VK, перенесённые вручную.
 type ExistingPost struct {
 	TelegramChannelID int64 `json:"telegram_channel_id"`
 	TelegramMessageID int   `json:"telegram_message_id"`
@@ -44,7 +40,6 @@ type ExistingPost struct {
 }
 
 func Load() (*Config, error) {
-	// Загружаем .env файл если он существует
 	_ = godotenv.Load()
 
 	cfg := &Config{
@@ -74,7 +69,6 @@ func Load() (*Config, error) {
 		return nil, errors.New("VK token is required: run ./vk_auth (VK ID) or set VK_ACCESS_TOKEN")
 	}
 
-	// Парсим маппинг каналов из JSON
 	mappingsJSON := os.Getenv("CHANNEL_MAPPINGS")
 	if mappingsJSON == "" {
 		return nil, errors.New("CHANNEL_MAPPINGS is required")

@@ -21,8 +21,8 @@ func isTelegramAnimation(mediaType string) bool {
 func (s *MigrationService) downloadPostMedia(ctx context.Context, post *domain.Post, media *domain.Media) (*telegram.DownloadedFile, error) {
 	file, err := s.tgClient.DownloadMedia(ctx, post.TelegramChannelID, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
 	if err != nil {
-		// During fallback the saved GIF is still reusable if fetching the
-		// source fails. Leave its upload status intact.
+		// Если повторное скачивание исходника не удалось, сохранённый GIF всё ещё можно использовать.
+		// Статус загрузки сохраняется.
 		if media.Status != domain.StatusCompleted {
 			s.mediaRepo.UpdateStatus(ctx, media.ID, domain.StatusFailed, err.Error())
 		}
@@ -166,9 +166,8 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 	return true, nil
 }
 
-// refreshSavedGIFKeys repairs older unkeyed receipts after a definite wall
-// rejection. When checking a single attachment for fallback, it verifies the
-// saved document even if the receipt already has a key.
+// refreshSavedGIFKeys восстанавливает ключи старых квитанций после явного отказа стены. При
+// проверке одного вложения документ сверяется даже при наличии ключа.
 func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain.Post, attachments []string, checkKeyed bool) (updated, confirmed bool, err error) {
 	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
 	if err != nil {
@@ -193,8 +192,8 @@ func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain
 		if err != nil {
 			return false, false, err
 		}
-		// If VK omits the key for an already keyed receipt, we cannot
-		// confirm that we sent the right key.
+		// Если VK не вернул ключ для ранее сохранённой квитанции с ключом, отправленный ключ подтвердить
+		// нельзя.
 		confirmed = len(attachments) == 1 && (id == bareID || key != "")
 		keyedID := bareID + "_" + key
 		changed := key != "" && keyedID != id

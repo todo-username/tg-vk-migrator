@@ -70,8 +70,8 @@ type Message struct {
 // поэтому хранить его в БД бессмысленно.
 type Media struct {
 	MessageID int
-	Index     int    // 0 for ordinary media; rich blocks use a one-based position.
-	Type      string // photo, video, audio, document
+	Index     int // Для обычного медиа — 0, для блоков форматированного сообщения — позиция с единицы.
+	Type      string
 }
 
 type Poll struct {
@@ -84,7 +84,6 @@ type Poll struct {
 	EndDate          int64    `json:"end_date,omitempty"`
 }
 
-// DownloadedFile — содержимое файла и метаданные, нужные для загрузки в VK.
 type DownloadedFile struct {
 	Type     string
 	Data     []byte
@@ -334,7 +333,6 @@ func RawChannelID(channelID int64) int64 {
 	return channelID
 }
 
-// channelInfo — канал из диалогов аккаунта.
 type channelInfo struct {
 	input    *tg.InputChannel
 	title    string
@@ -372,7 +370,6 @@ func (c *Client) ResolveChannel(ctx context.Context, channelID int64) (*tg.Input
 		channelID, rawID, c.describeChannels())
 }
 
-// loadDialogs запоминает каналы из основной папки или архива.
 func (c *Client) loadDialogs(ctx context.Context, folder int) error {
 	api, err := c.getAPI(ctx)
 	if err != nil {
@@ -405,7 +402,6 @@ func (c *Client) loadDialogs(ctx context.Context, folder int) error {
 	return nil
 }
 
-// describeChannels перечисляет известные каналы в формате, пригодном для CHANNEL_MAPPINGS.
 func (c *Client) describeChannels() string {
 	if len(c.channels) == 0 {
 		return "none"
@@ -433,7 +429,6 @@ func inputPeer(ch *tg.InputChannel) *tg.InputPeerChannel {
 	return &tg.InputPeerChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash}
 }
 
-// GetChannelHistory загружает историю канала постранично.
 // Если minID > 0, возвращаются только сообщения с ID > minID.
 // Сообщения возвращаются в хронологическом порядке (по возрастанию ID).
 func (c *Client) GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]Message, error) {
@@ -558,7 +553,7 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		if lowest == 0 {
 			return nil, fmt.Errorf("getReplies for message %d did not advance past offset %d", messageID, offsetID)
 		}
-		// If any page lacks a matching exact count, read until an empty page.
+		// Если точный счётчик хотя бы одной страницы не совпал, читаем до пустой страницы.
 		counted, ok := page.(interface {
 			GetCount() int
 			GetInexact() bool
@@ -698,7 +693,7 @@ func (c *Client) convertMessages(resp tg.MessagesMessagesClass) []Message {
 	var messages []Message
 
 	for _, msg := range rawMessages(resp) {
-		m, ok := msg.(*tg.Message) // MessageService (служебные) пропускаем
+		m, ok := msg.(*tg.Message)
 		if !ok {
 			continue
 		}
@@ -736,7 +731,6 @@ func convertMessage(m *tg.Message) Message {
 	}
 
 	if replies, ok := m.GetReplies(); ok && replies.Comments && replies.Replies > 0 {
-		// Признак наличия комментариев: сами комментарии подгружаются отдельно.
 		message.Replies = make([]Message, 0, replies.Replies)
 	}
 
@@ -847,7 +841,6 @@ func documentType(doc *tg.Document) string {
 	return "document"
 }
 
-// HasComments сообщает, есть ли у сообщения комментарии в обсуждении.
 func (m Message) HasComments() bool { return m.Replies != nil }
 
 // DownloadMedia заново получает сообщение (чтобы file_reference был свежим) и скачивает его медиа.
@@ -957,8 +950,8 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 	})
 }
 
-// VisitCommentAttachments offers each source slot in order. The visitor calls
-// download synchronously only for attachments it still needs.
+// VisitCommentAttachments передаёт позиции по порядку. Обработчик синхронно скачивает только
+// нужные вложения.
 func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(download func() (*DownloadedFile, error)) error) error {
 	msg, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
 	if err != nil {
@@ -1156,12 +1149,10 @@ func documentFileName(doc *tg.Document, messageID int) string {
 	return fmt.Sprintf("file_%d%s", messageID, ext)
 }
 
-// ChannelHasUsername matches a public link against a channel already resolved by MTProto.
 func (c *Client) ChannelHasUsername(channelID int64, username string) bool {
 	return username != "" && strings.EqualFold(c.ChannelUsername(channelID), username)
 }
 
-// ChannelUsername returns the public username when known from a resolved channel.
 func (c *Client) ChannelUsername(channelID int64) string {
 	c.channelsMu.Lock()
 	defer c.channelsMu.Unlock()
