@@ -46,6 +46,7 @@
 umask 077
 PROBE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vk-audio-probe.XXXXXX")
 mkdir -p "$PROBE_DIR/samples"
+CGO_ENABLED=0 GOOS=linux go build -mod=readonly -o "$PROBE_DIR/vk_audio_probe" ./cmd/vk_audio_probe
 docker compose build migrator
 
 docker compose run --rm --no-deps -T \
@@ -57,12 +58,12 @@ probe() {
   docker compose run --rm --no-deps -T \
     -e VK_TOKEN_FILE=/probe/vk_token.json \
     -v "$PROBE_DIR:/probe" \
-    --entrypoint /root/vk_audio_probe migrator "$@"
+    --entrypoint /probe/vk_audio_probe migrator "$@"
 }
 probe
 ```
 
-Контейнер наследует bind mounts существующего сервиса. В частности, каталог `FFMPEG_HOST_TEMP_DIR` из `.env` должен существовать для запуска Compose. `--no-deps` и явный entrypoint запускают только выбранную команду. При наличии локальных FFmpeg и ffprobe генератор также запускается командой `sh scripts/vk_audio_fixtures.sh "$PROBE_DIR/samples"`.
+Go собирает утилиту отдельно, а Compose запускает её из подключённого каталога `/probe`. Контейнер наследует bind mounts существующего сервиса. В частности, каталог `FFMPEG_HOST_TEMP_DIR` из `.env` должен существовать для запуска Compose. `--no-deps` и явный entrypoint запускают только выбранную команду. При наличии локальных FFmpeg и ffprobe генератор также запускается командой `sh scripts/vk_audio_fixtures.sh "$PROBE_DIR/samples"`.
 
 ### A. Доступность
 
