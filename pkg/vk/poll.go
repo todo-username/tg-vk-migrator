@@ -18,7 +18,7 @@ func pollAttachmentID(groupID int64, attachment string) (int64, error) {
 	return pollID, nil
 }
 
-func (c *Client) CheckPoll(ctx context.Context, groupID int64, attachment, question string, options []string, multiple, anonymous bool, endDate int64) error {
+func (c *Client) CheckPoll(ctx context.Context, groupID int64, attachment, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) error {
 	pollID, err := pollAttachmentID(groupID, attachment)
 	if err != nil {
 		return err
@@ -28,7 +28,7 @@ func (c *Client) CheckPoll(ctx context.Context, groupID int64, attachment, quest
 		return err
 	}
 	if poll.Question != question || bool(poll.Multiple) != multiple || bool(poll.Anonymous) != anonymous ||
-		int64(poll.EndDate) != endDate || len(poll.Answers) != len(options) {
+		bool(poll.DisableUnvote) != disableRevoting || int64(poll.EndDate) != endDate || len(poll.Answers) != len(options) {
 		return fmt.Errorf("VK poll %s has different properties from the Telegram poll", attachment)
 	}
 	for i, answer := range poll.Answers {

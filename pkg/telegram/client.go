@@ -21,6 +21,7 @@ import (
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/pkg/logger"
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 )
@@ -52,14 +53,16 @@ type Client struct {
 }
 
 type Message struct {
-	MessageID int
-	GroupedID int64
-	Carousel  bool
-	Text      string
-	Date      time.Time
-	Media     []Media
-	Poll      *Poll
-	Replies   []Message
+	MessageID    int
+	ChannelReply domain.TelegramMessageRef
+	PreviewURL   string
+	GroupedID    int64
+	Carousel     bool
+	Text         string
+	Date         time.Time
+	Media        []Media
+	Poll         *Poll
+	Replies      []Message
 }
 
 // Media описывает медиа сообщения. Сам файл скачивается позже через
@@ -72,11 +75,12 @@ type Media struct {
 }
 
 type Poll struct {
-	Question      string   `json:"question"`
-	Options       []string `json:"options"`
-	AllowMultiple bool     `json:"allow_multiple"`
-	Anonymous     bool     `json:"anonymous"`
-	EndDate       int64    `json:"end_date,omitempty"`
+	Question         string   `json:"question"`
+	Options          []string `json:"options"`
+	AllowMultiple    bool     `json:"allow_multiple"`
+	Anonymous        bool     `json:"anonymous"`
+	RevotingDisabled bool     `json:"revoting_disabled,omitempty"`
+	EndDate          int64    `json:"end_date,omitempty"`
 }
 
 // DownloadedFile — содержимое файла и метаданные, нужные для загрузки в VK.
@@ -448,6 +452,7 @@ type Comment struct {
 	Message
 	Author       CommentAuthor
 	ReplyToID    int
+	DiscussionID int64
 	ChannelTitle string
 }
 
@@ -594,6 +599,9 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 	}
 
 	discussion, _ := m.PeerID.(*tg.PeerChannel)
+	if discussion != nil {
+		reply.DiscussionID = discussion.ChannelID
+	}
 	if header, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok {
 		parentPeer, explicit := header.GetReplyToPeerID()
 		parentChannel, _ := parentPeer.(*tg.PeerChannel)
@@ -648,11 +656,28 @@ func (c *Client) convertMessages(resp tg.MessagesMessagesClass) []Message {
 	return messages
 }
 
+func channelReplyTarget(m *tg.Message) domain.TelegramMessageRef {
+	header, ok := m.ReplyTo.(*tg.MessageReplyHeader)
+	if !m.Post || !ok {
+		return domain.TelegramMessageRef{}
+	}
+	messageID, _ := header.GetReplyToMsgID()
+	peer := m.PeerID
+	if explicitPeer, ok := header.GetReplyToPeerID(); ok {
+		peer = explicitPeer
+	}
+	if channel, ok := peer.(*tg.PeerChannel); ok && channel.ChannelID > 0 && messageID > 0 {
+		return domain.TelegramMessageRef{ChannelID: channel.ChannelID, MessageID: messageID}
+	}
+	return domain.TelegramMessageRef{}
+}
+
 func convertMessage(m *tg.Message) Message {
 	message := Message{
-		MessageID: m.ID,
-		Text:      renderText(m.Message, m.Entities),
-		Date:      time.Unix(int64(m.Date), 0).UTC(),
+		MessageID:    m.ID,
+		ChannelReply: channelReplyTarget(m),
+		Text:         renderText(m.Message, m.Entities),
+		Date:         time.Unix(int64(m.Date), 0).UTC(),
 	}
 	if gid, ok := m.GetGroupedID(); ok {
 		message.GroupedID = gid
@@ -673,8 +698,13 @@ func convertMessage(m *tg.Message) Message {
 			message.Media = append(message.Media, Media{MessageID: m.ID, Type: documentType(doc)})
 		}
 	case *tg.MessageMediaWebPage:
-		if page, ok := media.Webpage.(*tg.WebPage); ok && !strings.Contains(message.Text, page.URL) {
-			message.Text = joinText(message.Text, page.URL)
+		if page, ok := media.Webpage.(*tg.WebPage); ok {
+			if !containsWebURL(message.Text, page.URL) {
+				message.Text = joinText(message.Text, page.URL)
+			}
+			if media.Manual {
+				message.PreviewURL = page.URL
+			}
 		}
 	case *tg.MessageMediaPoll:
 		poll := media.Poll
@@ -688,11 +718,12 @@ func convertMessage(m *tg.Message) Message {
 			endDate = m.Date + period
 		}
 		message.Poll = &Poll{
-			EndDate:       int64(endDate),
-			Question:      renderText(poll.Question.Text, poll.Question.Entities),
-			Options:       options,
-			AllowMultiple: poll.MultipleChoice,
-			Anonymous:     !poll.PublicVoters,
+			EndDate:          int64(endDate),
+			Question:         renderText(poll.Question.Text, poll.Question.Entities),
+			Options:          options,
+			AllowMultiple:    poll.MultipleChoice,
+			Anonymous:        !poll.PublicVoters,
+			RevotingDisabled: poll.RevotingDisabled,
 		}
 	}
 
@@ -1064,8 +1095,15 @@ func documentFileName(doc *tg.Document, messageID int) string {
 
 // ChannelHasUsername matches a public link against a channel already resolved by MTProto.
 func (c *Client) ChannelHasUsername(channelID int64, username string) bool {
+	return username != "" && strings.EqualFold(c.ChannelUsername(channelID), username)
+}
+
+// ChannelUsername returns the public username when known from a resolved channel.
+func (c *Client) ChannelUsername(channelID int64) string {
 	c.channelsMu.Lock()
 	defer c.channelsMu.Unlock()
-	info := c.channels[RawChannelID(channelID)]
-	return info != nil && strings.EqualFold(info.username, username)
+	if info := c.channels[RawChannelID(channelID)]; info != nil {
+		return info.username
+	}
+	return ""
 }

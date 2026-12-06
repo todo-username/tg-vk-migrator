@@ -100,8 +100,8 @@ type VKClient interface {
 	UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	DocumentAccessKey(ctx context.Context, id string) (string, error)
 	UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
-	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error)
-	CheckPoll(ctx context.Context, groupID int64, attachment string, question string, options []string, multiple, anonymous bool, endDate int64) error
+	CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) (string, error)
+	CheckPoll(ctx context.Context, groupID int64, attachment string, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) error
 	VerifyWallPoll(ctx context.Context, groupID, postID int64, attachment string) error
 	PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error)
 	CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error)
@@ -142,6 +142,7 @@ type TelegramDownloader interface {
 	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
 	GetComments(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
+	GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error)
 	GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
 	GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
 	DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*telegram.DownloadedFile) error) error
@@ -149,6 +150,7 @@ type TelegramDownloader interface {
 	ChannelAvatar(ctx context.Context, channelID int64) (*telegram.Avatar, error)
 	ChatAvatar(ctx context.Context, chatID int64) (*telegram.Avatar, error)
 	ChannelHasUsername(channelID int64, username string) bool
+	ChannelUsername(channelID int64) string
 	ActiveStories(ctx context.Context, channelID int64) ([]int, error)
 	DownloadStory(ctx context.Context, channelID int64, storyID int, maxFileSize int64) (*telegram.DownloadedFile, time.Time, error)
 }
@@ -276,6 +278,8 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 			VKGroupID:         mapping.VKGroupID,
 			CreatedAt:         first.Date,
 			Status:            domain.StatusPending,
+			ReplyTargets:      postReplyTargets(mapping.TelegramChannelID, group),
+			PreviewURL:        singlePreviewURL(group),
 		}
 
 		var media []telegram.Media
@@ -292,11 +296,12 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 			if msg.Poll != nil {
 				post.HasPoll = true
 				post.Poll = &domain.Poll{
-					Question:      msg.Poll.Question,
-					Options:       msg.Poll.Options,
-					AllowMultiple: msg.Poll.AllowMultiple,
-					Anonymous:     msg.Poll.Anonymous,
-					EndDate:       msg.Poll.EndDate,
+					Question:         msg.Poll.Question,
+					Options:          msg.Poll.Options,
+					AllowMultiple:    msg.Poll.AllowMultiple,
+					Anonymous:        msg.Poll.Anonymous,
+					RevotingDisabled: msg.Poll.RevotingDisabled,
+					EndDate:          msg.Poll.EndDate,
 				}
 			}
 		}
@@ -371,7 +376,7 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 		if err != nil {
 			return err
 		}
-		if err := s.storeCommentReplies(ctx, post.ID, thread.MessageID, replies, force); err != nil {
+		if err := s.storeCommentReplies(ctx, post, messageIDs, thread.MessageID, replies, force); err != nil {
 			return err
 		}
 		repairErr = s.repairCommentAnimations(ctx, post, thread.MessageID, replies)
@@ -405,18 +410,18 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 		if len(ids) == 0 {
 			continue
 		}
-		result = errors.Join(result, s.syncPostComments(ctx, &posts[i], firstCommentThread(ids, threads)))
+		result = errors.Join(result, s.syncPostComments(ctx, &posts[i], ids, firstCommentThread(ids, threads)))
 	}
 	return result
 }
 
-func (s *MigrationService) syncPostComments(ctx context.Context, post *repository.PostCommentCheck, thread telegram.CommentThread) error {
+func (s *MigrationService) syncPostComments(ctx context.Context, post *repository.PostCommentCheck, ids []int, thread telegram.CommentThread) error {
 	needsRead := thread.MessageID != 0 && (post.NeedsFullRead || !post.RepliesChecked ||
 		thread.ReplyCount != post.ReplyCount || thread.LastReplyID != post.LastReplyID)
 
 	var readErr error
 	if needsRead {
-		readErr = s.storeComments(ctx, post.TelegramChannelID, post.ID, thread.MessageID)
+		readErr = s.storeComments(ctx, &post.Post, ids, thread.MessageID)
 	}
 	read := needsRead && readErr == nil
 	checked := true
@@ -467,19 +472,20 @@ func firstCommentThread(messageIDs []int, threads map[int]telegram.CommentThread
 	return first
 }
 
-func (s *MigrationService) storeComments(ctx context.Context, channelID, postID int64, messageID int) error {
-	replies, err := s.tgClient.GetComments(ctx, channelID, messageID)
+func (s *MigrationService) storeComments(ctx context.Context, post *domain.Post, ids []int, messageID int) error {
+	replies, err := s.tgClient.GetComments(ctx, post.TelegramChannelID, messageID)
 	if err != nil {
 		return fmt.Errorf("fetch comments for Telegram message %d: %w", messageID, err)
 	}
-	return s.storeCommentReplies(ctx, postID, messageID, replies, false)
+	return s.storeCommentReplies(ctx, post, ids, messageID, replies, false)
 }
 
-func (s *MigrationService) storeCommentReplies(ctx context.Context, postID int64, messageID int, replies []telegram.Comment, force bool) error {
-	if err := s.storeCommentAlbums(ctx, postID, messageID, replies, force); err != nil {
+func (s *MigrationService) storeCommentReplies(ctx context.Context, post *domain.Post, ids []int, messageID int, replies []telegram.Comment, force bool) error {
+	targets := s.postAlbumReplyTargets(ctx, post, ids, messageID, replies)
+	if err := s.storeCommentAlbums(ctx, post.ID, messageID, replies, targets, force); err != nil {
 		return err
 	}
-	s.log.Info("Telegram comments found", "post_id", postID, "count", len(replies))
+	s.log.Info("Telegram comments found", "post_id", post.ID, "count", len(replies))
 	return nil
 }
 
@@ -607,7 +613,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		}
 
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
-		text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
+		text, _, err := s.rewritePostLinks(ctx, mapping, appendReplyContext(comment.Text, comment.ReplyContext))
 		if err != nil {
 			result = errors.Join(result, err)
 			continue
@@ -890,7 +896,7 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		return fail(fmt.Errorf("read discussion for post %d: %w", post.TelegramMessageID, err))
 	}
 	if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
-		if err := s.storeComments(ctx, post.TelegramChannelID, post.ID, thread.MessageID); err != nil {
+		if err := s.storeComments(ctx, post, ids, thread.MessageID); err != nil {
 			return fail(err)
 		}
 	}
@@ -937,7 +943,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 		}
 		post.VKPollAttachment = pollAttachment
 		poll := post.Poll
-		if err := s.vkClient.CheckPoll(ctx, post.VKGroupID, pollAttachment, poll.Question, poll.Options, poll.AllowMultiple, poll.Anonymous, poll.EndDate); err != nil {
+		if err := s.vkClient.CheckPoll(ctx, post.VKGroupID, pollAttachment, poll.Question, poll.Options, poll.AllowMultiple, poll.Anonymous, poll.RevotingDisabled, poll.EndDate); err != nil {
 			return 0, nil, err
 		}
 		attachments = append(attachments, pollAttachment)
@@ -953,17 +959,29 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 
 	mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 	sourceText := post.Text
-	if audioOnly && post.Poll == nil {
+	if audioOnly && post.Poll == nil && len(post.ReplyTargets) == 0 {
 		sourceText = ""
 	}
+	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
+		sourceText = "Опрос"
+	}
+	sourceText = appendReplyContext(sourceText, s.postReplyContext(ctx, mapping, post))
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
 	if err != nil {
 		return 0, nil, err
 	}
-	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
-		text = "Опрос"
+	explicitPreview := len(attachments) == 0 && validWallPreviewURL(post.PreviewURL)
+	if explicitPreview {
+		attachments = []string{post.PreviewURL}
 	}
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
+	if explicitPreview && rejected && ctx.Err() == nil &&
+		(vk.WallPostAttachmentRejected(err) || errors.Is(err, api.ErrWallLinksForbidden)) {
+		// The first attempt was definitely refused and its reservation released.
+		// Keep the URL in the text and retry with the same publication identity.
+		attachments = nil
+		vkPostID, rejected, err = s.submitWallPost(ctx, post, text, attachments)
+	}
 	var gifErr *vk.GIFRejection
 	confirmedGIF := false
 	contextual := len(attachments) == 1 && vk.WallPostAttachmentRejected(err)
@@ -1276,6 +1294,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		if audioOnly != nil && *audioOnly {
 			sourceText = ""
 		}
+		sourceText = appendReplyContext(sourceText, comment.ReplyContext)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 		text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
 		if err != nil {

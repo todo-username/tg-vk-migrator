@@ -24,6 +24,8 @@ func RunMigrations(db *sql.DB) error {
 			retry_count INTEGER DEFAULT 0
 		)`,
 		// Добавляем отсутствующие колонки, если таблица уже существовала
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_reply_targets JSONB NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_preview_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_channel_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_group_id BIGINT NOT NULL DEFAULT 0`,
@@ -117,6 +119,7 @@ func RunMigrations(db *sql.DB) error {
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_media_thread_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_reply_to_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_header TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_reply_context TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_audio_only BOOLEAN`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_album_ids JSONB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS vk_attachment TEXT NOT NULL DEFAULT ''`,

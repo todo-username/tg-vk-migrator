@@ -68,21 +68,26 @@ func (m pollHTTPMedia) GetByPostID(context.Context, int64) ([]*domain.Media, err
 
 func TestMigratePollHTTP(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		text      string
-		wantText  string
-		noPoll    bool
-		anonymous bool
-		multiple  bool
-		media     bool
-		endDate   int64
-		first     string
-		saved     bool
-		want      []string
+		name            string
+		text            string
+		wantText        string
+		noPoll          bool
+		anonymous       bool
+		multiple        bool
+		disableRevoting bool
+		media           bool
+		endDate         int64
+		first           string
+		saved           bool
+		want            []string
 	}{
 		{name: "public without text", wantText: "Опрос", want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "anonymous with whitespace", text: " \t\n\u00a0", wantText: "Опрос", anonymous: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "multiple and timed with photo and caption", text: "  Выберите ответ.\nСпасибо!  ", wantText: "  Выберите ответ.\nСпасибо!  ", multiple: true, media: true, endDate: 2100000000, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "revoting disabled", wantText: "Опрос", disableRevoting: true,
+			want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "saved poll ignores revoting restriction", wantText: "Опрос", disableRevoting: true, first: "wrong revoting flag", saved: true,
+			want: []string{"polls.getById", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "ordinary photo without text", noPoll: true, media: true, want: []string{"wall.post"}},
 		{name: "ordinary post with text", noPoll: true, text: "Обычная запись", wantText: "Обычная запись", want: []string{"wall.post"}},
 		{name: "error 100 with saved poll and restart", wantText: "Опрос", first: "reject wall", saved: true,
@@ -139,9 +144,13 @@ func TestMigratePollHTTP(t *testing.T) {
 						}
 						return "0"
 					}
+					wantDisable := ""
+					if tc.disableRevoting {
+						wantDisable = "1"
+					}
 					for key, want := range map[string]string{
 						"owner_id": "-9", "question": "Чай?", "add_answers": `["Да, пожалуйста","Нет"]`,
-						"is_anonymous": flag(tc.anonymous), "is_multiple": flag(tc.multiple), "end_date": wantDate,
+						"is_anonymous": flag(tc.anonymous), "is_multiple": flag(tc.multiple), "end_date": wantDate, "disable_unvote": wantDisable,
 					} {
 						if got := r.FormValue(key); got != want {
 							t.Errorf("polls.create %s=%q, want %q", key, got, want)
@@ -156,8 +165,9 @@ func TestMigratePollHTTP(t *testing.T) {
 					if r.FormValue("owner_id") != "-9" || r.FormValue("poll_id") != "42" || r.FormValue("is_board") != "0" {
 						t.Error("polls.getById requested the wrong poll")
 					}
-					fmt.Fprintf(w, `{"response":{"id":42,"owner_id":-9,"question":"Чай?","answers":[{"text":"Да, пожалуйста"},{"text":"Нет"}],"anonymous":%t,"multiple":%t,"end_date":%d}}`,
-						tc.anonymous, tc.multiple, tc.endDate)
+					disableRevoting := tc.disableRevoting && !(tc.first == "wrong revoting flag" && len(calls) == 1)
+					fmt.Fprintf(w, `{"response":{"id":42,"owner_id":-9,"question":"Чай?","answers":[{"text":"Да, пожалуйста"},{"text":"Нет"}],"anonymous":%t,"multiple":%t,"end_date":%d,"disable_unvote":%t}}`,
+						tc.anonymous, tc.multiple, tc.endDate, disableRevoting)
 				case "wall.post":
 					if got := r.FormValue("message"); got != tc.wantText {
 						t.Errorf("wall.post message = %q, want %q", got, tc.wantText)
@@ -194,7 +204,7 @@ func TestMigratePollHTTP(t *testing.T) {
 			if !tc.noPoll {
 				source.Poll = &domain.Poll{
 					Question: "Чай?", Options: []string{"Да, пожалуйста", "Нет"},
-					Anonymous: tc.anonymous, AllowMultiple: tc.multiple, EndDate: tc.endDate,
+					Anonymous: tc.anonymous, AllowMultiple: tc.multiple, EndDate: tc.endDate, RevotingDisabled: tc.disableRevoting,
 				}
 			}
 			run := func() error {
@@ -220,6 +230,10 @@ func TestMigratePollHTTP(t *testing.T) {
 				case "reject wall":
 					if !errors.Is(err, api.ErrParam) || database.roundPostSQL.pending || database.attachment != attachment {
 						t.Fatalf("definite rejection lost the poll or left a wall reservation: %v", err)
+					}
+				case "wrong revoting flag":
+					if database.vkPostID != 0 || database.attachment != attachment || !strings.Contains(err.Error(), "different properties") {
+						t.Fatalf("mismatched flag lost the receipt or allowed wall publication: %v", err)
 					}
 				case "wrong poll":
 					if database.vkPostID != 58 || !strings.Contains(err.Error(), "did not confirm expected attachment") {

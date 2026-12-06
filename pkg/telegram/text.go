@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -90,4 +91,15 @@ func textMarkers(entity tg.MessageEntityClass, text string) (string, string) {
 		return "\n> ", "\n"
 	}
 	return "", ""
+}
+
+var webURL = regexp.MustCompile(`(?i)https?://[^\s<>\[\]{}"«»“”]+`)
+
+func containsWebURL(text, target string) bool {
+	for _, raw := range webURL.FindAllString(text, -1) {
+		if suffix, ok := strings.CutPrefix(raw, target); ok && target != "" && strings.Trim(suffix, ".,!?;:…)") == "" {
+			return true
+		}
+	}
+	return false
 }

@@ -34,9 +34,20 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 	if err != nil {
 		return telegramPostLink{}
 	}
+	// A VK wall link cannot represent album items, comments, threads or timestamps.
+	query := parsed.Query()
+	for _, key := range []string{"thread", "comment", "t", "task", "option"} {
+		if query.Has(key) {
+			return telegramPostLink{}
+		}
+	}
+	// Keep the existing rewrite of Telegram's /s/ web previews. The
+	// direct message links we generate use the documented deep-link paths.
+	if query.Has("single") && !strings.HasPrefix(strings.ToLower(parsed.Path), "/s/") {
+		return telegramPostLink{}
+	}
 	host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
 	if parsed.Scheme == "tg" {
-		query := parsed.Query()
 		switch host {
 		case "privatepost":
 			return privateTelegramPostLink(query.Get("channel"), query.Get("post"))

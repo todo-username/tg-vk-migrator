@@ -30,7 +30,7 @@ func (s *MigrationService) preparePoll(ctx context.Context, repo pollRepository,
 		return "", errors.Join(err, repo.CancelPoll(saveCtx, post.ID))
 	}
 	poll := post.Poll
-	attachment, err = s.vkClient.CreatePoll(ctx, post.VKGroupID, poll.Question, poll.Options, poll.AllowMultiple, poll.Anonymous, poll.EndDate)
+	attachment, err = s.vkClient.CreatePoll(ctx, post.VKGroupID, poll.Question, poll.Options, poll.AllowMultiple, poll.Anonymous, poll.RevotingDisabled, poll.EndDate)
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err != nil {

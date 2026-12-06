@@ -15,6 +15,8 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/SevereCloud/vksdk/v3/api"
+
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -35,6 +37,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		{id: 719, group: 13769315315432242, kinds: "vvvvvvvvvv", captionID: 728, caption: "Подпись на последнем видео", threadID: 719},
 		{id: 783, group: 13774851562527994, kinds: "vvvvvvvvvv", captionID: 789, caption: "Подпись альбома с пустой веткой", threadID: 783},
 		{id: 2056, kinds: "p", captionID: 2056, caption: "Публикация без обсуждения"},
+		{id: 2057, captionID: 2057, caption: "Ссылка https://example.test/preview"},
+		{id: 2058, captionID: 2058, caption: "Ссылка https://example.test/refused"},
 		{id: 3884, group: 14144201306735074, kinds: "pp"},
 		{id: 5563, group: 14360258485939818, kinds: "ppppppppvp", captionID: 5563, caption: "Альбом на границе страниц", threadID: 5563},
 	}
@@ -85,7 +89,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	mapping := domain.ChannelMapping{TelegramChannelID: 1975526356, VKGroupID: 98765}
-	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true}
+	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true, RevotingDisabled: true}
 	var history []telegram.Message
 	kindByID := make(map[int]string)
 	photos := make(map[int][]byte)
@@ -96,13 +100,28 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		for i := range max(1, len(post.kinds)) {
 			id := post.id + i
 			msg := telegram.Message{MessageID: id, GroupedID: post.group, Date: time.Unix(int64(post.id), 0)}
+			switch id {
+			case 721, 722:
+				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 11}
+			case 723:
+				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 8}
+			case 724:
+				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 718}
+			case 2057:
+				msg.PreviewURL = "https://example.test/preview"
+				attachments = append(attachments, msg.PreviewURL)
+			case 2058:
+				msg.PreviewURL = "https://example.test/refused"
+			case 2056:
+				msg.ChannelReply = domain.TelegramMessageRef{ChannelID: mapping.TelegramChannelID, MessageID: 2000}
+			}
 			if id == post.captionID {
 				msg.Text = post.caption
 			}
 			if id == 718 {
 				msg.Poll = poll
 				attachments = append(attachments, "poll-98765_718")
-			} else {
+			} else if len(post.kinds) > 0 {
 				kind := domain.MediaTypePhoto
 				if post.kinds[i] == 'v' {
 					kind = domain.MediaTypeVideo
@@ -124,6 +143,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	var historyOffsets, threadsRead, commentPublications []int
 	failLookup, failReplies := true, true
 	uploads, publications := 0, 0
+	var refusedPreviewGUID string
 	tg := &MockTGClient{
 		GetChannelHistoryFunc: func(_ context.Context, _ int64, minID int) ([]telegram.Message, error) {
 			historyOffsets = append(historyOffsets, minID)
@@ -164,6 +184,12 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			t.Fatalf("unexpected discussion lookup %v", ids)
 			return nil, nil
 		},
+		GetDiscussionAlbumFunc: func(_ context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error) {
+			if channelID != mapping.TelegramChannelID || threadID != 719 {
+				t.Fatalf("unexpected discussion album lookup %d/%d", channelID, threadID)
+			}
+			return telegram.DiscussionAlbum{DiscussionID: 42, Members: map[int]int{21: 728}}, nil
+		},
 		GetCommentsFunc: func(_ context.Context, _ int64, id int) ([]telegram.Comment, error) {
 			threadsRead = append(threadsRead, id)
 			switch id {
@@ -175,9 +201,9 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 					return nil, repliesErr
 				}
 				return []telegram.Comment{
-					{Message: telegram.Message{MessageID: 13, Date: time.Unix(13, 0), Text: "13"}},
-					{Message: telegram.Message{MessageID: 31, Date: time.Unix(31, 0), Text: "31"}},
-					{Message: telegram.Message{MessageID: 32, Date: time.Unix(32, 0), Text: "32"}},
+					{Message: telegram.Message{MessageID: 13, Date: time.Unix(13, 0), Text: "13"}, ReplyToID: 20, DiscussionID: 42},
+					{Message: telegram.Message{MessageID: 31, Date: time.Unix(31, 0), Text: "31"}, ReplyToID: 21, DiscussionID: 42},
+					{Message: telegram.Message{MessageID: 32, Date: time.Unix(32, 0), Text: "32"}, ReplyToID: 31, DiscussionID: 42},
 				}, nil
 			default:
 				t.Fatalf("getReplies on a post without a branch: %d", id)
@@ -209,11 +235,20 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		}
 	}
 	vkClient := &MockVKClient{
+		CheckWallPostFunc: func(_ context.Context, groupID, postID int64) error {
+			if groupID != mapping.VKGroupID || postID != 10004 && postID != 10718 {
+				t.Fatalf("unexpected reply target check %d/%d", groupID, postID)
+			}
+			if postID == 10718 {
+				return errors.New("post is unavailable in VK")
+			}
+			return nil
+		},
 		UploadPhotoFunc: upload(domain.MediaTypePhoto),
 		UploadVideoFunc: upload(domain.MediaTypeVideo),
-		CreatePollFunc: func(_ context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
-			if groupID != mapping.VKGroupID || question != poll.Question || !slices.Equal(options, poll.Options) || multiple || !anonymous || endDate != 0 {
-				t.Fatalf("unexpected poll request: %d, %q, %v, %v, %v, %d", groupID, question, options, multiple, anonymous, endDate)
+		CreatePollFunc: func(_ context.Context, groupID int64, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) (string, error) {
+			if groupID != mapping.VKGroupID || question != poll.Question || !slices.Equal(options, poll.Options) || multiple || !anonymous || disableRevoting != poll.RevotingDisabled || endDate != 0 {
+				t.Fatalf("unexpected poll request: %d, %q, %v, %v, %v, %v, %d", groupID, question, options, multiple, anonymous, disableRevoting, endDate)
 			}
 			return "poll-98765_718", nil
 		},
@@ -223,8 +258,25 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			}
 			i := publications
 			post, wantCaption := tests[i], tests[i].caption
-			if post.id == 718 {
+			switch post.id {
+			case 718:
 				wantCaption = "Опрос"
+			case 719:
+				wantCaption += "\n\nОтвет на публикацию: https://vk.ru/wall-98765_10004\nОтвет на публикацию: https://t.me/c/1975526356/718?single"
+			case 2056:
+				wantCaption += "\n\nОтвет на публикацию: https://t.me/c/1975526356/2000?single"
+			}
+			if post.id == 2058 {
+				if refusedPreviewGUID == "" {
+					if !slices.Equal(attachments, []string{"https://example.test/refused"}) {
+						t.Fatalf("explicit preview missing before fallback: %v", attachments)
+					}
+					refusedPreviewGUID = guid
+					return 0, api.ErrWallLinksForbidden
+				}
+				if guid != refusedPreviewGUID {
+					t.Fatalf("preview fallback changed the publication GUID")
+				}
 			}
 			if groupID != mapping.VKGroupID || guid == "" || carousel || caption != wantCaption ||
 				!slices.Equal(attachments, wantAttachments[i]) {
@@ -233,13 +285,26 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			publications++
 			return int64(post.id + 10000), nil
 		},
-		CreateCommentFunc: func(_ context.Context, groupID, postID, _ int64, comment, guid string, _ ...string) (int64, error) {
+		CreateCommentFunc: func(_ context.Context, groupID, postID, parentID int64, comment, guid string, _ ...string) (int64, error) {
 			if groupID != mapping.VKGroupID || postID != 10719 || guid == "" {
 				t.Fatalf("unexpected comment on %d/%d, guid %q", groupID, postID, guid)
 			}
-			var id int
-			if _, err := fmt.Sscan(comment, &id); err != nil {
-				t.Fatalf("unexpected comment body %q: %v", comment, err)
+			order := []int{13, 31, 32}
+			if len(commentPublications) >= len(order) {
+				t.Fatalf("unexpected repeat comment publication %q", comment)
+			}
+			id := order[len(commentPublications)]
+			wantBody := fmt.Sprint(id)
+			var wantParent int64
+			switch id {
+			case 31:
+				wantBody += "\n\nОтвет на элемент №10 альбома публикации: https://t.me/c/1975526356/728?single"
+			case 32:
+				wantBody = "→ Канал Telegram\n32"
+				wantParent = 20031
+			}
+			if parentID != wantParent || comment != wantBody {
+				t.Fatalf("comment %d: parent %d, text %q, want %d, %q", id, parentID, comment, wantParent, wantBody)
 			}
 			commentPublications = append(commentPublications, id)
 			return int64(id + 20000), nil
@@ -284,7 +349,12 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	}
 	for i, id := range []int{13, 31, 32} {
 		comment := comments[i]
-		if comment.TelegramMessageID != id || comment.Status != domain.StatusCompleted ||
+		wantContext := ""
+		if id == 31 {
+			wantContext = "Ответ на элемент №10 альбома публикации: https://t.me/c/1975526356/728?single"
+		}
+		if comment.Text != fmt.Sprint(id) || comment.ReplyContext != wantContext ||
+			comment.TelegramMessageID != id || comment.Status != domain.StatusCompleted ||
 			!slices.Equal(comment.VKCommentIDs, []int64{int64(id + 20000)}) {
 			t.Fatalf("stored comment %d: %+v", id, comment)
 		}

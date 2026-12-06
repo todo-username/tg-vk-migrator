@@ -606,7 +606,7 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 }
 
 // CreatePoll создаёт опрос в сообществе и возвращает вложение вида poll{owner}_{id}.
-func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
+func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) (string, error) {
 	answers, err := json.Marshal(options)
 	if err != nil {
 		return "", fmt.Errorf("failed to encode poll answers: %w", err)
@@ -618,6 +618,9 @@ func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string,
 	builder.AddAnswers(string(answers))
 	builder.IsMultiple(multiple)
 	builder.IsAnonymous(anonymous)
+	if disableRevoting {
+		builder.Params["disable_unvote"] = true
+	}
 	if endDate > 0 {
 		builder.Params["end_date"] = endDate
 	}
@@ -678,7 +681,7 @@ func (c *Client) CheckWallPost(ctx context.Context, groupID, postID int64) error
 		return fmt.Errorf("get VK wall post %s: %w", ref, err)
 	}
 	for _, post := range response.Items {
-		if int64(post.OwnerID) == -groupID && int64(post.ID) == postID {
+		if int64(post.OwnerID) == -groupID && int64(post.ID) == postID && !post.IsDeleted {
 			return nil
 		}
 	}

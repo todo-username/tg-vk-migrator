@@ -159,8 +159,9 @@ func TestConvertMessagesWithPoll(t *testing.T) {
 							&tg.PollAnswer{Text: tg.TextWithEntities{Text: "Да"}},
 							&tg.PollAnswer{Text: tg.TextWithEntities{Text: "Нет"}},
 						},
-						MultipleChoice: false,
-						PublicVoters:   false,
+						MultipleChoice:   false,
+						PublicVoters:     false,
+						RevotingDisabled: true,
 					},
 				},
 			},
@@ -197,6 +198,9 @@ func TestConvertMessagesWithPoll(t *testing.T) {
 
 	if !msg.Poll.Anonymous {
 		t.Error("опрос должен быть анонимным")
+	}
+	if !msg.Poll.RevotingDisabled {
+		t.Error("lost poll revoting restriction")
 	}
 }
 
@@ -345,5 +349,37 @@ func TestConvertPollDeadline(t *testing.T) {
 				t.Fatalf("poll = %+v, want end date %d", message.Poll, tc.want)
 			}
 		})
+	}
+}
+
+func TestConvertMessageKeepsDistinctPreviewURL(t *testing.T) {
+	// Arrange
+	const caption = "Сравнение: https://example.test/longer"
+	const previewURL = "https://example.test/long"
+	message := &tg.Message{Message: caption, Media: &tg.MessageMediaWebPage{
+		Webpage: &tg.WebPage{URL: previewURL}, Manual: true,
+	}}
+
+	// Act
+	got := convertMessage(message)
+
+	// Assert
+	if got.Text != caption+"\n"+previewURL || got.PreviewURL != previewURL {
+		t.Fatalf("text = %q, want both URLs", got.Text)
+	}
+}
+
+func TestConvertMessageDoesNotRepeatExistingPreviewURL(t *testing.T) {
+	// Arrange
+	const link = "https://example.test/a_(b)"
+	const caption = "Ссылка (" + link + ")."
+	message := &tg.Message{Message: caption, Media: &tg.MessageMediaWebPage{Webpage: &tg.WebPage{URL: link}}}
+
+	// Act
+	got := convertMessage(message)
+
+	// Assert
+	if got.Text != caption || got.PreviewURL != "" {
+		t.Fatalf("automatic preview modified the text or became explicit: %+v", got)
 	}
 }

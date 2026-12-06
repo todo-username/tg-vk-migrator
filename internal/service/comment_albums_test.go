@@ -83,9 +83,46 @@ func TestForcedCommentBackfillPreservesStoredProgress(t *testing.T) {
 	svc := &MigrationService{commentRepo: repo}
 	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 8, Text: "caption"}}}
 
-	err := svc.storeCommentAlbums(t.Context(), 5, 6, replies, true)
+	err := svc.storeCommentAlbums(t.Context(), 5, 6, replies, nil, true)
 
 	if err != nil || len(stored) != 1 || stored[0].PostID != 5 || stored[0].TelegramMessageID != 8 {
 		t.Fatalf("stored comments = %v, error = %v", stored, err)
+	}
+}
+
+func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
+	// Arrange
+	var stored []*domain.Comment
+	repo := &MockCommentRepository{
+		CreateFunc: func(_ context.Context, comment *domain.Comment) error {
+			stored = append(stored, comment)
+			return nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	svc := &MigrationService{tgClient: &MockTGClient{}, commentRepo: repo}
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 81, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 82, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 83, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 84, Text: "к фото"}, ReplyToID: 82, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 85, Text: "к комментарию"}, ReplyToID: 84, DiscussionID: 42},
+	}
+
+	// Act
+	err := svc.storeCommentAlbums(t.Context(), 5, 6, replies, nil, false)
+
+	// Assert
+	if err != nil || len(stored) != 3 {
+		t.Fatalf("stored = %v, err = %v", stored, err)
+	}
+	if got := stored[1]; got.TelegramReplyToID != 81 || got.Text != "к фото" ||
+		got.ReplyContext != "Ответ на элемент №2 альбома комментария: https://t.me/c/42/82?single" {
+		t.Fatalf("album reply = %+v", got)
+	}
+	if got := stored[2]; got.TelegramReplyToID != 84 || got.ReplyContext != "" {
+		t.Fatalf("ordinary reply = %+v", got)
 	}
 }

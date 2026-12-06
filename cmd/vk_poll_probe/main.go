@@ -77,7 +77,7 @@ func run(ctx context.Context, o options, out io.Writer, log logger.Logger) error
 
 	prefix := filepath.Join(o.state, fmt.Sprintf("vk-poll-probe-%d-%s", o.group, o.mode))
 	pollID, err := runOperation(prefix+".poll", "polls.create", "", out, func() (int64, error) {
-		attachment, err := client.CreatePoll(ctx, o.group, "Диагностический опрос VK", []string{"Вариант 1", "Вариант 2"}, false, true, 0)
+		attachment, err := client.CreatePoll(ctx, o.group, "Диагностический опрос VK", []string{"Вариант 1", "Вариант 2"}, false, true, false, 0)
 		if err != nil {
 			return 0, err
 		}

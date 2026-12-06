@@ -24,7 +24,7 @@ const postColumns = `
 	id, telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
 	COALESCE(vk_post_id, 0), COALESCE(text, ''), COALESCE(media_type, ''),
 	COALESCE(media_count, 0), COALESCE(has_poll, FALSE), COALESCE(poll_data, ''), vk_poll_attachment,
-	created_at, status, COALESCE(error_message, ''), COALESCE(retry_count, 0), retry_after
+	created_at, status, COALESCE(error_message, ''), COALESCE(retry_count, 0), retry_after, telegram_reply_targets, telegram_preview_url
 `
 
 type rowScanner interface {
@@ -34,6 +34,7 @@ type rowScanner interface {
 func scanPost(row rowScanner) (*domain.Post, error) {
 	post := &domain.Post{}
 	var pollData string
+	var replyTargets []byte
 	err := row.Scan(
 		&post.ID,
 		&post.TelegramChannelID,
@@ -53,6 +54,8 @@ func scanPost(row rowScanner) (*domain.Post, error) {
 		&post.ErrorMessage,
 		&post.RetryCount,
 		&post.RetryAfter,
+		&replyTargets,
+		&post.PreviewURL,
 	)
 	if err != nil {
 		return nil, err
@@ -61,6 +64,11 @@ func scanPost(row rowScanner) (*domain.Post, error) {
 		post.Poll = &domain.Poll{}
 		if err := json.Unmarshal([]byte(pollData), post.Poll); err != nil {
 			return nil, fmt.Errorf("post %d: invalid poll_data: %w", post.ID, err)
+		}
+	}
+	if len(replyTargets) != 0 {
+		if err := json.Unmarshal(replyTargets, &post.ReplyTargets); err != nil {
+			return nil, fmt.Errorf("post %d: invalid telegram_reply_targets: %w", post.ID, err)
 		}
 	}
 	return post, nil
@@ -148,11 +156,19 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		pollData = sql.NullString{String: string(data), Valid: true}
 	}
 
+	replyTargets := []byte("[]")
+	if len(post.ReplyTargets) > 0 {
+		var err error
+		replyTargets, err = json.Marshal(post.ReplyTargets)
+		if err != nil {
+			return fmt.Errorf("encode Telegram reply targets: %w", err)
+		}
+	}
 	query := `
 		INSERT INTO posts (
 			telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
-			text, media_type, media_count, has_poll, poll_data, created_at, status
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			text, media_type, media_count, has_poll, poll_data, created_at, status, telegram_reply_targets, telegram_preview_url
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		ON CONFLICT (telegram_channel_id, vk_group_id, telegram_message_id) DO UPDATE
 		SET text = EXCLUDED.text,
 		    carousel = EXCLUDED.carousel,
@@ -160,6 +176,8 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		    media_count = EXCLUDED.media_count,
 		    has_poll = EXCLUDED.has_poll,
 		    poll_data = EXCLUDED.poll_data,
+		    telegram_reply_targets = EXCLUDED.telegram_reply_targets,
+		    telegram_preview_url = EXCLUDED.telegram_preview_url,
 		    status = CASE WHEN COALESCE(posts.text, '') = '' AND COALESCE(posts.media_count, 0) = 0
 		                   AND posts.poll_data IS NULL AND EXCLUDED.status = 'pending' THEN 'pending' ELSE posts.status END,
 		    retry_after = CASE WHEN COALESCE(posts.text, '') = '' AND COALESCE(posts.media_count, 0) = 0
@@ -168,8 +186,8 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		  AND NOT posts.vk_publication_pending
 		  AND (posts.poll_data IS NOT DISTINCT FROM EXCLUDED.poll_data
 		       OR (posts.vk_poll_attachment = '' AND NOT posts.vk_poll_pending))
-		  AND (posts.text, posts.carousel, posts.media_type, posts.media_count, posts.has_poll, posts.poll_data)
-		      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.carousel, EXCLUDED.media_type, EXCLUDED.media_count, EXCLUDED.has_poll, EXCLUDED.poll_data)
+		  AND (posts.text, posts.carousel, posts.media_type, posts.media_count, posts.has_poll, posts.poll_data, posts.telegram_reply_targets, posts.telegram_preview_url)
+		      IS DISTINCT FROM (EXCLUDED.text, EXCLUDED.carousel, EXCLUDED.media_type, EXCLUDED.media_count, EXCLUDED.has_poll, EXCLUDED.poll_data, EXCLUDED.telegram_reply_targets, EXCLUDED.telegram_preview_url)
 		RETURNING id
 	`
 
@@ -186,6 +204,8 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		pollData,
 		post.CreatedAt,
 		post.Status,
+		replyTargets,
+		post.PreviewURL,
 	).Scan(&post.ID)
 
 	if err == sql.ErrNoRows {

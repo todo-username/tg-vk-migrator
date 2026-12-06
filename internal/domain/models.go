@@ -7,6 +7,12 @@ type ChannelMapping struct {
 	VKGroupID         int64
 }
 
+// TelegramMessageRef identifies a message in a channel or supergroup.
+type TelegramMessageRef struct {
+	ChannelID int64 `json:"channel_id"`
+	MessageID int   `json:"message_id"`
+}
+
 type Post struct {
 	ID                int64
 	TelegramChannelID int64
@@ -20,6 +26,8 @@ type Post struct {
 	MediaType         string
 	MediaCount        int
 	HasPoll           bool
+	ReplyTargets      []TelegramMessageRef
+	PreviewURL        string
 	Poll              *Poll
 	CreatedAt         time.Time
 	Status            string // pending, processing, completed, failed, skipped
@@ -55,6 +63,7 @@ type Comment struct {
 	VKPublicationPending  bool
 	VKPublicationGUID     string
 	VKRepairAttachment    string
+	ReplyContext          string
 	TelegramHeader        string
 	TelegramAudioOnly     *bool // nil for comments imported before audio caption filtering
 	Text                  string
@@ -66,11 +75,12 @@ type Comment struct {
 }
 
 type Poll struct {
-	Question      string   `json:"question"`
-	Options       []string `json:"options"`
-	AllowMultiple bool     `json:"allow_multiple"`
-	Anonymous     bool     `json:"anonymous"`
-	EndDate       int64    `json:"end_date,omitempty"`
+	Question         string   `json:"question"`
+	Options          []string `json:"options"`
+	AllowMultiple    bool     `json:"allow_multiple"`
+	Anonymous        bool     `json:"anonymous"`
+	RevotingDisabled bool     `json:"revoting_disabled,omitempty"`
+	EndDate          int64    `json:"end_date,omitempty"`
 }
 
 const (

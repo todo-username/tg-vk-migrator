@@ -759,6 +759,7 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 type MockTGClient struct {
 	DownloadCommentMediaFunc func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMediaFunc        func(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
+	GetDiscussionAlbumFunc   func(context.Context, int64, int) (telegram.DiscussionAlbum, error)
 	GetCommentsFunc          func(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
 	GetCommentThreadsFunc    func(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
 	GetChannelHistoryFunc    func(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
@@ -845,7 +846,7 @@ type MockVKClient struct {
 	UploadPhotoFunc              func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadVideoFunc              func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
 	UploadDocumentFunc           func(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error)
-	CreatePollFunc               func(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error)
+	CreatePollFunc               func(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) (string, error)
 	PrepareCommentVideosFunc     func(ctx context.Context, attachments []string) ([]string, error)
 	CheckCommentVideosFunc       func(ctx context.Context, attachments, published []string) ([]string, error)
 	CommentWithOnlyVideoLinkFunc func(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error)
@@ -947,9 +948,9 @@ func (m *MockVKClient) CheckWallPost(ctx context.Context, groupID, postID int64)
 	return nil
 }
 
-func (m *MockVKClient) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous bool, endDate int64) (string, error) {
+func (m *MockVKClient) CreatePoll(ctx context.Context, groupID int64, question string, options []string, multiple, anonymous, disableRevoting bool, endDate int64) (string, error) {
 	if m.CreatePollFunc != nil {
-		return m.CreatePollFunc(ctx, groupID, question, options, multiple, anonymous, endDate)
+		return m.CreatePollFunc(ctx, groupID, question, options, multiple, anonymous, disableRevoting, endDate)
 	}
 	return "", nil
 }
@@ -2550,10 +2551,19 @@ func TestPlanCommentAttachmentBatchesControlScenario(t *testing.T) {
 	}
 }
 
-func (*MockVKClient) CheckPoll(context.Context, int64, string, string, []string, bool, bool, int64) error {
+func (*MockVKClient) CheckPoll(context.Context, int64, string, string, []string, bool, bool, bool, int64) error {
 	return nil
 }
 
 func (*MockVKClient) VerifyWallPoll(context.Context, int64, int64, string) error {
 	return nil
+}
+
+func (m *MockTGClient) ChannelUsername(int64) string { return "" }
+
+func (m *MockTGClient) GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error) {
+	if m.GetDiscussionAlbumFunc != nil {
+		return m.GetDiscussionAlbumFunc(ctx, channelID, threadID)
+	}
+	return telegram.DiscussionAlbum{}, nil
 }
