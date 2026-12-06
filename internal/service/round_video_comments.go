@@ -8,14 +8,6 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
-func (s *MigrationService) repairRoundVideoComment(ctx context.Context, repo commentRepository, post *domain.Post, messageID int) error {
-	comment, err := repo.GetPublishedCommentWithAttachment(ctx, post.ID, messageID, "video")
-	if err != nil || comment == nil {
-		return err
-	}
-	return s.repairRoundVideoAttachments(ctx, repo, post, comment, -1)
-}
-
 func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment, position int) error {
 	if comment.VKPublicationPending {
 		return fmt.Errorf("comment %d has an unresolved VK publication", comment.TelegramMessageID)
@@ -130,8 +122,4 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	return nil
-}
-
-func (s *MigrationService) RepairRoundVideoComment(ctx context.Context, repo commentRepository, post *domain.Post, messageID int) error {
-	return s.repairRoundVideoComment(ctx, repo, post, messageID)
 }

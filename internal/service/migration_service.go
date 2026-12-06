@@ -103,8 +103,6 @@ type VKClient interface {
 	PublishStory(ctx context.Context, groupID int64, uploadResult string) (int64, error)
 	SetGroupAvatar(ctx context.Context, groupID int64, image []byte) error
 	SetChatAvatar(ctx context.Context, chatID int64, image []byte) error
-	CheckWallUpload(ctx context.Context, groupID int64) error
-	GetGroupInfo(ctx context.Context, groupID int64) error
 	CheckWallPost(ctx context.Context, groupID, postID int64) error
 }
 
@@ -1175,14 +1173,6 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 	}
 
 	return attachments, audioOnly, nil
-}
-
-func (s *MigrationService) uploadMedia(ctx context.Context, groupID int64, file *telegram.DownloadedFile) (string, string, error) {
-	file, err := prepareUploadPhoto(ctx, file)
-	if err != nil {
-		return "", "", err
-	}
-	return s.uploadMediaWithStart(ctx, groupID, file, func() error { return nil }, s.vkClient.UploadPhoto)
 }
 
 func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int64, file *telegram.DownloadedFile, start func() error, uploadPhoto func(context.Context, int64, []byte, string) (string, string, error)) (string, string, error) {
