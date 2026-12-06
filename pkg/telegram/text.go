@@ -9,6 +9,8 @@ import (
 	"github.com/gotd/td/tg"
 )
 
+const spoilerOpen = "[Спойлер: "
+
 // renderText preserves Telegram's text entities as readable plain text for VK.
 func renderText(text string, entities []tg.MessageEntityClass) string {
 	if len(entities) == 0 {
@@ -83,6 +85,8 @@ func renderText(text string, entities []tg.MessageEntityClass) string {
 
 func textMarkers(entity tg.MessageEntityClass, text string) (string, string) {
 	switch value := entity.(type) {
+	case *tg.MessageEntitySpoiler:
+		return spoilerOpen, "]"
 	case *tg.MessageEntityTextURL:
 		if value.URL != "" && value.URL != text {
 			return "", " (" + value.URL + ")"

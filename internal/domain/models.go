@@ -80,6 +80,7 @@ type Poll struct {
 	AllowMultiple    bool     `json:"allow_multiple"`
 	Anonymous        bool     `json:"anonymous"`
 	RevotingDisabled bool     `json:"revoting_disabled,omitempty"`
+	Quiz             bool     `json:"quiz,omitempty"`
 	EndDate          int64    `json:"end_date,omitempty"`
 }
 

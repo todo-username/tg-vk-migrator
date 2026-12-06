@@ -164,9 +164,11 @@ type albumDownload struct {
 	data      []byte
 }
 
-func (d albumDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, member, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
-	*d.downloads++
-	return upload(&telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: strconv.Itoa(member), Data: d.data})
+func (d albumDownload) VisitCommentAttachments(_ context.Context, _ int64, _, member, _ int, _ int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
+	return visit(func() (*telegram.DownloadedFile, error) {
+		*d.downloads++
+		return &telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: strconv.Itoa(member), Data: d.data}, nil
+	})
 }
 
 func TestCommentMediaStopsAfterLostSecondUploadIDAndRestart(t *testing.T) {
@@ -254,5 +256,33 @@ func TestMigrateStoryStopsAfterLostUploadReceiptAndRestart(t *testing.T) {
 	}
 	if uploads != 1 {
 		t.Fatalf("VK uploads = %d", uploads)
+	}
+}
+
+func TestCommentResumeReusesSavedVideoWithoutDownloading(t *testing.T) {
+	// Arrange
+	state := &commentMediaState{receipts: map[string]string{"1:0": "video-9_41_key"}}
+	var stored string
+	state.SaveAttachmentFunc = func(_ context.Context, _ int64, value string) error {
+		stored = value
+		return nil
+	}
+	downloads, uploads := 0, 0
+	client := &MockVKClient{UploadPhotoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
+		uploads++
+		return "photo", "-9_42", nil
+	}}
+	post := &domain.Post{ID: 2, VKGroupID: 9}
+	svc := &MigrationService{tgClient: albumDownload{downloads: &downloads, data: testPhotoJPEG(t, 12, 12)},
+		vkClient: client, cfg: &config.Config{}, log: nopLogger{}}
+	comment := &domain.Comment{ID: 3, TelegramMediaThreadID: 10, TelegramAlbumIDs: []int{1, 2}}
+
+	// Act
+	got, err := svc.commentAttachments(t.Context(), state, post, comment)
+
+	// Assert
+	if err != nil || !slices.Equal(got, []string{"video-9_41_key", "photo-9_42"}) ||
+		stored != "video-9_41_key,photo-9_42" || downloads != 1 || uploads != 1 {
+		t.Fatalf("attachments=%v saved=%q downloads=%d uploads=%d error=%v", got, stored, downloads, uploads, err)
 	}
 }

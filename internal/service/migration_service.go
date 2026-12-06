@@ -145,7 +145,7 @@ type TelegramDownloader interface {
 	GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error)
 	GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
 	GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
-	DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*telegram.DownloadedFile) error) error
+	VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(func() (*telegram.DownloadedFile, error)) error) error
 	DownloadAvatar(ctx context.Context, avatar *telegram.Avatar) ([]byte, error)
 	ChannelAvatar(ctx context.Context, channelID int64) (*telegram.Avatar, error)
 	ChatAvatar(ctx context.Context, chatID int64) (*telegram.Avatar, error)
@@ -301,11 +301,15 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 					AllowMultiple:    msg.Poll.AllowMultiple,
 					Anonymous:        msg.Poll.Anonymous,
 					RevotingDisabled: msg.Poll.RevotingDisabled,
+					Quiz:             msg.Poll.Quiz,
 					EndDate:          msg.Poll.EndDate,
 				}
 			}
 		}
 		post.Text = strings.Join(captions, "\n\n")
+		if mediaHasSpoiler(media) {
+			post.Text = appendReplyContext(mediaSpoilerNotice, post.Text)
+		}
 		post.MediaCount = len(media)
 		if len(media) > 0 {
 			post.MediaType = media[0].Type
@@ -835,6 +839,9 @@ func commentPollText(text string, poll *telegram.Poll) string {
 		body.WriteString(text)
 		body.WriteString("\n\n")
 	}
+	if poll.Quiz {
+		body.WriteString("Викторина из Telegram. Ниже вопрос и варианты ответа.\n")
+	}
 	fmt.Fprintf(&body, "Опрос: %s", poll.Question)
 	for i, option := range poll.Options {
 		fmt.Fprintf(&body, "\n%d. %s", i+1, option)
@@ -962,8 +969,17 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if audioOnly && post.Poll == nil && len(post.ReplyTargets) == 0 {
 		sourceText = ""
 	}
-	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
-		sourceText = "Опрос"
+	if post.Poll != nil {
+		if post.Poll.Quiz {
+			const quizNotice = "Викторина из Telegram перенесена как обычный опрос."
+			if strings.TrimSpace(sourceText) == "" {
+				sourceText = quizNotice
+			} else {
+				sourceText = appendReplyContext(sourceText, quizNotice)
+			}
+		} else if strings.TrimSpace(sourceText) == "" {
+			sourceText = "Опрос"
+		}
 	}
 	sourceText = appendReplyContext(sourceText, s.postReplyContext(ctx, mapping, post))
 	text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
@@ -1528,14 +1544,25 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 	var attachments []string
 	for _, id := range ids {
 		mediaIndex := 0
-		err := s.tgClient.DownloadCommentAttachments(ctx, post.TelegramChannelID, comment.TelegramMediaThreadID,
-			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(file *telegram.DownloadedFile) error {
+		err := s.tgClient.VisitCommentAttachments(ctx, post.TelegramChannelID, comment.TelegramMediaThreadID,
+			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(download func() (*telegram.DownloadedFile, error)) error {
 				slot := fmt.Sprintf("%d:%d", id, mediaIndex)
 				mediaIndex++
+				attachment, err := repo.CommentMediaUpload(ctx, comment.ID, slot)
+				if err != nil {
+					return err
+				}
+				if attachment != "" {
+					attachments = append(attachments, attachment)
+					return nil
+				}
+				file, err := download()
+				if err != nil {
+					return err
+				}
 				prepare := sync.OnceValues(func() (*telegram.DownloadedFile, error) {
 					return prepareUploadPhoto(ctx, file)
 				})
-				var attachment string
 				if err := retry(func() error {
 					var err error
 					attachment, err = s.commentMediaAttachment(ctx, repo, post.VKGroupID, comment.ID, slot, prepare)

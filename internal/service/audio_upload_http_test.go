@@ -65,9 +65,11 @@ type audioCommentDownload struct {
 	downloads int
 }
 
-func (d *audioCommentDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, _, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
-	d.downloads++
-	return upload(&telegram.DownloadedFile{Type: domain.MediaTypeAudio, MimeType: "audio/ogg", Audio: telegram.AudioMetadata{Voice: true}, FileName: "audio_38.bin", Data: d.file})
+func (d *audioCommentDownload) VisitCommentAttachments(_ context.Context, _ int64, _, _, _ int, _ int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
+	return visit(func() (*telegram.DownloadedFile, error) {
+		d.downloads++
+		return &telegram.DownloadedFile{Type: domain.MediaTypeAudio, MimeType: "audio/ogg", Audio: telegram.AudioMetadata{Voice: true}, FileName: "audio_38.bin", Data: d.file}, nil
+	})
 }
 
 func (s *commentMediaState) CancelCommentMediaUpload(_ context.Context, _ int64, slot string) error {

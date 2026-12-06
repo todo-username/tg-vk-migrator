@@ -89,7 +89,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	mapping := domain.ChannelMapping{TelegramChannelID: 1975526356, VKGroupID: 98765}
-	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true, RevotingDisabled: true}
+	poll := &telegram.Poll{Question: "Какой вариант?", Options: []string{"Да", "Нет"}, Anonymous: true, RevotingDisabled: true, Quiz: true}
 	var history []telegram.Message
 	kindByID := make(map[int]string)
 	photos := make(map[int][]byte)
@@ -131,7 +131,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 					data := testPhotoJPEG(t, len(photos)+1, 4)
 					photos[id], photoIDs[string(data)] = data, id
 				}
-				msg.Media = []telegram.Media{{MessageID: id, Type: kind}}
+				msg.Media = []telegram.Media{{MessageID: id, Type: kind, Spoiler: id == 5 || id == 9}}
 				attachments = append(attachments, fmt.Sprintf("%s-98765_%d", kind, id))
 			}
 			history = append(history, msg)
@@ -259,8 +259,10 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			i := publications
 			post, wantCaption := tests[i], tests[i].caption
 			switch post.id {
+			case 4:
+				wantCaption = "Внимание: вложение содержит спойлер.\n\n" + wantCaption
 			case 718:
-				wantCaption = "Опрос"
+				wantCaption = "Викторина из Telegram перенесена как обычный опрос."
 			case 719:
 				wantCaption += "\n\nОтвет на публикацию: https://vk.ru/wall-98765_10004\nОтвет на публикацию: https://t.me/c/1975526356/718?single"
 			case 2056:

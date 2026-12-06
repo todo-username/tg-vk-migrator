@@ -38,9 +38,11 @@ type videoCommentDownload struct {
 	calls int
 }
 
-func (d *videoCommentDownload) DownloadCommentAttachments(_ context.Context, _ int64, _, _, _ int, _ int64, upload func(*telegram.DownloadedFile) error) error {
-	d.calls++
-	return upload(&d.file)
+func (d *videoCommentDownload) VisitCommentAttachments(_ context.Context, _ int64, _, _, _ int, _ int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
+	return visit(func() (*telegram.DownloadedFile, error) {
+		d.calls++
+		return &d.file, nil
+	})
 }
 
 func TestMigrateCommentVideosWaitsAndResumesWithoutUploadingAgain(t *testing.T) {

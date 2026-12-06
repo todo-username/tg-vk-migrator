@@ -11,6 +11,12 @@ import (
 	"github.com/telegram-vk-migrator/pkg/telegram"
 )
 
+const mediaSpoilerNotice = "Внимание: вложение содержит спойлер."
+
+func mediaHasSpoiler(media []telegram.Media) bool {
+	return slices.ContainsFunc(media, func(item telegram.Media) bool { return item.Spoiler })
+}
+
 type commentAlbum struct {
 	items       []telegram.Comment
 	canonicalID int
@@ -127,10 +133,12 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 			TelegramReplyToID: parent.canonicalID, CreatedAt: first.Date, Status: domain.StatusPending,
 		}
 		var captions []string
+		hasSpoiler := false
 		for _, item := range album.items {
 			if item.Text != "" {
 				captions = append(captions, item.Text)
 			}
+			hasSpoiler = hasSpoiler || mediaHasSpoiler(item.Media)
 			if len(item.Media) > 0 {
 				comment.TelegramMediaThreadID = threadID
 			}
@@ -143,6 +151,9 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		comment.TelegramHeader = commentHeader(first, byMessage[parent.messageID])
 		comment.ReplyContext = s.albumReplyContext(album, parent, commentTargets, postTargets)
 		comment.Text = strings.Join(captions, "\n\n")
+		if hasSpoiler {
+			comment.Text = appendReplyContext(mediaSpoilerNotice, comment.Text)
+		}
 		if first.Poll != nil {
 			comment.Text = commentPollText(comment.Text, first.Poll)
 		}

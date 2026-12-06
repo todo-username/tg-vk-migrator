@@ -832,7 +832,7 @@ func (m *MockTGClient) ChatAvatar(ctx context.Context, chatID int64) (*telegram.
 	return nil, nil
 }
 
-func (m *MockTGClient) DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*telegram.DownloadedFile) error) error {
+func (m *MockTGClient) VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
 	return nil
 }
 

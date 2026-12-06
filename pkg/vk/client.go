@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -387,26 +388,28 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 		return "", "", fmt.Errorf("failed to save video: %w", err)
 	}
 
-	// Загружаем файл
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("video_file", fileName)
-	if err != nil {
+	// Only the multipart envelope needs buffering. The video already resides
+	// in memory, so send it directly between the part header and terminator.
+	var envelope bytes.Buffer
+	writer := multipart.NewWriter(&envelope)
+	if _, err := writer.CreateFormFile("video_file", fileName); err != nil {
 		return "", "", fmt.Errorf("failed to create form file: %w", err)
 	}
-
-	if _, err := part.Write(fileBytes); err != nil {
-		return "", "", fmt.Errorf("failed to copy file: %w", err)
-	}
+	partOffset := envelope.Len()
 	if err := writer.Close(); err != nil {
 		return "", "", fmt.Errorf("finish multipart upload: %w", err)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoSave.UploadURL, body)
+	body := func() io.Reader {
+		frame := envelope.Bytes()
+		return io.MultiReader(bytes.NewReader(frame[:partOffset]), bytes.NewReader(fileBytes), bytes.NewReader(frame[partOffset:]))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoSave.UploadURL, body())
 	if err != nil {
 		return "", "", fmt.Errorf("create VK video transfer request: %w", uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.ContentLength = int64(envelope.Len()) + int64(len(fileBytes))
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body()), nil }
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

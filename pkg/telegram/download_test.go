@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gotd/td/bin"
@@ -96,5 +97,47 @@ func TestDocumentAudioMetadata(t *testing.T) {
 	doc := &tg.Document{MimeType: "audio/ogg"}
 	if got := documentAudioMetadata(doc, "Channel"); got != (AudioMetadata{Source: "Channel"}) {
 		t.Fatalf("metadata-less Ogg = %+v", got)
+	}
+}
+
+func TestDownloadMediaLargeVideoLimitBeforeAllocatingPayload(t *testing.T) {
+	// Arrange
+	const size = 1_092_002_221
+	for _, tc := range []struct {
+		name      string
+		limit     int64
+		wantReads int
+	}{
+		{name: "default 512 MiB", limit: 512 << 20},
+		{name: "one byte below file", limit: size - 1},
+		{name: "exact boundary", limit: size, wantReads: 1},
+		{name: "unlimited", wantReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			sentinel := context.Canceled
+			client := &Client{
+				ready: make(chan struct{}), log: logger.NewLogger(), downloader: downloader.NewDownloader(),
+				api: tg.NewClient(testInvoker(func(context.Context, bin.Encoder, bin.Decoder) error {
+					reads++
+					return sentinel
+				})),
+			}
+			close(client.ready)
+			msg := &tg.Message{ID: 5, Media: &tg.MessageMediaDocument{
+				Document: &tg.Document{ID: 42, Size: size, MimeType: "video/mp4"},
+			}}
+
+			// Act
+			file, err := client.downloadMedia(t.Context(), msg, tc.limit, nil)
+
+			// Assert
+			if file != nil || err == nil || reads != tc.wantReads {
+				t.Fatalf("file=%v, Telegram requests=%d, error=%v", file, reads, err)
+			}
+			if tc.wantReads == 0 && !strings.Contains(err.Error(), "file is too large") {
+				t.Fatalf("size guard error = %v", err)
+			}
+		})
 	}
 }

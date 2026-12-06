@@ -9,8 +9,9 @@ import (
 )
 
 type richAttachment struct {
-	id    int64
-	photo bool
+	id      int64
+	photo   bool
+	spoiler bool
 }
 
 type richContent struct {
@@ -31,10 +32,10 @@ func (c *richContent) blocks(blocks []tg.PageBlockClass, separator string) strin
 func (c *richContent) block(block tg.PageBlockClass) string {
 	switch value := block.(type) {
 	case *tg.PageBlockPhoto:
-		c.attachments = append(c.attachments, richAttachment{id: value.PhotoID, photo: true})
+		c.attachments = append(c.attachments, richAttachment{id: value.PhotoID, photo: true, spoiler: value.Spoiler})
 		return textWithURL(richCaption(value.Caption), value.URL)
 	case *tg.PageBlockVideo:
-		c.attachments = append(c.attachments, richAttachment{id: value.VideoID})
+		c.attachments = append(c.attachments, richAttachment{id: value.VideoID, spoiler: value.Spoiler})
 		return richCaption(value.Caption)
 	case *tg.PageBlockAudio:
 		c.attachments = append(c.attachments, richAttachment{id: value.AudioID})
@@ -175,18 +176,13 @@ func renderRichText(text tg.RichTextClass) string {
 		return value.Alt
 	case *tg.TextButton:
 		return renderRichButton(value.Text, value.Type)
+	case *tg.TextSpoiler:
+		if content := renderRichText(value.Text); content != "" {
+			return spoilerOpen + content + "]"
+		}
+		return ""
 	case interface{ GetText() tg.RichTextClass }:
-		content := renderRichText(value.GetText())
-		if content == "" {
-			return ""
-		}
-		switch value.(type) {
-		case *tg.TextSubscript:
-			return "_(" + content + ")"
-		case *tg.TextSuperscript:
-			return "^(" + content + ")"
-		}
-		return content
+		return renderRichText(value.GetText())
 	default:
 		return ""
 	}

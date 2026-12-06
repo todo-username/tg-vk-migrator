@@ -41,11 +41,14 @@ func (s *MigrationService) downloadRepairMedia(ctx context.Context, post *domain
 	}
 	var selected *telegram.DownloadedFile
 	ordinal := 0
-	err := s.tgClient.DownloadCommentAttachments(ctx, post.TelegramChannelID, threadID, reply.MessageID, vkMaxAttachments, s.cfg.MaxFileSizeBytes(), func(file *telegram.DownloadedFile) error {
-		if ordinal < len(reply.Media) && reply.Media[ordinal].Index == index {
-			selected = file
-		}
+	err := s.tgClient.VisitCommentAttachments(ctx, post.TelegramChannelID, threadID, reply.MessageID, vkMaxAttachments, s.cfg.MaxFileSizeBytes(), func(download func() (*telegram.DownloadedFile, error)) error {
+		current := ordinal
 		ordinal++
+		if current < len(reply.Media) && reply.Media[current].Index == index {
+			var err error
+			selected, err = download()
+			return err
+		}
 		return nil
 	})
 	if err != nil {

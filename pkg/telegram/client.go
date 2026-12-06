@@ -72,6 +72,7 @@ type Media struct {
 	MessageID int
 	Index     int    // 0 for ordinary media; rich blocks use a one-based position.
 	Type      string // photo, video, audio, document
+	Spoiler   bool
 }
 
 type Poll struct {
@@ -80,6 +81,7 @@ type Poll struct {
 	AllowMultiple    bool     `json:"allow_multiple"`
 	Anonymous        bool     `json:"anonymous"`
 	RevotingDisabled bool     `json:"revoting_disabled,omitempty"`
+	Quiz             bool     `json:"quiz,omitempty"`
 	EndDate          int64    `json:"end_date,omitempty"`
 }
 
@@ -691,11 +693,11 @@ func convertMessage(m *tg.Message) Message {
 	switch media := m.Media.(type) {
 	case *tg.MessageMediaPhoto:
 		if _, ok := media.Photo.(*tg.Photo); ok {
-			message.Media = append(message.Media, Media{MessageID: m.ID, Type: "photo"})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Type: "photo", Spoiler: media.Spoiler})
 		}
 	case *tg.MessageMediaDocument:
 		if doc, ok := media.Document.(*tg.Document); ok {
-			message.Media = append(message.Media, Media{MessageID: m.ID, Type: documentType(doc)})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Type: documentType(doc), Spoiler: media.Spoiler})
 		}
 	case *tg.MessageMediaWebPage:
 		if page, ok := media.Webpage.(*tg.WebPage); ok {
@@ -724,6 +726,7 @@ func convertMessage(m *tg.Message) Message {
 			AllowMultiple:    poll.MultipleChoice,
 			Anonymous:        !poll.PublicVoters,
 			RevotingDisabled: poll.RevotingDisabled,
+			Quiz:             poll.Quiz,
 		}
 	}
 
@@ -738,7 +741,7 @@ func convertMessage(m *tg.Message) Message {
 			} else if media, ok := attachment.telegramMedia(rich).(*tg.MessageMediaDocument); ok {
 				kind = documentType(media.Document.(*tg.Document))
 			}
-			message.Media = append(message.Media, Media{MessageID: m.ID, Index: i + 1, Type: kind})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Index: i + 1, Type: kind, Spoiler: attachment.spoiler})
 		}
 	}
 
@@ -895,6 +898,18 @@ func (c *Client) DownloadCommentMedia(ctx context.Context, channelID int64, thre
 }
 
 func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*DownloadedFile) error) error {
+	return c.VisitCommentAttachments(ctx, channelID, threadID, commentID, limit, maxSize, func(download func() (*DownloadedFile, error)) error {
+		file, err := download()
+		if err != nil {
+			return err
+		}
+		return upload(file)
+	})
+}
+
+// VisitCommentAttachments offers each source slot in order. The visitor calls
+// download synchronously only for attachments it still needs.
+func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(download func() (*DownloadedFile, error)) error) error {
 	msg, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
 	if err != nil {
 		return err
@@ -904,21 +919,19 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 		return fmt.Errorf("comment %d has %d downloadable attachments (limit %d)", commentID, len(items), limit)
 	}
 	for _, item := range items {
-		media, err := messageMediaAt(msg, item.Index)
-		if err != nil {
-			return err
-		}
-		file, err := c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
-			fresh, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
+		if err := visit(func() (*DownloadedFile, error) {
+			media, err := messageMediaAt(msg, item.Index)
 			if err != nil {
 				return nil, err
 			}
-			return messageMediaAt(fresh, item.Index)
-		})
-		if err != nil {
-			return err
-		}
-		if err := upload(file); err != nil {
+			return c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
+				fresh, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
+				if err != nil {
+					return nil, err
+				}
+				return messageMediaAt(fresh, item.Index)
+			})
+		}); err != nil {
 			return err
 		}
 	}

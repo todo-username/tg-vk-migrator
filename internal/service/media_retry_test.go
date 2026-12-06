@@ -108,12 +108,10 @@ func TestPublicationMediaRetryReusesTelegramDownload(t *testing.T) {
 
 type retryCommentDownloader struct{ *MockTGClient }
 
-func (d retryCommentDownloader) DownloadCommentAttachments(ctx context.Context, channelID int64, _, id, _ int, size int64, upload func(*telegram.DownloadedFile) error) error {
-	file, err := d.DownloadMedia(ctx, channelID, id, 0, size)
-	if err != nil {
-		return err
-	}
-	return upload(file)
+func (d retryCommentDownloader) VisitCommentAttachments(ctx context.Context, channelID int64, _, id, _ int, size int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
+	return visit(func() (*telegram.DownloadedFile, error) {
+		return d.DownloadMedia(ctx, channelID, id, 0, size)
+	})
 }
 
 type retryFailureLog struct {
