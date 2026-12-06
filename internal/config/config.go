@@ -48,7 +48,7 @@ func Load() (*Config, error) {
 		TelegramAPIHash:     os.Getenv("TELEGRAM_API_HASH"),
 		VKAccessToken:       os.Getenv("VK_ACCESS_TOKEN"),
 		VKTokenFile:         getEnvOrDefault("VK_TOKEN_FILE", "session/vk_token.json"),
-		DatabaseURL:         getEnvOrDefault("DATABASE_URL", "postgres://migrator:migrator@localhost:5432/migrator?sslmode=disable"),
+		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		TelegramRateLimit:   getEnvAsInt("TELEGRAM_RATE_LIMIT", 25),
 		VKRateLimit:         getEnvAsInt("VK_RATE_LIMIT", 3),
 		BatchSize:           getEnvAsInt("BATCH_SIZE", 100),

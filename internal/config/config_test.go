@@ -119,3 +119,35 @@ func TestGetEnvAsInt(t *testing.T) {
 		t.Fatalf("значения для отсутствующей, заданной и некорректной переменных: %d, %d, %d", missing, present, invalid)
 	}
 }
+
+func TestLoadDatabaseURL(t *testing.T) {
+	const dsn = "postgres://fixture:p%40ss@db.example.test:6543/fixture?sslmode=verify-full"
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+	}{
+		{name: "absent", unset: true},
+		{name: "empty"},
+		{name: "whitespace", value: " \t\n"},
+		{name: "configured", value: dsn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateLoadEnvironment(t)
+			t.Setenv("DATABASE_URL", tc.value)
+			if tc.unset {
+				if err := os.Unsetenv("DATABASE_URL"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := Load()
+
+			if err != nil {
+				t.Fatalf("загрузка конфигурации: %v", err)
+			}
+			if cfg.DatabaseURL != tc.value {
+				t.Fatal("DATABASE_URL в конфигурации отличается от значения окружения")
+			}
+		})
+	}
+}

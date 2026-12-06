@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +35,10 @@ type App struct {
 }
 
 func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
+	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+		return nil, errors.New("DATABASE_URL is required for PostgreSQL")
+	}
+
 	db, err := sql.Open("pgx", cfg.DatabaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
