@@ -81,6 +81,13 @@ func publicationPreflightError(method string, err error) error {
 	}
 }
 
+type singleCommentPublicationKey struct{}
+
+// WithSingleCommentPublicationAttempt отключает внутренние повторы пробной публикации.
+func WithSingleCommentPublicationAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleCommentPublicationKey{}, true)
+}
+
 func (c *Client) request(method string, params ...api.Params) (api.Response, error) {
 	const maxRateLimitRetries = 4
 	ctx := context.Background()
@@ -145,6 +152,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			}
 		}
 
+		if once, _ := ctx.Value(singleCommentPublicationKey{}).(bool); method == "wall.createComment" && once {
+			return resp, err
+		}
 		if errors.Is(err, api.ErrAuth) && !refreshed {
 			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
 			if refreshErr != nil {

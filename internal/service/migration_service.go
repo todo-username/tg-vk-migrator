@@ -1372,6 +1372,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				prepared, err = s.vkClient.PrepareCommentVideos(ctx, part.Attachments)
 			} else {
 				prepared, err = s.vkClient.CheckCommentVideos(ctx, part.Attachments, nil)
+				// После перезапуска время ожидания неизвестно. Для нового комментария ждём полный интервал.
+				if i >= len(vkCommentIDs) && errors.Is(err, vk.ErrCommentShortVideosProcessing) && len(prepared) == len(part.Attachments) {
+					prepared, err = s.vkClient.PrepareCommentVideos(ctx, prepared)
+				}
 			}
 			// Сохраняем восстановленные ключи, даже если другое вложение этой части ещё обрабатывается.
 			if len(prepared) == len(part.Attachments) && !slices.Equal(part.Attachments, prepared) {
@@ -1382,11 +1386,13 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				}
 				comment.VKAttachment = value
 			}
-			if errors.Is(err, vk.ErrCommentVideosProcessing) || err == nil && len(prepared) != len(part.Attachments) {
+			attemptShortVideos := i >= len(vkCommentIDs) && errors.Is(err, vk.ErrCommentShortVideosWaitExpired) &&
+				len(prepared) == len(part.Attachments)
+			if errors.Is(err, vk.ErrCommentVideosProcessing) && !attemptShortVideos || err == nil && len(prepared) != len(part.Attachments) {
 				return fmt.Errorf("Telegram comment %d is waiting for videos in part %d of %d: %w",
 					comment.TelegramMessageID, i+1, len(parts), vk.ErrCommentVideosProcessing)
 			}
-			if err != nil {
+			if err != nil && !attemptShortVideos {
 				return fmt.Errorf("check videos for Telegram comment %d part %d: %w", comment.TelegramMessageID, i+1, err)
 			}
 			if i < len(vkCommentIDs) {
@@ -1396,8 +1402,18 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				}
 				continue
 			}
-			vkCommentIDs, err = s.createCommentPart(photoCtx, repo, post.VKGroupID, vkPostID, comment, part, vkCommentIDs)
+			publishCtx := photoCtx
+			if attemptShortVideos {
+				publishCtx = vk.WithSingleCommentPublicationAttempt(publishCtx)
+			}
+			vkCommentIDs, err = s.createCommentPart(publishCtx, repo, post.VKGroupID, vkPostID, comment, part, vkCommentIDs)
 			if err != nil {
+				if attemptShortVideos && vk.PublicationRejected(err) && len(vkCommentIDs) == i {
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					defer cancel()
+					retryAt := time.Now().Add(5 * time.Minute)
+					return errors.Join(err, repo.MarkFailed(saveCtx, comment.ID, err.Error(), &retryAt))
+				}
 				return err
 			}
 			if i == len(parts)-1 {

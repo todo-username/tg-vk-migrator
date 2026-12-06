@@ -16,6 +16,12 @@ import (
 // ErrCommentVideosProcessing означает, что VK ещё не подтвердил готовность всех видео.
 var ErrCommentVideosProcessing = errors.New("VK comment videos are not ready")
 
+// ErrCommentShortVideosProcessing означает, что VK вернул все ожидающие вложения как клипы в обработке.
+var ErrCommentShortVideosProcessing = fmt.Errorf("VK short videos are still processing: %w", ErrCommentVideosProcessing)
+
+// ErrCommentShortVideosWaitExpired допускает попытку публикации с последующей сверкой вложений.
+var ErrCommentShortVideosWaitExpired = fmt.Errorf("VK short video wait expired: %w", ErrCommentVideosProcessing)
+
 const commentVideoWait = 90 * time.Second
 
 // PrepareCommentVideos ждёт готовности загруженных видео до commentVideoWait.
@@ -79,9 +85,14 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
+		// Клип, исчезнувший из последнего ответа, нельзя предложить к публикации.
+		clear(observed)
 		response, err := c.api.VideoGet(api.Params{"videos": strings.Join(ids, ",")}.WithContext(waitCtx))
 		if err != nil && waitCtx.Err() == nil {
 			checkErr = err
+			break
+		}
+		if err != nil {
 			break
 		}
 		for _, video := range response.Items {
@@ -139,6 +150,18 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		return updated, fmt.Errorf("check VK comment video: %w", checkErr)
 	}
 	if len(pending) > 0 {
+		for _, id := range pending {
+			item := observed[id]
+			if item.Type != "short_video" || item.Processing != 1 {
+				return updated, ErrCommentVideosProcessing
+			}
+		}
+		if timeout > 0 && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return updated, ErrCommentShortVideosWaitExpired
+		}
+		if timeout == 0 {
+			return updated, ErrCommentShortVideosProcessing
+		}
 		return updated, ErrCommentVideosProcessing
 	}
 	return updated, nil
