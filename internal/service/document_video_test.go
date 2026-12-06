@@ -32,19 +32,19 @@ func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
 			upload := func(kind string) func(context.Context, int64, []byte, string) (string, string, error) {
 				return func(_ context.Context, group int64, data []byte, name string) (string, string, error) {
 					calls++
-					if group != 9 || name != "20261120_213456.mp4" || !slices.Equal(data, tt.payload) {
+					if group != 9 || name != "fixture_document.mp4" || !slices.Equal(data, tt.payload) {
 						t.Fatal("upload changed source bytes, name or target")
 					}
 					return kind, "-9_42", nil
 				}
 			}
-			s := &MigrationService{vkClient: &MockVKClient{UploadVideoFunc: upload("video"), UploadDocumentFunc: upload("doc")}}
-			file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, MimeType: tt.mime, FileName: "20261120_213456.mp4", Data: tt.payload}
+			file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, MimeType: tt.mime, FileName: "fixture_document.mp4", Data: tt.payload}
+			svc := postMediaService(file, &MockVKClient{UploadVideoFunc: upload("video"), UploadDocumentFunc: upload("doc")})
 
-			kind, id, err := s.uploadMedia(t.Context(), 9, file)
+			got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
 
-			if err != nil || kind != tt.want || id != "-9_42" || calls != 1 {
-				t.Fatalf("upload = %q/%q, calls=%d, error=%v", kind, id, calls, err)
+			if err != nil || !slices.Equal(got, []string{tt.want + "-9_42"}) || calls != 1 {
+				t.Fatalf("загрузка: %v, вызовов %d, ошибка %v", got, calls, err)
 			}
 		})
 	}

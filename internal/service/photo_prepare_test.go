@@ -44,19 +44,19 @@ func TestUploadPhotoDimensionsAndPassthrough(t *testing.T) {
 			source := testPhotoJPEG(t, tc.sum-700, 700)
 			file := &telegram.DownloadedFile{Type: tc.mediaType, FileName: "photo.jpg", Data: bytes.Clone(source)}
 			var uploaded []byte
-			svc := MigrationService{vkClient: &MockVKClient{UploadPhotoFunc: func(_ context.Context, groupID int64, data []byte, name string) (string, string, error) {
+			svc := postMediaService(file, &MockVKClient{UploadPhotoFunc: func(_ context.Context, groupID int64, data []byte, name string) (string, string, error) {
 				if groupID != 9 || name != file.FileName {
 					t.Fatalf("unexpected destination %d, %q", groupID, name)
 				}
 				uploaded = data
 				return "photo", "-9_1", nil
-			}}}
+			}})
 
-			kind, id, err := svc.uploadMedia(t.Context(), 9, file)
+			got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
 
 			info, decodeErr := jpeg.DecodeConfig(bytes.NewReader(uploaded))
-			if err != nil || kind != "photo" || id != "-9_1" || decodeErr != nil || info.Width != tc.wantWidth || info.Height != 700 {
-				t.Fatalf("upload=%s%s, size=%dx%d, err=%v, decode=%v", kind, id, info.Width, info.Height, err, decodeErr)
+			if err != nil || !slices.Equal(got, []string{"photo-9_1"}) || decodeErr != nil || info.Width != tc.wantWidth || info.Height != 700 {
+				t.Fatalf("upload=%v, size=%dx%d, err=%v, decode=%v", got, info.Width, info.Height, err, decodeErr)
 			}
 			if !bytes.Equal(file.Data, source) || bytes.Equal(uploaded, source) != (tc.sum <= 14000) {
 				t.Fatal("original or passthrough bytes changed, or oversized JPEG was left intact")
@@ -68,15 +68,15 @@ func TestUploadPhotoDimensionsAndPassthrough(t *testing.T) {
 func TestUploadPhotoRejectsTruncatedImageBeforeVK(t *testing.T) {
 	source := testPhotoJPEG(t, 12, 12)
 	file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, FileName: "broken.jpg", Data: source[:len(source)-2]}
-	svc := MigrationService{vkClient: &MockVKClient{UploadPhotoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
+	svc := postMediaService(file, &MockVKClient{UploadPhotoFunc: func(context.Context, int64, []byte, string) (string, string, error) {
 		t.Error("VK received a truncated JPEG")
 		return "photo", "-9_1", nil
-	}}}
+	}})
 
-	_, _, err := svc.uploadMedia(t.Context(), 9, file)
+	got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
 
-	if err == nil {
-		t.Fatal("expected a local validation error")
+	if !errors.Is(err, errInvalidPhoto) || len(got) != 0 {
+		t.Fatalf("повреждённое фото: вложения %v, ошибка %v", got, err)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestPostPhotoTG145DimensionsOrientationAndRetry(t *testing.T) {
 	xmp := jpegTestSegment(0xe1, []byte("http://ns.adobe.com/xap/1.0/\x00hdrgm:Version"))
 	source := slices.Concat(base.Bytes()[:2], exif, icc, mpf, xmp, base.Bytes()[2:], []byte("Samsung SEF fixture"))
 	hash := sha256.Sum256(source)
-	file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, FileName: "20261205_192227.jpg", Data: source}
+	file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, FileName: "fixture_photo.jpg", Data: source}
 	state := &retryPostMedia{postMediaState{media: domain.Media{ID: 80, TelegramMessageID: 145, TelegramFileType: domain.MediaTypeDocument}}}
 	downloads, uploads := 0, 0
 	var sent []byte

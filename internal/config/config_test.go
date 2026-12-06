@@ -1,109 +1,121 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
+func isolateLoadEnvironment(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	for key, value := range map[string]string{
+		"TELEGRAM_API_ID":        "12345",
+		"TELEGRAM_API_HASH":      "test_hash",
+		"TELEGRAM_SESSION_FILE":  "session.json",
+		"VK_ACCESS_TOKEN":        "test_vk_token",
+		"VK_TOKEN_FILE":          "missing-token.json",
+		"DATABASE_URL":           "postgres://fixture@localhost/fixture",
+		"CHANNEL_MAPPINGS":       `{"-1001234567890": 123456789}`,
+		"EXISTING_POST_MAPPINGS": "",
+		"VK_CHAT_MAPPINGS":       "",
+		"TELEGRAM_RATE_LIMIT":    "",
+		"VK_RATE_LIMIT":          "",
+		"BATCH_SIZE":             "",
+		"RETRY_MAX_ATTEMPTS":     "",
+		"RETRY_INITIAL_DELAY":    "",
+		"MAX_FILE_SIZE_MB":       "",
+	} {
+		t.Setenv(key, value)
+	}
+}
+
 func TestLoad_MissingTelegramAPIID(t *testing.T) {
-	os.Clearenv()
-	os.Setenv("TELEGRAM_API_HASH", "test_hash")
-	os.Setenv("TELEGRAM_SESSION_FILE", "session.json")
-	os.Setenv("VK_ACCESS_TOKEN", "test_vk_token")
-	os.Setenv("CHANNEL_MAPPINGS", `{"-1001234567890": 123456789}`)
+	isolateLoadEnvironment(t)
+	t.Setenv("TELEGRAM_API_ID", "")
 
 	_, err := Load()
-	if err == nil {
-		t.Error("Expected error when TELEGRAM_API_ID is missing")
+
+	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_API_ID and TELEGRAM_API_HASH are required") {
+		t.Fatalf("ожидалась ошибка об отсутствии реквизитов Telegram, получено %v", err)
 	}
 }
 
 func TestLoad_MissingTelegramSessionFile(t *testing.T) {
-	os.Clearenv()
-	os.Setenv("TELEGRAM_API_ID", "12345")
-	os.Setenv("TELEGRAM_API_HASH", "test_hash")
-	os.Setenv("VK_ACCESS_TOKEN", "test_vk_token")
-	os.Setenv("CHANNEL_MAPPINGS", `{"-1001234567890": 123456789}`)
+	isolateLoadEnvironment(t)
+	t.Setenv("TELEGRAM_SESSION_FILE", "")
 
 	_, err := Load()
-	if err == nil {
-		t.Error("Expected error when TELEGRAM_SESSION_FILE is missing")
+
+	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_SESSION_FILE") {
+		t.Fatalf("ожидалась ошибка об отсутствии файла сессии, получено %v", err)
 	}
 }
 
 func TestLoad_MissingVKToken(t *testing.T) {
-	os.Clearenv()
-	os.Setenv("TELEGRAM_API_ID", "12345")
-	os.Setenv("TELEGRAM_API_HASH", "test_hash")
-	os.Setenv("TELEGRAM_SESSION_FILE", "session.json")
-	os.Setenv("CHANNEL_MAPPINGS", `{"-1001234567890": 123456789}`)
+	isolateLoadEnvironment(t)
+	t.Setenv("VK_ACCESS_TOKEN", "")
 
 	_, err := Load()
-	if err == nil {
-		t.Error("Expected error when VK_ACCESS_TOKEN is missing")
+
+	if err == nil || !strings.Contains(err.Error(), "VK token is required") {
+		t.Fatalf("ожидалась ошибка об отсутствии токена VK, получено %v", err)
 	}
 }
 
 func TestLoad_InvalidChannelMappings(t *testing.T) {
-	os.Clearenv()
-	os.Setenv("TELEGRAM_API_ID", "12345")
-	os.Setenv("TELEGRAM_API_HASH", "test_hash")
-	os.Setenv("TELEGRAM_SESSION_FILE", "session.json")
-	os.Setenv("VK_ACCESS_TOKEN", "test_vk_token")
-	os.Setenv("CHANNEL_MAPPINGS", `invalid json`)
+	isolateLoadEnvironment(t)
+	t.Setenv("CHANNEL_MAPPINGS", "invalid json")
 
 	_, err := Load()
-	if err == nil {
-		t.Error("Expected error when CHANNEL_MAPPINGS is invalid JSON")
+
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) || !strings.Contains(err.Error(), "CHANNEL_MAPPINGS") {
+		t.Fatalf("ожидалась синтаксическая ошибка CHANNEL_MAPPINGS, получено %v", err)
 	}
 }
 
 func TestLoad_EmptyChannelMappings(t *testing.T) {
-	os.Clearenv()
-	os.Setenv("TELEGRAM_API_ID", "12345")
-	os.Setenv("TELEGRAM_API_HASH", "test_hash")
-	os.Setenv("TELEGRAM_SESSION_FILE", "session.json")
-	os.Setenv("VK_ACCESS_TOKEN", "test_vk_token")
-	os.Setenv("CHANNEL_MAPPINGS", `{}`)
+	isolateLoadEnvironment(t)
+	t.Setenv("CHANNEL_MAPPINGS", "{}")
 
 	_, err := Load()
-	if err == nil {
-		t.Error("Expected error when CHANNEL_MAPPINGS is empty")
+
+	if err == nil || !strings.Contains(err.Error(), "CHANNEL_MAPPINGS must contain at least one mapping") {
+		t.Fatalf("ожидалась ошибка о пустых сопоставлениях каналов, получено %v", err)
 	}
 }
 
 func TestGetEnvOrDefault(t *testing.T) {
-	os.Clearenv()
-	
-	result := getEnvOrDefault("NON_EXISTENT_KEY", "default_value")
-	if result != "default_value" {
-		t.Errorf("Expected 'default_value', got '%s'", result)
+	t.Setenv("NON_EXISTENT_KEY", "")
+	if err := os.Unsetenv("NON_EXISTENT_KEY"); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("TEST_KEY", "test_value")
 
-	os.Setenv("TEST_KEY", "test_value")
-	result = getEnvOrDefault("TEST_KEY", "default_value")
-	if result != "test_value" {
-		t.Errorf("Expected 'test_value', got '%s'", result)
+	missing := getEnvOrDefault("NON_EXISTENT_KEY", "default_value")
+	present := getEnvOrDefault("TEST_KEY", "default_value")
+
+	if missing != "default_value" || present != "test_value" {
+		t.Fatalf("значения для отсутствующей и заданной переменных: %q, %q", missing, present)
 	}
 }
 
 func TestGetEnvAsInt(t *testing.T) {
-	os.Clearenv()
-	
-	result := getEnvAsInt("NON_EXISTENT_KEY", 42)
-	if result != 42 {
-		t.Errorf("Expected 42, got %d", result)
+	t.Setenv("NON_EXISTENT_KEY", "")
+	if err := os.Unsetenv("NON_EXISTENT_KEY"); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("TEST_INT", "100")
+	t.Setenv("TEST_INVALID_INT", "not_a_number")
 
-	os.Setenv("TEST_INT", "100")
-	result = getEnvAsInt("TEST_INT", 42)
-	if result != 100 {
-		t.Errorf("Expected 100, got %d", result)
-	}
+	missing := getEnvAsInt("NON_EXISTENT_KEY", 42)
+	present := getEnvAsInt("TEST_INT", 42)
+	invalid := getEnvAsInt("TEST_INVALID_INT", 42)
 
-	os.Setenv("TEST_INVALID_INT", "not_a_number")
-	result = getEnvAsInt("TEST_INVALID_INT", 42)
-	if result != 42 {
-		t.Errorf("Expected default 42 for invalid int, got %d", result)
+	if missing != 42 || present != 100 || invalid != 42 {
+		t.Fatalf("значения для отсутствующей, заданной и некорректной переменных: %d, %d, %d", missing, present, invalid)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,8 @@ func TestUploadOrdinaryVideoPreservesOrientationAndAudio(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			svc := &MigrationService{vkClient: &MockVKClient{
+			file := &telegram.DownloadedFile{Type: domain.MediaTypeVideo, Data: data, FileName: "original.mp4"}
+			svc := postMediaService(file, &MockVKClient{
 				UploadVideoFunc: func(_ context.Context, groupID int64, payload []byte, name string) (string, string, error) {
 					calls++
 					if groupID != 9 || name != "original.mp4" || !bytes.Equal(payload, data) {
@@ -60,12 +62,12 @@ func TestUploadOrdinaryVideoPreservesOrientationAndAudio(t *testing.T) {
 					}
 					return "video", "-9_1", os.WriteFile(uploaded, payload, 0600)
 				},
-			}}
+			})
 
-			kind, id, err := svc.uploadMedia(ctx, 9, &telegram.DownloadedFile{Type: domain.MediaTypeVideo, Data: data, FileName: "original.mp4"})
+			got, _, err := svc.processMedia(ctx, &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
 
-			if err != nil || kind != "video" || id != "-9_1" || calls != 1 {
-				t.Fatalf("upload = %q, %q, %v, calls=%d", kind, id, err, calls)
+			if err != nil || !slices.Equal(got, []string{"video-9_1"}) || calls != 1 {
+				t.Fatalf("загрузка: %v, ошибка %v, вызовов %d", got, err, calls)
 			}
 			output, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-show_streams", "-of", "json", uploaded).Output()
 			if err != nil {

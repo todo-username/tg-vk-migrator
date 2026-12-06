@@ -47,19 +47,21 @@ func TestCommentReplyUsesPublishedAlbumCanonicalID(t *testing.T) {
 	}
 }
 
-func TestCommentAlbumFromPost4921(t *testing.T) {
+func TestCommentAlbumReplyToAutomaticPostCopy(t *testing.T) {
 	var replies []telegram.Comment
-	for id := 5582; id <= 5588; id++ {
+	for id := 6582; id <= 6588; id++ {
 		replies = append(replies, telegram.Comment{
-			Message:   telegram.Message{MessageID: id, GroupedID: 14265714048577466, Media: []telegram.Media{{Type: "photo"}}},
-			ReplyToID: 5572, // автоматическая копия поста в обсуждении
+			Message:   telegram.Message{MessageID: id, GroupedID: 13000000000000106, Media: []telegram.Media{{Type: "photo"}}},
+			ReplyToID: 6572, // автоматическая копия поста в обсуждении
 		})
 	}
+
 	albums := groupCommentAlbums(replies)
-	if len(albums) != 1 || !slices.Equal(albums[0].IDs(), []int{5582, 5583, 5584, 5585, 5586, 5587, 5588}) {
+
+	if len(albums) != 1 || !slices.Equal(albums[0].IDs(), []int{6582, 6583, 6584, 6585, 6586, 6587, 6588}) {
 		t.Fatalf("expected the seven original photos in one comment: %+v", albums)
 	}
-	if got := albumCommentParents(albums, telegramCommentParents(replies))[5582].canonicalID; got != 0 {
+	if got := albumCommentParents(albums, telegramCommentParents(replies))[6582].canonicalID; got != 0 {
 		t.Fatalf("album should be a top-level VK comment, got parent %d", got)
 	}
 }

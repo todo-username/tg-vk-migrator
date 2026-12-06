@@ -11,7 +11,7 @@ func TestConvertRichCarouselAndGrid(t *testing.T) {
 	items := []tg.PageBlockClass{&tg.PageBlockPhoto{PhotoID: 1}, &tg.PageBlockPhoto{PhotoID: 2}}
 	caption := tg.PageCaption{Text: &tg.TextURL{
 		Text: &tg.TextBold{Text: &tg.TextPlain{Text: "сюда"}},
-		URL:  "https://t.me/todo_gv/81",
+		URL:  "https://t.me/fixture_channel/91",
 	}}
 	for _, tc := range []struct {
 		name     string
@@ -25,7 +25,7 @@ func TestConvertRichCarouselAndGrid(t *testing.T) {
 			raw := &tg.Message{ID: 81}
 			raw.SetRichMessage(tg.RichMessage{Blocks: []tg.PageBlockClass{tc.block}, Photos: photos})
 			msg := convertMessage(raw)
-			if msg.Carousel != tc.carousel || len(msg.Media) != 2 || msg.Text != "сюда (https://t.me/todo_gv/81)" {
+			if msg.Carousel != tc.carousel || len(msg.Media) != 2 || msg.Text != "сюда (https://t.me/fixture_channel/91)" {
 				t.Fatalf("converted message = %+v", msg)
 			}
 			for i, item := range msg.Media {
@@ -46,13 +46,13 @@ func TestConvertRichCarouselAndGrid(t *testing.T) {
 
 func TestRenderTextUTF16LinkAndFormatting(t *testing.T) {
 	entities := []tg.MessageEntityClass{
-		&tg.MessageEntityTextURL{Offset: 3, Length: 4, URL: "https://t.me/todo_gv/81"},
+		&tg.MessageEntityTextURL{Offset: 3, Length: 4, URL: "https://t.me/fixture_channel/91"},
 		&tg.MessageEntityBold{Offset: 3, Length: 4},
 		&tg.MessageEntityItalic{Offset: 3, Length: 4},
 		&tg.MessageEntityUnderline{Offset: 8, Length: 3},
 		&tg.MessageEntityStrike{Offset: 1, Length: 4}, // Смещение UTF-16 внутри эмодзи.
 	}
-	if got, want := renderText("😀 сюда ещё", entities), "😀 сюда (https://t.me/todo_gv/81) ещё"; got != want {
+	if got, want := renderText("😀 сюда ещё", entities), "😀 сюда (https://t.me/fixture_channel/91) ещё"; got != want {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }

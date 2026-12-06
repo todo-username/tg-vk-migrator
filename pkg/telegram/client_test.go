@@ -206,7 +206,7 @@ func TestConvertMessagesWithPoll(t *testing.T) {
 
 func TestRawChannelID(t *testing.T) {
 	cases := map[int64]int64{
-		-1004108964294: 4108964294,
+		-1004201234501: 4201234501,
 		-1001234567890: 1234567890,
 		1234567890:     1234567890,
 		-123456:        123456,

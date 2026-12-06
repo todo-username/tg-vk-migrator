@@ -506,7 +506,7 @@ func TestWallAnimationAndStickerFormatsOverHTTP(t *testing.T) {
 }
 
 func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
-	const bareID = "-243774281_708480251"
+	const bareID = "-210012341_700012351"
 	const key = "test-key-not-for-log"
 	const attachmentError = "One of the parameters specified was missing or invalid: attachments"
 	for _, outcome := range []string{"success", "unknown", "gif refusal", "contextual", "contextual no key",
@@ -529,7 +529,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 					if r.FormValue("docs") != bareID {
 						t.Error("did not read saved GIF identity")
 					}
-					doc := map[string]any{"owner_id": -243774281, "id": 708480251, "ext": "gif", "access_key": key}
+					doc := map[string]any{"owner_id": -210012341, "id": 700012351, "ext": "gif", "access_key": key}
 					switch outcome {
 					case "lookup access denied":
 						refuse(15, "Access denied")
@@ -549,11 +549,11 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 					attachment := r.FormValue("attachments")
 					payloads = append(payloads, attachment)
 					guids = append(guids, r.FormValue("guid"))
-					if r.FormValue("owner_id") != "-243774281" || r.FormValue("from_group") != "1" || r.FormValue("message") != "" {
+					if r.FormValue("owner_id") != "-210012341" || r.FormValue("from_group") != "1" || r.FormValue("message") != "" {
 						t.Error("invalid wall parameters")
 					}
 					switch attachment {
-					case "doc" + bareID, "doc" + bareID + ",photo-243774281_9":
+					case "doc" + bareID, "doc" + bareID + ",photo-210012341_9":
 						switch outcome {
 						case "contextual", "contextual no key", "lookup access denied", "missing document", "wrong document", "unknown format",
 							"multiple attachments", "ordinary document", "release failed":
@@ -578,7 +578,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 						default:
 							response(map[string]int{"post_id": 510})
 						}
-					case "video-243774281_7":
+					case "video-210012341_7":
 						response(map[string]int{"post_id": 510})
 					default:
 						t.Error("unexpected attachment")
@@ -587,7 +587,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 					if outcome != "gif refusal" && outcome != "contextual" && outcome != "contextual no key" && outcome != "already keyed" || r.FormValue("wallpost") != "0" {
 						t.Error("unexpected fallback video.save")
 					}
-					response(map[string]any{"owner_id": -243774281, "video_id": 7, "upload_url": "http://" + r.Host + "/video"})
+					response(map[string]any{"owner_id": -210012341, "video_id": 7, "upload_url": "http://" + r.Host + "/video"})
 				case "/video":
 					publicationJSON(t, w, map[string]int{"video_id": 7})
 				default:
@@ -611,7 +611,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 			case "ordinary document":
 				media.media.TelegramFileType = domain.MediaTypeDocument
 			case "multiple attachments":
-				media.extra = []*domain.Media{{ID: 57, Status: domain.StatusCompleted, VKAttachmentType: "photo", VKAttachmentID: "-243774281_9"}}
+				media.extra = []*domain.Media{{ID: 57, Status: domain.StatusCompleted, VKAttachmentType: "photo", VKAttachmentID: "-210012341_9"}}
 			}
 			repo := &MockCommentRepository{}
 			repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
@@ -626,7 +626,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 				return &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
 					commentRepo: repo, cfg: &config.Config{}, log: log}
 			}
-			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 243774281, MediaCount: 1 + len(media.extra)}
+			post := domain.Post{ID: 16, TelegramMessageID: 118, VKGroupID: 210012341, MediaCount: 1 + len(media.extra)}
 
 			err := newService().migratePost(t.Context(), &post)
 
@@ -660,12 +660,12 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 				wantID = bareID
 			}
 			if outcome == "multiple attachments" {
-				wantPayloads[0] += ",photo-243774281_9"
+				wantPayloads[0] += ",photo-210012341_9"
 			}
 			if outcome == "gif refusal" || outcome == "contextual" || outcome == "contextual no key" || outcome == "already keyed" {
 				wantCalls = append(wantCalls, "/method/video.save", "/video", "/method/wall.post")
-				wantPayloads = append(wantPayloads, "video-243774281_7")
-				wantID, wantDownloads = "-243774281_7", 1
+				wantPayloads = append(wantPayloads, "video-210012341_7")
+				wantID, wantDownloads = "-210012341_7", 1
 			}
 			if (err == nil) != success || (resumed != nil) != pending || dbState.pending != pending ||
 				dbState.completed != success || media.media.VKAttachmentID != wantID || downloads != wantDownloads ||

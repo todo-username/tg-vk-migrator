@@ -25,20 +25,20 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 	for _, mode := range []string{"exact IDs", "VK photo copies", "foreign photo", "reply visibility", "reply receipt lost", "reply rejected"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				const groupID, postID = 243774281, 583
+				const groupID, postID = 210012341, 683
 				usePhotoCopies := mode == "VK photo copies" || mode == "foreign photo"
-				album := &domain.Comment{ID: 2, TelegramMessageID: 205, TelegramMediaThreadID: 100,
-					TelegramAlbumIDs: []int{205, 206, 207, 208, 209}, TelegramHeader: "Author", Text: "Caption",
-					VKAttachment: "photo1099472842_456244480,photo1099472842_456244481,photo1099472842_456244482,photo1099472842_456244483,video-243774281_456239302"}
-				reply := &domain.Comment{ID: 3, TelegramMessageID: 210, TelegramReplyToID: 207, TelegramMediaThreadID: 100,
-					TelegramAlbumIDs: []int{210, 211, 212, 213, 214}, TelegramHeader: "Other → Author", Text: "Reply",
-					VKAttachment: "photo1099472842_11,video-243774281_43,photo1099472842_12,photo1099472842_13,photo1099472842_14"}
-				nested := &domain.Comment{ID: 4, TelegramMessageID: 215, TelegramReplyToID: 211, TelegramMediaThreadID: 100,
-					TelegramAlbumIDs: []int{215, 216, 217}, TelegramHeader: "Third → Other",
-					VKAttachment: "photo1099472842_21,photo1099472842_22,photo1099472842_23"}
-				later := &domain.Comment{ID: 5, TelegramMessageID: 218, Text: "Later"}
+				album := &domain.Comment{ID: 2, TelegramMessageID: 305, TelegramMediaThreadID: 100,
+					TelegramAlbumIDs: []int{305, 306, 307, 308, 309}, TelegramHeader: "Author", Text: "Caption",
+					VKAttachment: "photo1200123401_450012320,photo1200123401_450012321,photo1200123401_450012322,photo1200123401_450012323,video-210012341_450012312"}
+				reply := &domain.Comment{ID: 3, TelegramMessageID: 310, TelegramReplyToID: 307, TelegramMediaThreadID: 100,
+					TelegramAlbumIDs: []int{310, 311, 312, 313, 314}, TelegramHeader: "Other → Author", Text: "Reply",
+					VKAttachment: "photo1200123401_11,video-210012341_43,photo1200123401_12,photo1200123401_13,photo1200123401_14"}
+				nested := &domain.Comment{ID: 4, TelegramMessageID: 315, TelegramReplyToID: 311, TelegramMediaThreadID: 100,
+					TelegramAlbumIDs: []int{315, 316, 317}, TelegramHeader: "Third → Other",
+					VKAttachment: "photo1200123401_21,photo1200123401_22,photo1200123401_23"}
+				later := &domain.Comment{ID: 5, TelegramMessageID: 318, Text: "Later"}
 				rows := []*domain.Comment{
-					{ID: 1, TelegramMessageID: 204, Status: domain.StatusCompleted, VKCommentIDs: []int64{584}},
+					{ID: 1, TelegramMessageID: 304, Status: domain.StatusCompleted, VKCommentIDs: []int64{684}},
 					album, reply, nested, later,
 				}
 				repo := publicationRepo(t, rows)
@@ -53,15 +53,15 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					text, media string
 				}
 				want := []part{
-					{"586", "", album, 0, "Author\nCaption", "photo1099472842_456244480,photo1099472842_456244481"},
-					{"587", "", album, 1, "Author", "photo1099472842_456244482,photo1099472842_456244483"},
-					{"588", "", album, 2, "Author", "video-243774281_456239302"},
-					{"589", "588", reply, 0, "Other → Author\nReply", "photo1099472842_11,video-243774281_43"},
-					{"590", "588", reply, 1, "Other → Author", "photo1099472842_12,photo1099472842_13"},
-					{"591", "588", reply, 2, "Other → Author", "photo1099472842_14"},
-					{"592", "591", nested, 0, "Third → Other", "photo1099472842_21,photo1099472842_22"},
-					{"593", "591", nested, 1, "Third → Other", "photo1099472842_23"},
-					{"594", "", later, 0, "Later", ""},
+					{"686", "", album, 0, "Author\nCaption", "photo1200123401_450012320,photo1200123401_450012321"},
+					{"687", "", album, 1, "Author", "photo1200123401_450012322,photo1200123401_450012323"},
+					{"688", "", album, 2, "Author", "video-210012341_450012312"},
+					{"689", "688", reply, 0, "Other → Author\nReply", "photo1200123401_11,video-210012341_43"},
+					{"690", "688", reply, 1, "Other → Author", "photo1200123401_12,photo1200123401_13"},
+					{"691", "688", reply, 2, "Other → Author", "photo1200123401_14"},
+					{"692", "691", nested, 0, "Third → Other", "photo1200123401_21,photo1200123401_22"},
+					{"693", "691", nested, 1, "Third → Other", "photo1200123401_23"},
+					{"694", "", later, 0, "Later", ""},
 				}
 
 				photoContent := make(map[string]uint8)
@@ -73,13 +73,13 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 							continue
 						}
 						pixel := uint8(len(copies) + 1)
-						copyID := fmt.Sprintf("-%d_%d", groupID, 457239388+int(pixel))
+						copyID := fmt.Sprintf("-%d_%d", groupID, 450012328+int(pixel))
 						copies[att] = "photo" + copyID
 						photoContent[source], photoContent[copyID] = pixel, pixel
 					}
 				}
 				if mode == "foreign photo" {
-					photoContent["-243774281_457239390"] = 255
+					photoContent["-210012341_450012330"] = 255
 				}
 				published := make(map[string]part)
 				var creates, reads []string
@@ -111,7 +111,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						part := want[len(creates)]
 						guid := commentPublicationGUID(groupID, postID, part.row) + "_" + strconv.Itoa(part.index)
 						for key, expected := range map[string]string{
-							"guid": guid, "owner_id": "-243774281", "post_id": "583", "from_group": "243774281",
+							"guid": guid, "owner_id": "-210012341", "post_id": "683", "from_group": "210012341",
 							"reply_to_comment": part.parent, "message": part.text, "attachments": part.media,
 						} {
 							if got := r.FormValue(key); got != expected {
@@ -120,8 +120,8 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						}
 						rejectReply := mode == "reply rejected" ||
 							(mode == "reply visibility" || mode == "reply receipt lost") && replyRejections == 0
-						if part.id == "589" && rejectReply {
-							if !slices.Contains(reads, "588") || album.Status != domain.StatusCompleted {
+						if part.id == "689" && rejectReply {
+							if !slices.Contains(reads, "688") || album.Status != domain.StatusCompleted {
 								t.Fatal("reply attempted before the last album part was verified and completed")
 							}
 							replyRejections++
@@ -133,7 +133,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						creates = append(creates, part.id)
 						published[part.id] = part
 						id, _ := strconv.Atoi(part.id)
-						if mode == "reply receipt lost" && part.id == "589" {
+						if mode == "reply receipt lost" && part.id == "689" {
 							respond(map[string]int{})
 							return
 						}
@@ -157,12 +157,12 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					case "/method/wall.getComment":
 						id := r.FormValue("comment_id")
 						part, ok := published[id]
-						if !ok || r.FormValue("owner_id") != "-243774281" {
+						if !ok || r.FormValue("owner_id") != "-210012341" {
 							t.Fatalf("unexpected comment lookup %q with owner %q", id, r.FormValue("owner_id"))
 						}
 						reads = append(reads, id)
 						media := part.media
-						if id == "586" && !visible {
+						if id == "686" && !visible {
 							media = ""
 						} else if usePhotoCopies {
 							slots := strings.Split(media, ",")
@@ -185,8 +185,8 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 							"from_id": -groupID, "text": part.text, "attachments": attachments,
 						}}})
 					case "/method/video.get":
-						id := strings.TrimPrefix(r.FormValue("videos"), "-243774281_")
-						if id != "456239302" && id != "43" {
+						id := strings.TrimPrefix(r.FormValue("videos"), "-210012341_")
+						if id != "450012312" && id != "43" {
 							t.Fatalf("unexpected video identity %q", id)
 						}
 						idNumber, _ := strconv.Atoi(id)
@@ -206,8 +206,8 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 
 				err := run()
 
-				if !errors.Is(err, vk.ErrCommentAttachmentsMissing) || !slices.Equal(creates, []string{"586"}) ||
-					!slices.Equal(album.VKCommentIDs, []int64{586}) || album.VKPublicationPending ||
+				if !errors.Is(err, vk.ErrCommentAttachmentsMissing) || !slices.Equal(creates, []string{"686"}) ||
+					!slices.Equal(album.VKCommentIDs, []int64{686}) || album.VKPublicationPending ||
 					album.Status == domain.StatusCompleted || len(reads) < 2 {
 					t.Fatalf("after inconclusive verification: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
 				}
@@ -221,14 +221,14 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						t.Fatal("logged a verified copy for a part with a foreign photo")
 					}
 					if !errors.Is(err, vk.ErrCommentPhotoUnverified) || !strings.Contains(err.Error(), "unexpected attachments") ||
-						!slices.Equal(creates, []string{"586"}) || !slices.Equal(reads, []string{"586"}) ||
+						!slices.Equal(creates, []string{"686"}) || !slices.Equal(reads, []string{"686"}) ||
 						album.Status == domain.StatusCompleted {
 						t.Fatalf("foreign attachment: err=%v creates=%v reads=%v album=%+v", err, creates, reads, album)
 					}
 					return
 				}
 				if mode == "reply rejected" {
-					wantCreates := []string{"586", "587", "588"}
+					wantCreates := []string{"686", "687", "688"}
 					if !errors.Is(err, api.ErrParam) || replyRejections != 4 ||
 						reply.VKPublicationPending || len(reply.VKCommentIDs) != 0 ||
 						reply.Status == domain.StatusCompleted ||
@@ -239,7 +239,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					return
 				}
 				if mode == "reply receipt lost" {
-					wantCreates := []string{"586", "587", "588", "589"}
+					wantCreates := []string{"686", "687", "688", "689"}
 					if err == nil || !strings.Contains(err.Error(), "no published comment ID") ||
 						!reply.VKPublicationPending || len(reply.VKCommentIDs) != 0 ||
 						!slices.Equal(creates, wantCreates) || !slices.Equal(reads, wantCreates[:3]) {
@@ -254,7 +254,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 					}
 					return
 				}
-				wantIDs := []string{"586", "587", "588", "589", "590", "591", "592", "593", "594"}
+				wantIDs := []string{"686", "687", "688", "689", "690", "691", "692", "693", "694"}
 				if err != nil || !slices.Equal(creates, wantIDs) || !slices.Equal(reads, wantIDs) {
 					t.Fatalf("resumed album: err=%v creates=%v reads=%v", err, creates, reads)
 				}
@@ -265,7 +265,7 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 						}
 					}
 				}
-				for i, ids := range [][]int64{{584}, {586, 587, 588}, {589, 590, 591}, {592, 593}, {594}} {
+				for i, ids := range [][]int64{{684}, {686, 687, 688}, {689, 690, 691}, {692, 693}, {694}} {
 					if rows[i].Status != domain.StatusCompleted || rows[i].VKPublicationPending || !slices.Equal(rows[i].VKCommentIDs, ids) {
 						t.Errorf("comment %d: %+v", i, rows[i])
 					}

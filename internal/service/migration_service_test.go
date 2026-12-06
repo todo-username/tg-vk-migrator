@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,12 +129,12 @@ func TestCommentAttachmentFormat(t *testing.T) {
 		expected string
 	}{
 		// Знак ID владельца VK одинаков для постов и комментариев.
-		{"video243774281_456239116", "video243774281_456239116"},
-		{"video-243774281_456239116", "video-243774281_456239116"},
-		{"video--243774281_456239116", "video--243774281_456239116"}, // Некорректные ID отклоняются на границе VK API.
+		{"video210012341_450012311", "video210012341_450012311"},
+		{"video-210012341_450012311", "video-210012341_450012311"},
+		{"video--210012341_450012311", "video--210012341_450012311"}, // Некорректные ID отклоняются на границе VK API.
 
-		{"243774281_456239116", "video243774281_456239116"},
-		{"-243774281_456239116", "video-243774281_456239116"},
+		{"210012341_450012311", "video210012341_450012311"},
+		{"-210012341_450012311", "video-210012341_450012311"},
 
 		{"photo-123_456", "photo-123_456"},
 		{"doc-789_101", "doc-789_101"},
@@ -145,13 +147,13 @@ func TestCommentAttachmentFormat(t *testing.T) {
 }
 
 func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
-	ownerID := int64(-243774281)
-	videoID := int64(456239116)
+	ownerID := int64(-210012341)
+	videoID := int64(450012311)
 	id := fmt.Sprintf("%d_%d", ownerID, videoID)
 
 	attachment := commentAttachmentFormat(id)
 
-	expected := "video-243774281_456239116"
+	expected := "video-210012341_450012311"
 	if attachment != expected {
 		t.Errorf("commentAttachmentFormat(%q) = %q, expected %q", id, attachment, expected)
 	}
@@ -161,379 +163,263 @@ func TestCommentAttachmentFormatWithNegativeOwnerID(t *testing.T) {
 }
 
 func TestCommentAttachmentBatching(t *testing.T) {
-	testCases := []struct {
-		name                  string
-		totalAttachments      int
-		expectedVKComments    int
-		expectedAttachmentMap map[int][]int
+	for _, tc := range []struct {
+		count int
+		want  []string
 	}{
-		{
-			name:               "3 вложения → 2+1",
-			totalAttachments:   3,
-			expectedVKComments: 2,
-			expectedAttachmentMap: map[int][]int{
-				0: {0, 1},
-				1: {2},
-			},
-		},
-		{
-			name:               "5 вложений → 2+2+1",
-			totalAttachments:   5,
-			expectedVKComments: 3,
-			expectedAttachmentMap: map[int][]int{
-				0: {0, 1},
-				1: {2, 3},
-				2: {4},
-			},
-		},
-		{
-			name:               "1 вложение → 1",
-			totalAttachments:   1,
-			expectedVKComments: 1,
-			expectedAttachmentMap: map[int][]int{
-				0: {0},
-			},
-		},
-	}
+		{3, []string{"video-9_10,video-9_11", "video-9_12"}},
+		{5, []string{"video-9_10,video-9_11", "video-9_12,video-9_13", "video-9_14"}},
+		{1, []string{"video-9_10"}},
+	} {
+		t.Run(fmt.Sprint(tc.count), func(t *testing.T) {
+			replies := commentWithVideos(10, tc.count, 0, 100, telegram.CommentAuthor{}, "подпись")
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			attachments := make([]string, tc.totalAttachments)
-			for i := range attachments {
-				attachments[i] = fmt.Sprintf("photo_%d", i)
+			calls := migrateFormattedComments(t, replies)
+
+			if len(calls) != len(tc.want) {
+				t.Fatalf("части комментария: %v, ожидались вложения %v", calls, tc.want)
 			}
-
-			var vkComments []string
-			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
-				end := i + vkMaxAttachmentsPerComment
-				if end > tc.totalAttachments {
-					end = tc.totalAttachments
+			for i, call := range calls {
+				if call.media != tc.want[i] {
+					t.Errorf("часть %d: вложения %q, ожидались %q", i, call.media, tc.want[i])
 				}
-				vkComments = append(vkComments, fmt.Sprintf("comment_%d", len(vkComments)))
-			}
-
-			if len(vkComments) != tc.expectedVKComments {
-				t.Errorf("ожидалось %d VK комментариев, получено %d", tc.expectedVKComments, len(vkComments))
-			}
-
-			vkIdx := 0
-			for i := 0; i < tc.totalAttachments; i += vkMaxAttachmentsPerComment {
-				end := i + vkMaxAttachmentsPerComment
-				if end > tc.totalAttachments {
-					end = tc.totalAttachments
-				}
-				attachmentCount := end - i
-				expectedAttachments := tc.expectedAttachmentMap[vkIdx]
-
-				if len(expectedAttachments) != attachmentCount {
-					t.Errorf("VK комментарий %d: ожидалось %d вложений, получено %d",
-						vkIdx, len(expectedAttachments), attachmentCount)
-				}
-				vkIdx++
 			}
 		})
 	}
 }
 
 func TestCommentBatchingWithRetry(t *testing.T) {
-	totalAttachments := 5
-
-	vkCommentIDs := []int64{100, 101}
-
-	attachmentsPublished := len(vkCommentIDs) * vkMaxAttachmentsPerComment
-
-	attachments := make([]string, totalAttachments)
-	for i := range attachments {
-		attachments[i] = fmt.Sprintf("photo_%d", i)
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, TelegramMediaThreadID: 3, VKAttachment: "photo-9_1,photo-9_2,photo-9_3,photo-9_4,photo-9_5", VKCommentIDs: []int64{100, 101}}
+	var published []string
+	repo := &MockCommentRepository{
+		GetPendingByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+			return []*domain.Comment{comment}, nil
+		},
+		GetAllByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+			return []*domain.Comment{comment}, nil
+		},
+		MarkCompletedFunc: func(_ context.Context, _, _ int64, _ *domain.PostLinkEdit, ids []int64) error {
+			comment.VKCommentIDs = slices.Clone(ids)
+			return nil
+		},
 	}
-
-	startIndex := attachmentsPublished
-
-	var newVKComments []int64
-	var batchesPublished int
-	for i := startIndex; i < totalAttachments; i += vkMaxAttachmentsPerComment {
-		end := i + vkMaxAttachmentsPerComment
-		if end > totalAttachments {
-			end = totalAttachments
-		}
-		newVKComments = append(newVKComments, int64(1000+i))
-		batchesPublished++
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
 	}
+	svc := &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: &MockVKClient{
+		CreateCommentFunc: func(_ context.Context, _, _, _ int64, _, _ string, media ...string) (int64, error) {
+			published = append(published, strings.Join(media, ","))
+			return 102, nil
+		},
+	}}
 
-	if len(newVKComments) != 1 {
-		t.Errorf("ожидалась 1 новая часть при retry, получено %d", len(newVKComments))
-	}
-	if batchesPublished != 1 {
-		t.Errorf("ожидалось 1 публикация batch, получено %d", batchesPublished)
-	}
+	err := svc.migrateComments(t.Context(), &domain.Post{ID: 2, VKGroupID: 9}, 42, false, false)
 
-	totalParts := len(vkCommentIDs) + len(newVKComments)
-	if totalParts != 3 {
-		t.Errorf("ожидалось 3 части в итоге, получено %d", totalParts)
+	if err != nil || !slices.Equal(published, []string{"photo-9_5"}) || !slices.Equal(comment.VKCommentIDs, []int64{100, 101, 102}) {
+		t.Fatalf("повторная публикация: вложения %v, ID %v, ошибка %v", published, comment.VKCommentIDs, err)
 	}
 }
 
 func TestTextOnlyComment(t *testing.T) {
-	totalAttachments := 0
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Text: "только текст"}}}
 
-	vkCommentIDs := make([]int64, 0)
+	calls := migrateFormattedComments(t, replies)
 
-	if totalAttachments == 0 {
-		vkCommentIDs = append(vkCommentIDs, 200)
-	}
-
-	if len(vkCommentIDs) != 1 {
-		t.Errorf("ожидался 1 VK комментарий для текстового комментария, получено %d", len(vkCommentIDs))
+	if len(calls) != 1 || calls[0].text != "только текст" || calls[0].media != "" {
+		t.Fatalf("текстовый комментарий: %v", calls)
 	}
 }
 
 func TestReplyRelationships(t *testing.T) {
-	childAttachments := make([]string, 5)
-	for i := range childAttachments {
-		childAttachments[i] = fmt.Sprintf("photo_%d", i)
+	replies := commentWithVideos(10, 3, 0, 100, telegram.CommentAuthor{Name: "Родитель"}, "исходный комментарий")
+	replies = append(replies, commentWithVideos(20, 5, 11, 200, telegram.CommentAuthor{}, "ответ")...)
+	want := []string{"video-9_10,video-9_11", "video-9_12", "video-9_20,video-9_21", "video-9_22,video-9_23", "video-9_24"}
+	wantReply := []int64{0, 0, 502, 502, 502}
+
+	calls := migrateFormattedComments(t, replies)
+
+	if len(calls) != len(want) {
+		t.Fatalf("порядок публикаций: %v", calls)
 	}
-
-	var vkCommentIDs []int64
-	var replyToVkCommentID int64
-
-	for i := 0; i < len(childAttachments); i += vkMaxAttachmentsPerComment {
-		end := i + vkMaxAttachmentsPerComment
-		if end > len(childAttachments) {
-			end = len(childAttachments)
+	for i, call := range calls {
+		if call.media != want[i] || call.reply != wantReply[i] {
+			t.Errorf("вызов %d: вложения %q, reply=%d, ожидались %q и %d", i, call.media, call.reply, want[i], wantReply[i])
 		}
-
-		if i == 0 {
-			replyToVkCommentID = 999
-		}
-
-		vkCommentIDs = append(vkCommentIDs, int64(3000+len(vkCommentIDs)))
-	}
-
-	if len(vkCommentIDs) != 3 {
-		t.Errorf("ожидалось 3 части для child комментария, получено %d", len(vkCommentIDs))
-	}
-
-	if replyToVkCommentID == 0 {
-		t.Errorf("replyTo должен быть установлен для первой части child комментария")
 	}
 }
 
 func TestProgressSavingDuringBatching(t *testing.T) {
-	totalAttachments := 5
-
-	attachments := make([]string, totalAttachments)
-	for i := range attachments {
-		attachments[i] = fmt.Sprintf("photo_%d", i)
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, TelegramMediaThreadID: 3, VKAttachment: "photo-9_1,photo-9_2,photo-9_3,photo-9_4,photo-9_5"}
+	var nextID int64 = 100
+	var saves [][]int64
+	repo := &MockCommentRepository{
+		GetPendingByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+			return []*domain.Comment{comment}, nil
+		},
+		GetAllByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+			return []*domain.Comment{comment}, nil
+		},
+		SaveVKCommentIDsFunc: func(_ context.Context, _ int64, ids []int64) error {
+			saves = append(saves, slices.Clone(ids))
+			return nil
+		},
 	}
-
-	vkCommentIDs := make([]int64, 0)
-	saves := 0
-
-	for i := 0; i < totalAttachments; i += vkMaxAttachmentsPerComment {
-		end := i + vkMaxAttachmentsPerComment
-		if end > totalAttachments {
-			end = totalAttachments
-		}
-
-		vkCommentIDs = append(vkCommentIDs, int64(4000+len(vkCommentIDs)))
-
-		saves++
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
 	}
+	svc := &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: &MockVKClient{
+		CreateCommentFunc: func(context.Context, int64, int64, int64, string, string, ...string) (int64, error) {
+			if nextID != 100+int64(len(saves)) {
+				t.Fatal("следующая часть опубликована до сохранения ID предыдущей")
+			}
+			nextID++
+			return nextID - 1, nil
+		},
+	}}
+	want := [][]int64{{100}, {100, 101}, {100, 101, 102}}
 
-	if saves != 3 {
-		t.Errorf("ожидалось 3 сохранения прогресса, получено %d", saves)
-	}
+	err := svc.migrateComments(t.Context(), &domain.Post{ID: 2, VKGroupID: 9}, 42, false, false)
 
-	if len(vkCommentIDs) != 3 {
-		t.Errorf("ожидалось 3 VK комментария, получено %d", len(vkCommentIDs))
+	if err != nil || !slices.EqualFunc(saves, want, slices.Equal[[]int64]) {
+		t.Fatalf("сохранённый прогресс: %v, ошибка %v", saves, err)
 	}
 }
 
 func TestFullMigrationScenario(t *testing.T) {
-	commentAttachmentCounts := []int{3, 5, 1, 5}
-	expectedVKComments := []int{2, 3, 1, 3}
-	expectedTotalVKComments := 9
-	expectedTotalAttachments := 14
-
-	var totalVKComments int
-	var totalAttachmentsPublished int
-
-	for i, attachmentsCount := range commentAttachmentCounts {
-		vkComments := 0
-		for j := 0; j < attachmentsCount; j += vkMaxAttachmentsPerComment {
-			vkComments++
-		}
-
-		if vkComments != expectedVKComments[i] {
-			t.Errorf("комментарий %d: ожидалось %d VK комментариев, получено %d", i, expectedVKComments[i], vkComments)
-		}
-
-		totalVKComments += vkComments
-		totalAttachmentsPublished += attachmentsCount
+	replies := commentWithVideos(10, 3, 0, 100, telegram.CommentAuthor{}, "")
+	replies = append(replies, commentWithVideos(20, 5, 0, 200, telegram.CommentAuthor{}, "")...)
+	replies = append(replies, commentWithVideos(30, 1, 0, 0, telegram.CommentAuthor{}, "")...)
+	replies = append(replies, commentWithVideos(40, 5, 0, 400, telegram.CommentAuthor{}, "")...)
+	want := []string{
+		"video-9_10,video-9_11", "video-9_12",
+		"video-9_20,video-9_21", "video-9_22,video-9_23", "video-9_24",
+		"video-9_30",
+		"video-9_40,video-9_41", "video-9_42,video-9_43", "video-9_44",
 	}
 
-	if totalVKComments != expectedTotalVKComments {
-		t.Errorf("ожидалось %d VK комментариев, получено %d", expectedTotalVKComments, totalVKComments)
+	calls := migrateFormattedComments(t, replies)
+
+	if len(calls) != len(want) {
+		t.Fatalf("части комментариев: %v, ожидались вложения %v", calls, want)
 	}
-	if totalAttachmentsPublished != expectedTotalAttachments {
-		t.Errorf("ожидалось %d вложений, получено %d", expectedTotalAttachments, totalAttachmentsPublished)
+	for i, call := range calls {
+		if call.media != want[i] {
+			t.Errorf("часть %d: вложения %q, ожидались %q", i, call.media, want[i])
+		}
 	}
 }
 
 func TestBackfillForceDoesNotDeleteCompleted(t *testing.T) {
-
-	existingVKComments := map[int][]int64{
-		1: {100, 101},
-		2: {200},
-		3: {300, 301, 302},
+	comments := []*domain.Comment{
+		{ID: 1, TelegramMessageID: 10, Status: domain.StatusCompleted, VKCommentIDs: []int64{100, 101}},
+		{ID: 2, TelegramMessageID: 20, Status: domain.StatusCompleted, VKCommentIDs: []int64{200}},
+		{ID: 3, TelegramMessageID: 30, Status: domain.StatusCompleted, VKCommentIDs: []int64{300, 301, 302}},
 	}
+	repo := &MockCommentRepository{
+		GetAllByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+			return comments, nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	client := &MockVKClient{CreateCommentFunc: func(context.Context, int64, int64, int64, string, string, ...string) (int64, error) {
+		t.Fatal("повторная публикация завершённого комментария")
+		return 0, nil
+	}}
+	svc := &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: client}
+	want := [][]int64{{100, 101}, {200}, {300, 301, 302}}
 
-	for tgID, vkIDs := range existingVKComments {
-		if len(vkIDs) == 0 {
-			t.Errorf("Telegram комментарий %d не должен иметь пустых VK комментариев", tgID)
+	err := svc.migrateComments(t.Context(), &domain.Post{ID: 2, VKGroupID: 9}, 42, false, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, comment := range comments {
+		if comment.Status != domain.StatusCompleted || !slices.Equal(comment.VKCommentIDs, want[i]) {
+			t.Errorf("завершённый комментарий изменился: %+v", comment)
 		}
-	}
-
-	totalExisting := 0
-	for _, vkIDs := range existingVKComments {
-		totalExisting += len(vkIDs)
-	}
-
-	if totalExisting != 6 {
-		t.Errorf("ожидалось 6 существующих VK комментариев, получено %d", totalExisting)
 	}
 }
 
 func TestRepairRoundVideoComment(t *testing.T) {
-	existingAttachments := []string{"video-123_456", "photo-789_101"}
-	preparedVideos := []string{"video-243774281_456239116", "clip-111_222"}
-
-	vkMaxAttachments := 2
-	var fullAttachments []string
-	videoIdx := 0
-
-	for _, att := range existingAttachments {
-		if len(fullAttachments) >= vkMaxAttachments {
-			break
-		}
-		if strings.HasPrefix(att, "video") || strings.HasPrefix(att, "clip") {
-			if videoIdx < len(preparedVideos) {
-				fullAttachments = append(fullAttachments, preparedVideos[videoIdx])
-				videoIdx++
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, Text: "подпись", VKCommentIDs: []int64{40}, VKAttachment: "video-9_7,photo-9_8"}
+	repo := &MockCommentRepository{
+		GetPublishedCommentWithAttachmentFunc: func(context.Context, int64, int, string) (*domain.Comment, error) {
+			return comment, nil
+		},
+		SaveRoundVideoRepairFunc: func(_ context.Context, _ *domain.Comment, attachments, _, _ string) error {
+			comment.VKAttachment = attachments
+			return nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	var editedID int64
+	var editedMedia []string
+	svc := &MigrationService{commentRepo: repo, cfg: &config.Config{}, log: nopLogger{}, vkClient: &MockVKClient{
+		PrepareCommentVideosFunc: func(_ context.Context, attachments []string) ([]string, error) {
+			if !slices.Equal(attachments, []string{"video-9_7"}) {
+				t.Fatalf("выбрано неверное видео: %v", attachments)
 			}
-		} else {
-			fullAttachments = append(fullAttachments, att)
-		}
-	}
+			return []string{"clip-9_70"}, nil
+		},
+		EditCommentFunc: func(_ context.Context, _ int64, vkID int64, _ string, attachments ...string) error {
+			editedID, editedMedia = vkID, slices.Clone(attachments)
+			return nil
+		},
+	}}
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{
+		{Type: domain.MediaTypeVideo, Index: 0},
+		{Type: domain.MediaTypePhoto, Index: 1},
+	}}}}
+	want := []string{"clip-9_70", "photo-9_8"}
 
-	for videoIdx < len(preparedVideos) && len(fullAttachments) < vkMaxAttachments {
-		newAtt := preparedVideos[videoIdx]
-		alreadyPresent := false
-		for _, att := range fullAttachments {
-			if att == newAtt {
-				alreadyPresent = true
-				break
-			}
-		}
-		if !alreadyPresent {
-			fullAttachments = append(fullAttachments, newAtt)
-		}
-		videoIdx++
-	}
+	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-	if len(fullAttachments) != 2 {
-		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
-	}
-
-	if !strings.HasPrefix(fullAttachments[0], "video-") && !strings.HasPrefix(fullAttachments[0], "clip-") {
-		t.Errorf("первое вложение должно быть video/clip, получено %q", fullAttachments[0])
-	}
-
-	if !strings.HasPrefix(fullAttachments[1], "photo-") {
-		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
+	if err != nil || editedID != 40 || !slices.Equal(editedMedia, want) || comment.VKAttachment != strings.Join(want, ",") {
+		t.Fatalf("восстановление: ошибка %v, VK ID %d, вложения %v, сохранено %q", err, editedID, editedMedia, comment.VKAttachment)
 	}
 }
 
 func TestRepairCommentAnimations(t *testing.T) {
-	existingAttachments := []string{"video-123_456", "photo-789_101"}
-	newAttachment := "photo-999_888"
-
-	previousType := "video"
-	vkMaxAttachments := 2
-
-	var fullAttachments []string
-	found := false
-
-	for _, att := range existingAttachments {
-		if len(fullAttachments) >= vkMaxAttachments {
-			break
-		}
-		if !found && previousType == "video" && strings.Contains(att, "video") {
-			fullAttachments = append(fullAttachments, newAttachment)
-			found = true
-		} else if !found && previousType == "photo" && strings.Contains(att, "photo") {
-			fullAttachments = append(fullAttachments, newAttachment)
-			found = true
-		} else {
-			fullAttachments = append(fullAttachments, att)
-		}
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, VKAttachment: "video-9_7,photo-9_8", VKCommentIDs: []int64{40}}
+	repo := &MockCommentRepository{
+		CommentMediaUploadFunc: func(context.Context, int64, string) (string, error) { return "photo-9_70", nil },
 	}
+	var edited []string
+	client := &MockVKClient{EditCommentFunc: func(_ context.Context, _, _ int64, _ string, media ...string) error {
+		edited = slices.Clone(media)
+		return nil
+	}}
+	svc := buildRepairService(client, repo, comment)
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
-	if !found {
-		t.Errorf("не найдено вложение для замены")
-	}
+	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-	if len(fullAttachments) != 2 {
-		t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
-	}
-
-	if fullAttachments[0] != newAttachment {
-		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
-	}
-
-	if !strings.HasPrefix(fullAttachments[1], "photo-") {
-		t.Errorf("второе вложение должно быть photo, получено %q", fullAttachments[1])
+	if err != nil || !slices.Equal(edited, []string{"photo-9_70", "photo-9_8"}) {
+		t.Fatalf("вложения после восстановления: %v, ошибка %v", edited, err)
 	}
 }
 
 func TestRepairCommentAnimationsPreserveNonAnimation(t *testing.T) {
-	existingAttachments := []string{"video-123_456", "doc-789_101", "photo-111_222"}
-	newAttachment := "video-243_666"
-
-	previousType := "video"
-	vkMaxAttachments := 2
-	var fullAttachments []string
-	found := false
-
-	for _, att := range existingAttachments {
-		if len(fullAttachments) >= vkMaxAttachments {
-			break
-		}
-		if !found && previousType == "video" && strings.Contains(att, "video") {
-			fullAttachments = append(fullAttachments, newAttachment)
-			found = true
-		} else if !found && previousType == "photo" && strings.Contains(att, "photo") {
-			fullAttachments = append(fullAttachments, newAttachment)
-			found = true
-		} else {
-			fullAttachments = append(fullAttachments, att)
-		}
+	comment := &domain.Comment{ID: 1, TelegramMessageID: 10, VKAttachment: "video-9_7,doc-9_8,photo-9_9", VKCommentIDs: []int64{40, 41}}
+	repo := &MockCommentRepository{
+		CommentMediaUploadFunc: func(context.Context, int64, string) (string, error) { return "video-9_70", nil },
 	}
+	var edits []string
+	client := &MockVKClient{EditCommentFunc: func(_ context.Context, _, _ int64, _ string, media ...string) error {
+		edits = append(edits, strings.Join(media, ","))
+		return nil
+	}}
+	svc := buildRepairService(client, repo, comment)
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
-	if !found {
-		t.Errorf("не найдено вложение для замены")
-	}
+	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-	if len(fullAttachments) != 2 {
-		t.Errorf("ожидалось 2 вложения (limite), получено %d", len(fullAttachments))
-	}
-
-	if fullAttachments[0] != newAttachment {
-		t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
-	}
-
-	if !strings.HasPrefix(fullAttachments[1], "doc-") {
-		t.Errorf("второе вложение должно быть doc, получено %q", fullAttachments[1])
+	if err != nil || !slices.Equal(edits, []string{"video-9_70,doc-9_8", "photo-9_9"}) {
+		t.Fatalf("части после восстановления: %v, ошибка %v", edits, err)
 	}
 }
 
@@ -948,6 +834,7 @@ func (m *MockVKClient) SetChatAvatar(ctx context.Context, chatID int64, image []
 }
 
 type MockCommentRepository struct {
+	CommentMediaUploadFunc                func(context.Context, int64, string) (string, error)
 	SaveAudioOnlyFunc                     func(context.Context, int64, bool) error
 	DBFunc                                func() *sql.DB
 	LockPostFunc                          func(ctx context.Context, postID int64) (repository.CommentRepositoryInterface, func(), error)
@@ -1035,7 +922,10 @@ func (m *MockCommentRepository) CheckCommentMediaUploads(context.Context, int64)
 	return nil
 }
 
-func (m *MockCommentRepository) CommentMediaUpload(context.Context, int64, string) (string, error) {
+func (m *MockCommentRepository) CommentMediaUpload(ctx context.Context, id int64, slot string) (string, error) {
+	if m.CommentMediaUploadFunc != nil {
+		return m.CommentMediaUploadFunc(ctx, id, slot)
+	}
 	return "", nil
 }
 
@@ -1115,277 +1005,112 @@ func (m *MockCommentRepository) SaveRoundVideoRepair(ctx context.Context, commen
 }
 
 func TestRepairCommentAnimationsWithMocks(t *testing.T) {
-
-	t.Run("successful video replacement", func(t *testing.T) {
-		mockVKClient := &MockVKClient{}
-		mockRepo := &MockCommentRepository{}
-
-		newAttachment := "video-999_888"
-
-		existingComment := &domain.Comment{
-			ID:                1,
-			VKCommentID:       100,
-			VKCommentIDs:      []int64{100, 101},
-			VKAttachment:      "video-123_456,photo-789_101",
-			TelegramMessageID: 1000,
-			Text:              "Test comment",
-		}
-
-		mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
-			return existingComment, nil
-		}
-
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
-			return attachments, nil
-		}
-
-		editCallCount := 0
-		mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
-			editCallCount++
-			return nil
-		}
-
-		_ = &MigrationService{
-			vkClient: mockVKClient,
-		}
-
-		_ = &domain.Post{
-			ID:        1,
-			VKGroupID: -123,
-			VKPostID:  456,
-		}
-
-		reply := telegram.Comment{
-			Message: telegram.Message{
-				MessageID: 1000,
-				Text:      "Test comment",
-				Media: []telegram.Media{
-					{
-						Type:  domain.MediaTypeAnimation,
-						Index: 0,
-					},
+	editErr := errors.New("правка комментария отклонена")
+	for _, tc := range []struct {
+		name, original, wantError string
+		ids                       []int64
+		editErr                   error
+		wantEdits                 []string
+		wantSaved                 string
+	}{
+		{"successful video replacement", "video-9_7,photo-9_8", "", []int64{100}, nil, []string{"video-9_70,photo-9_8"}, "video-9_70,photo-9_8"},
+		{"edit comment error handling", "video-9_7,photo-9_8,photo-9_9", "", []int64{200, 201}, editErr, []string{"video-9_70,photo-9_8", "photo-9_9"}, ""},
+		{"inconsistent VK comment IDs", "video-9_7,photo-9_8", "VK comment ID count (3) exceeds parts count (1)", []int64{300, 301, 302}, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			comment := &domain.Comment{ID: 1, TelegramMessageID: 10, VKAttachment: tc.original, VKCommentIDs: tc.ids}
+			var saved string
+			repo := &MockCommentRepository{
+				CommentMediaUploadFunc: func(context.Context, int64, string) (string, error) { return "video-9_70", nil },
+				SaveAttachmentFunc: func(_ context.Context, _ int64, media string) error {
+					saved = media
+					return nil
 				},
-			},
-			Author: telegram.CommentAuthor{Name: "Test User"},
-		}
-
-		existingAttachments := []string{"video-123_456", "photo-789_101"}
-		replyIndex := -1
-		if len(reply.Media) > 0 && reply.Media[0].Index >= 0 && reply.Media[0].Index < len(existingAttachments) {
-			replyIndex = reply.Media[0].Index
-		}
-
-		if replyIndex != 0 {
-			t.Errorf("ожидался replaceIndex=0, получено %d", replyIndex)
-		}
-
-		var fullAttachments []string
-		replaceIndex := replyIndex
-
-		if replaceIndex >= 0 && replaceIndex < len(existingAttachments) {
-			fullAttachments = make([]string, len(existingAttachments))
-			copy(fullAttachments, existingAttachments)
-			fullAttachments[replaceIndex] = newAttachment
-		} else if len(existingAttachments) < 2 {
-			fullAttachments = make([]string, len(existingAttachments))
-			copy(fullAttachments, existingAttachments)
-			fullAttachments = append(fullAttachments, newAttachment)
-		} else {
-			fullAttachments = make([]string, len(existingAttachments))
-			copy(fullAttachments, existingAttachments)
-		}
-
-		if len(fullAttachments) != 2 {
-			t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
-		}
-
-		if fullAttachments[0] != newAttachment {
-			t.Errorf("первое вложение должно быть %q, получено %q", newAttachment, fullAttachments[0])
-		}
-
-		if fullAttachments[1] != "photo-789_101" {
-			t.Errorf("второе вложение должно быть photo-789_101, получено %q", fullAttachments[1])
-		}
-	})
-
-	t.Run("edit comment error handling", func(t *testing.T) {
-		mockVKClient := &MockVKClient{}
-		mockRepo := &MockCommentRepository{}
-
-		existingComment := &domain.Comment{
-			ID:                2,
-			VKCommentID:       200,
-			VKCommentIDs:      []int64{200, 201},
-			VKAttachment:      "video-111_222,photo-333_444",
-			TelegramMessageID: 2000,
-		}
-
-		mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
-			return existingComment, nil
-		}
-
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
-			return attachments, nil
-		}
-
-		editCallCount := 0
-		mockVKClient.EditCommentFunc = func(ctx context.Context, groupID, commentID int64, text string, attachments ...string) error {
-			editCallCount++
-			if editCallCount == 2 {
-				return fmt.Errorf("edit failed")
 			}
-			return nil
-		}
+			var edits []string
+			client := &MockVKClient{EditCommentFunc: func(_ context.Context, _, _ int64, _ string, media ...string) error {
+				edits = append(edits, strings.Join(media, ","))
+				if len(edits) == 2 {
+					return tc.editErr
+				}
+				return nil
+			}}
+			svc := buildRepairService(client, repo, comment)
+			replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Media: []telegram.Media{{Type: domain.MediaTypeAnimation}}}}}
 
-		_ = &MigrationService{
-			vkClient: mockVKClient,
-		}
+			err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-		_ = &domain.Post{
-			ID:        2,
-			VKGroupID: -123,
-			VKPostID:  456,
-		}
-
-		reply := telegram.Comment{
-			Author: telegram.CommentAuthor{Name: "Test User"},
-			Message: telegram.Message{
-				MessageID: 2000,
-				Text:      "Test comment",
-				Media: []telegram.Media{
-					{
-						Type:  domain.MediaTypeAnimation,
-						Index: 0,
-					},
-				},
-			},
-		}
-
-		existingAttachments := []string{"video-111_222", "photo-333_444"}
-		replaceIndex := -1
-		if len(reply.Media) > 0 && reply.Media[0].Index >= 0 && reply.Media[0].Index < len(existingAttachments) {
-			replaceIndex = reply.Media[0].Index
-		}
-
-		var fullAttachments []string
-		newAttachment := "video-999_888"
-
-		if replaceIndex >= 0 && replaceIndex < len(existingAttachments) {
-			fullAttachments = make([]string, len(existingAttachments))
-			copy(fullAttachments, existingAttachments)
-			fullAttachments[replaceIndex] = newAttachment
-		}
-
-		if len(fullAttachments) != 2 {
-			t.Errorf("ожидалось 2 вложения, получено %d", len(fullAttachments))
-		}
-	})
-
-	t.Run("inconsistent VK comment IDs", func(t *testing.T) {
-		existingComment := &domain.Comment{
-			ID:                3,
-			VKCommentID:       300,
-			VKCommentIDs:      []int64{300, 301, 302},
-			VKAttachment:      "video-111_222,photo-333_444",
-			TelegramMessageID: 3000,
-		}
-
-		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "photo-777_666"}, 0, "test_123")
-
-		if len(parts) > len(existingComment.VKCommentIDs) {
-			t.Errorf("количество частей (%d) не должно превышать количество VK comment IDs (%d)", len(parts), len(existingComment.VKCommentIDs))
-		}
-	})
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("ожидалась ошибка %q, получено %v", tc.wantError, err)
+				}
+			} else if !errors.Is(err, tc.editErr) {
+				t.Fatalf("ошибка восстановления: %v, ожидалась %v", err, tc.editErr)
+			}
+			if !slices.Equal(edits, tc.wantEdits) || saved != tc.wantSaved {
+				t.Fatalf("правки %v, сохранено %q, ожидались %v и %q", edits, saved, tc.wantEdits, tc.wantSaved)
+			}
+		})
+	}
 
 	t.Run("error when insufficient VK comment IDs", func(t *testing.T) {
-		mockVKClient := &MockVKClient{}
-		mockRepo := &MockCommentRepository{}
-
-		existingComment := &domain.Comment{
-			ID:                4,
-			VKCommentID:       400,
-			VKCommentIDs:      []int64{400},
-			VKAttachment:      "video-111_222,video-222_333,video-333_444",
-			TelegramMessageID: 4000,
-			Text:              "Test comment",
+		comment := &domain.Comment{ID: 4, VKCommentID: 400, VKCommentIDs: []int64{400}, TelegramMessageID: 4000,
+			VKAttachment: "video-111_222,video-222_333,video-333_444", Text: "подпись"}
+		later := &domain.Comment{ID: 5, TelegramMessageID: 4001, Status: domain.StatusCompleted, VKCommentIDs: []int64{401}}
+		repo := &MockCommentRepository{
+			GetPublishedCommentWithAttachmentFunc: func(context.Context, int64, int, string) (*domain.Comment, error) {
+				return comment, nil
+			},
+			GetAllByPostIDFunc: func(context.Context, int64) ([]*domain.Comment, error) {
+				return []*domain.Comment{comment, later}, nil
+			},
 		}
-
-		mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
-			return existingComment, nil
+		repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+			return repo, func() {}, nil
 		}
-
-		mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
-			return []string{"video-999_888", "video-888_777", "video-777_666"}, nil
+		client := &MockVKClient{
+			CreateCommentFunc: func(context.Context, int64, int64, int64, string, string, ...string) (int64, error) {
+				t.Fatal("недостающая часть опубликована после более позднего комментария")
+				return 0, nil
+			},
+			EditCommentFunc: func(context.Context, int64, int64, string, ...string) error {
+				t.Fatal("исходный комментарий изменён при конфликте хронологии")
+				return nil
+			},
 		}
+		svc := &MigrationService{commentRepo: repo, vkClient: client, log: nopLogger{}, cfg: &config.Config{}}
+		replies := []telegram.Comment{{Message: telegram.Message{MessageID: 4000, Media: []telegram.Media{{Type: domain.MediaTypeVideo}}}}}
 
-		svc := &MigrationService{
-			vkClient: mockVKClient,
-		}
+		err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-		post := &domain.Post{
-			ID:        4,
-			VKGroupID: -123,
-			VKPostID:  456,
-		}
-
-		parts := PlanCommentAttachmentBatches("", "Test", []string{"video-999_888", "video-888_777", "video-777_666"}, 0, "test_456")
-
-		if len(parts) != 2 {
-			t.Errorf("ожидалось 2 части для 3 вложений, получено %d", len(parts))
-		}
-
-		err := svc.RepairRoundVideoComment(context.Background(), mockRepo, post, 4000)
-		if err == nil {
-			t.Errorf("ожидалась ошибка при недостатке VK comment IDs")
-		} else if !strings.Contains(err.Error(), "exceeds VK comment ID count") {
-			t.Errorf("ожидалась ошибка о несоответствии количества частей, получено: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "parts count (2) exceeds VK comment ID count (1)") || !strings.Contains(err.Error(), "chronology") {
+			t.Fatalf("ожидался отказ из-за хронологии при недостатке VK ID, получено %v", err)
 		}
 	})
 }
 
-// Сохранённых ID может оказаться больше, чем частей после нового разбиения вложений.
 func TestRepairRoundVideoCommentMoreVKIDsThanParts(t *testing.T) {
-	mockVKClient := &MockVKClient{}
-	mockRepo := &MockCommentRepository{}
+	comment := &domain.Comment{ID: 1, VKCommentID: 200, VKCommentIDs: []int64{200, 201}, TelegramMessageID: 5000,
+		VKAttachment: "video-111_222", Text: "подпись"}
+	repo := &MockCommentRepository{
+		GetPublishedCommentWithAttachmentFunc: func(context.Context, int64, int, string) (*domain.Comment, error) {
+			return comment, nil
+		},
+	}
+	repo.LockPostFunc = func(context.Context, int64) (repository.CommentRepositoryInterface, func(), error) {
+		return repo, func() {}, nil
+	}
+	client := &MockVKClient{EditCommentFunc: func(context.Context, int64, int64, string, ...string) error {
+		t.Fatal("комментарий изменён при избытке VK ID")
+		return nil
+	}}
+	svc := &MigrationService{commentRepo: repo, vkClient: client, log: nopLogger{}, cfg: &config.Config{}}
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 5000, Media: []telegram.Media{{Type: domain.MediaTypeVideo}}}}}
 
-	// Комментарий с 2 сохранёнными VK comment ID, но с 1 вложением → 1 часть.
-	existingComment := &domain.Comment{
-		ID:                1,
-		VKCommentID:       200,
-		VKCommentIDs:      []int64{200, 201},
-		VKAttachment:      "video-111_222",
-		TelegramMessageID: 5000,
-		Text:              "T",
-	}
-	mockRepo.GetPublishedCommentWithAttachmentFunc = func(ctx context.Context, postID int64, messageID int, attachmentType string) (*domain.Comment, error) {
-		return existingComment, nil
-	}
-	mockVKClient.PrepareCommentVideosFunc = func(ctx context.Context, attachments []string) ([]string, error) {
-		return attachments, nil
-	}
+	err := svc.repairCommentAnimations(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, VKPostID: 42}, 10, replies)
 
-	svc := &MigrationService{vkClient: mockVKClient}
-	post := &domain.Post{ID: 1, VKGroupID: -123, VKPostID: 456}
-
-	var callErr error
-	panicked := false
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				panicked = true
-			}
-		}()
-		callErr = svc.RepairRoundVideoComment(context.Background(), mockRepo, post, 5000)
-	}()
-
-	if panicked {
-		t.Fatalf("repairRoundVideoComment упал в панике вместо возврата ошибки при vkCommentIDs > parts")
-	}
-	if callErr == nil {
-		t.Fatalf("ожидалась ошибка при VK comment ID count (%d) > parts count", len(existingComment.VKCommentIDs))
-	}
-	if !strings.Contains(callErr.Error(), "VK comment ID count (2) exceeds parts count (1)") {
-		t.Errorf("ожидалась ошибка о превышении количества VK comment ID, получено: %v", callErr)
+	if err == nil || !strings.Contains(err.Error(), "VK comment ID count (2) exceeds parts count (1)") {
+		t.Fatalf("ожидался отказ при избытке VK ID, получено %v", err)
 	}
 }
 

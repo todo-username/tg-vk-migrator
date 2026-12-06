@@ -53,6 +53,18 @@ func (s *postMediaState) MarkUploaded(_ context.Context, _ int64, kind, id strin
 	return nil
 }
 
+func postMediaService(file *telegram.DownloadedFile, client VKClient) *MigrationService {
+	return &MigrationService{
+		tgClient: &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
+			return file, nil
+		}},
+		mediaRepo: &postMediaState{media: domain.Media{ID: 1, TelegramMessageID: 10, TelegramFileType: file.Type}},
+		vkClient:  client,
+		cfg:       &config.Config{},
+		log:       nopLogger{},
+	}
+}
+
 func TestProcessMediaStopsAfterLostUploadIDAndRestart(t *testing.T) {
 	state := &postMediaState{
 		media: domain.Media{ID: 1, TelegramMessageID: 10, TelegramFileType: domain.MediaTypePhoto},

@@ -13,7 +13,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/logger"
 )
 
-const auditChannelID = 1975526356
+const auditChannelID = 1800123401
 
 func auditClient(t *testing.T, invoke func(bin.Encoder) (tg.MessagesMessagesClass, error)) *Client {
 	t.Helper()
@@ -36,18 +36,18 @@ func auditClient(t *testing.T, invoke func(bin.Encoder) (tg.MessagesMessagesClas
 
 func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
 	// Сохранённая граница истории находится внутри альбома.
-	const group = 14360258485939818
+	const group = 13000000000000105
 	const caption = "Подпись фотоальбома"
 	var album []tg.MessageClass
-	for id := 5572; id >= 5563; id-- {
+	for id := 6572; id >= 6563; id-- {
 		msg := &tg.Message{ID: id}
 		msg.SetGroupedID(group)
-		if id == 5571 {
+		if id == 6571 {
 			msg.SetMedia(&tg.MessageMediaDocument{Document: &tg.Document{MimeType: "video/mp4", Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeVideo{}}}})
 		} else {
 			msg.SetMedia(&tg.MessageMediaPhoto{Photo: &tg.Photo{ID: int64(id)}})
 		}
-		if id == 5563 {
+		if id == 6563 {
 			msg.Message = caption
 		}
 		album = append(album, msg)
@@ -56,13 +56,13 @@ func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
 	c := auditClient(t, func(request bin.Encoder) (tg.MessagesMessagesClass, error) {
 		req := request.(*tg.MessagesGetHistoryRequest)
 		offsets = append(offsets, req.OffsetID)
-		if req.MinID != 5562 {
-			t.Fatalf("MinID = %d, want 5562", req.MinID)
+		if req.MinID != 6562 {
+			t.Fatalf("MinID = %d, want 6562", req.MinID)
 		}
 		switch req.OffsetID {
 		case 0:
 			return &tg.MessagesChannelMessages{Messages: album[:1]}, nil
-		case 5572:
+		case 6572:
 			return &tg.MessagesChannelMessages{Messages: album[1:]}, nil
 		default:
 			t.Fatalf("unexpected offset %d", req.OffsetID)
@@ -70,17 +70,17 @@ func TestAuditHistoryAlbumAcrossPages(t *testing.T) {
 		}
 	})
 
-	messages, err := c.GetChannelHistory(t.Context(), auditChannelID, 5562)
+	messages, err := c.GetChannelHistory(t.Context(), auditChannelID, 6562)
 
-	if err != nil || len(messages) != 10 || !slices.Equal(offsets, []int{0, 5572}) {
+	if err != nil || len(messages) != 10 || !slices.Equal(offsets, []int{0, 6572}) {
 		t.Fatalf("history: %d messages, offsets %v, error %v", len(messages), offsets, err)
 	}
 	for i, msg := range messages {
 		wantType := "photo"
-		if msg.MessageID == 5571 {
+		if msg.MessageID == 6571 {
 			wantType = "video"
 		}
-		if msg.MessageID != 5563+i || msg.GroupedID != group || len(msg.Media) != 1 || msg.Media[0].Type != wantType {
+		if msg.MessageID != 6563+i || msg.GroupedID != group || len(msg.Media) != 1 || msg.Media[0].Type != wantType {
 			t.Fatalf("history message %d: %+v", i, msg)
 		}
 	}
@@ -102,25 +102,25 @@ func TestAuditCommentThreadsPerMessage(t *testing.T) {
 			for _, input := range req.ID {
 				msg := &tg.Message{ID: input.(*tg.InputMessageID).ID}
 				switch msg.ID {
-				case 719:
-					msg.SetReplies(tg.MessageReplies{Comments: true, Replies: 3, MaxID: 32, ChannelID: 1966750680})
-				case 783:
-					msg.SetReplies(tg.MessageReplies{Comments: true, ChannelID: 1966750680})
+				case 1719:
+					msg.SetReplies(tg.MessageReplies{Comments: true, Replies: 3, MaxID: 132, ChannelID: 1800123402})
+				case 1783:
+					msg.SetReplies(tg.MessageReplies{Comments: true, ChannelID: 1800123402})
 				}
 				rows = append(rows, msg)
 			}
 			return &tg.MessagesChannelMessages{Messages: rows}, nil
 		})
 
-		threads, err := c.GetCommentThreads(t.Context(), auditChannelID, []int{3, 4, 11, 718, 719, 720, 728, 783, 2056, 3884, 3885})
+		threads, err := c.GetCommentThreads(t.Context(), auditChannelID, []int{103, 104, 111, 1718, 1719, 1720, 1728, 1783, 3056, 4884, 4885})
 
 		if lookupErr != nil {
 			if !errors.Is(err, lookupErr) || threads != nil {
 				t.Fatalf("lookup returned %v, %v", threads, err)
 			}
 		} else if err != nil || len(threads) != 2 ||
-			threads[719] != (CommentThread{MessageID: 719, ReplyCount: 3, LastReplyID: 32}) ||
-			threads[783] != (CommentThread{MessageID: 783}) {
+			threads[1719] != (CommentThread{MessageID: 1719, ReplyCount: 3, LastReplyID: 132}) ||
+			threads[1783] != (CommentThread{MessageID: 1783}) {
 			t.Fatalf("threads = %v, error = %v", threads, err)
 		}
 	}
@@ -133,17 +133,17 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 	messages := func(ids ...int) []tg.MessageClass {
 		var rows []tg.MessageClass
 		for _, id := range ids {
-			rows = append(rows, &tg.Message{ID: id, Message: "Комментарий", PeerID: &tg.PeerChannel{ChannelID: 1966750680}})
+			rows = append(rows, &tg.Message{ID: id, Message: "Комментарий", PeerID: &tg.PeerChannel{ChannelID: 1800123402}})
 		}
 		return rows
 	}
-	inexact := &tg.MessagesChannelMessages{Count: 2, Messages: messages(32, 31)}
+	inexact := &tg.MessagesChannelMessages{Count: 2, Messages: messages(132, 131)}
 	inexact.SetInexact(true)
 	fullPageIDs := make([]int, historyBatchSize)
-	wantFull := []int{13}
+	wantFull := []int{113}
 	for i := range fullPageIDs {
-		fullPageIDs[i] = 31 + len(fullPageIDs) - 1 - i
-		wantFull = append(wantFull, 31+i)
+		fullPageIDs[i] = 131 + len(fullPageIDs) - 1 - i
+		wantFull = append(wantFull, 131+i)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -155,30 +155,30 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 		want      []int
 		wantCalls []int
 	}{
-		{name: "recorded thread 719", threadID: 719, first: &tg.MessagesMessages{Messages: messages(32, 31, 13)},
-			want: []int{13, 31, 32}, wantCalls: []int{0, 13}},
-		{name: "short complete page with exact count", threadID: 719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(32, 31, 13)},
-			want: []int{13, 31, 32}, wantCalls: []int{0}},
-		{name: "full complete page with exact count", threadID: 719,
+		{name: "recorded thread 1719", threadID: 1719, first: &tg.MessagesMessages{Messages: messages(132, 131, 113)},
+			want: []int{113, 131, 132}, wantCalls: []int{0, 113}},
+		{name: "short complete page with exact count", threadID: 1719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(132, 131, 113)},
+			want: []int{113, 131, 132}, wantCalls: []int{0}},
+		{name: "full complete page with exact count", threadID: 1719,
 			first: &tg.MessagesChannelMessages{Count: len(fullPageIDs), Messages: messages(fullPageIDs...)},
 			want:  wantFull[1:], wantCalls: []int{0}},
-		{name: "full page followed by an overlapping short page", threadID: 719,
+		{name: "full page followed by an overlapping short page", threadID: 1719,
 			first:  &tg.MessagesChannelMessages{Count: len(wantFull), Messages: messages(fullPageIDs...)},
-			second: &tg.MessagesChannelMessages{Count: len(wantFull), Messages: messages(31, 13)},
-			want:   wantFull, wantCalls: []int{0, 31}},
-		{name: "short nonterminal page with overlap", threadID: 719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(32, 31)},
-			second: &tg.MessagesChannelMessages{Count: 3, Messages: messages(31, 13)}, want: []int{13, 31, 32}, wantCalls: []int{0, 31}},
-		{name: "exact count changes between pages", threadID: 719, first: &tg.MessagesChannelMessages{Count: 4, Messages: messages(32, 31)},
-			second: &tg.MessagesChannelMessages{Count: 3, Messages: messages(13)}, want: []int{13, 31, 32}, wantCalls: []int{0, 31, 13}},
-		{name: "short page with inexact count", threadID: 719, first: inexact,
-			second: &tg.MessagesMessages{Messages: messages(13)}, want: []int{13, 31, 32}, wantCalls: []int{0, 31, 13}},
-		{name: "error after short nonterminal page", threadID: 719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(32, 31)},
-			err: pageErr, wantCalls: []int{0, 31}},
-		{name: "nonadvancing page", threadID: 719, first: &tg.MessagesMessages{Messages: messages(32, 31)},
-			second: &tg.MessagesMessages{Messages: messages(32, 31)}, errText: "did not advance past offset 31", wantCalls: []int{0, 31}},
-		{name: "not modified without a request hash", threadID: 719, first: &tg.MessagesMessagesNotModified{Count: 3},
+			second: &tg.MessagesChannelMessages{Count: len(wantFull), Messages: messages(131, 113)},
+			want:   wantFull, wantCalls: []int{0, 131}},
+		{name: "short nonterminal page with overlap", threadID: 1719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(132, 131)},
+			second: &tg.MessagesChannelMessages{Count: 3, Messages: messages(131, 113)}, want: []int{113, 131, 132}, wantCalls: []int{0, 131}},
+		{name: "exact count changes between pages", threadID: 1719, first: &tg.MessagesChannelMessages{Count: 4, Messages: messages(132, 131)},
+			second: &tg.MessagesChannelMessages{Count: 3, Messages: messages(113)}, want: []int{113, 131, 132}, wantCalls: []int{0, 131, 113}},
+		{name: "short page with inexact count", threadID: 1719, first: inexact,
+			second: &tg.MessagesMessages{Messages: messages(113)}, want: []int{113, 131, 132}, wantCalls: []int{0, 131, 113}},
+		{name: "error after short nonterminal page", threadID: 1719, first: &tg.MessagesChannelMessages{Count: 3, Messages: messages(132, 131)},
+			err: pageErr, wantCalls: []int{0, 131}},
+		{name: "nonadvancing page", threadID: 1719, first: &tg.MessagesMessages{Messages: messages(132, 131)},
+			second: &tg.MessagesMessages{Messages: messages(132, 131)}, errText: "did not advance past offset 131", wantCalls: []int{0, 131}},
+		{name: "not modified without a request hash", threadID: 1719, first: &tg.MessagesMessagesNotModified{Count: 3},
 			errText: "unexpected getReplies response", wantCalls: []int{0}},
-		{name: "empty thread 783", threadID: 783, first: &tg.MessagesMessages{}, wantCalls: []int{0}},
+		{name: "empty thread 1783", threadID: 1783, first: &tg.MessagesMessages{}, wantCalls: []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var offsets []int
@@ -191,12 +191,12 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 				switch req.OffsetID {
 				case 0:
 					return tc.first, nil
-				case 31:
+				case 131:
 					if tc.second == nil && tc.err == nil {
 						t.Fatalf("unexpected second request at offset %d", req.OffsetID)
 					}
 					return tc.second, tc.err
-				case 13:
+				case 113:
 					return &tg.MessagesMessages{}, nil
 				default:
 					t.Fatalf("unexpected offset %d", req.OffsetID)

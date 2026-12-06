@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestAudioUploadTemplates(t *testing.T) {
 			}
 			var mp4 []byte
 			calls := 0
-			svc := &MigrationService{vkClient: &MockVKClient{
+			svc := postMediaService(file, &MockVKClient{
 				UploadDocumentFunc: func(context.Context, int64, []byte, string) (string, string, error) {
 					t.Fatal("audio attempted a document upload")
 					return "", "", nil
@@ -91,10 +92,12 @@ func TestAudioUploadTemplates(t *testing.T) {
 					mp4 = data
 					return "video", "-9_42", nil
 				},
-			}}
-			kind, id, err := svc.uploadMedia(t.Context(), 9, file)
-			if err != nil || kind != "video" || id != "-9_42" || calls != 1 {
-				t.Fatalf("upload = %q %q %v, calls=%d", kind, id, err, calls)
+			})
+
+			got, _, err := svc.processMedia(t.Context(), &domain.Post{ID: 2, VKGroupID: 9, MediaCount: 1})
+
+			if err != nil || !slices.Equal(got, []string{"video-9_42"}) || calls != 1 {
+				t.Fatalf("загрузка: %v, ошибка %v, вызовов %d", got, err, calls)
 			}
 			frame := runAudioTool(t, mp4, "ffmpeg", "-v", "error", "-i", "pipe:0",
 				"-map", "0:v:0", "-frames:v", "1", "-f", "framemd5", "pipe:1")
