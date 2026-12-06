@@ -20,11 +20,7 @@ const commentVideoWait = 90 * time.Second
 
 // PrepareCommentVideos ждёт готовности загруженных видео до commentVideoWait.
 func (c *Client) PrepareCommentVideos(ctx context.Context, attachments []string) ([]string, error) {
-	return c.prepareCommentVideos(ctx, attachments, commentVideoWait)
-}
-
-func (c *Client) prepareCommentVideos(ctx context.Context, attachments []string, timeout time.Duration) ([]string, error) {
-	return c.resolveCommentVideos(ctx, attachments, nil, timeout)
+	return c.resolveCommentVideos(ctx, attachments, nil, commentVideoWait)
 }
 
 // CheckCommentVideos однократно проверяет ожидающие загрузки и сохраняет уже показанные VK

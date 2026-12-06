@@ -22,7 +22,6 @@ func (s *MigrationService) downloadPostMedia(ctx context.Context, post *domain.P
 	file, err := s.tgClient.DownloadMedia(ctx, post.TelegramChannelID, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
 	if err != nil {
 		// Если повторное скачивание исходника не удалось, сохранённый GIF всё ещё можно использовать.
-		// Статус загрузки сохраняется.
 		if media.Status != domain.StatusCompleted {
 			s.mediaRepo.UpdateStatus(ctx, media.ID, domain.StatusFailed, err.Error())
 		}
