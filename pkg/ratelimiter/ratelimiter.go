@@ -7,18 +7,20 @@ import (
 )
 
 type RateLimiter struct {
-	mu       sync.Mutex
-	interval time.Duration
-	next     time.Time
-	done     chan struct{}
-	stop     sync.Once
+	mu           sync.Mutex
+	interval     time.Duration
+	baseInterval time.Duration
+	next         time.Time
+	done         chan struct{}
+	stop         sync.Once
 }
 
 func New(requestsPerSecond int) *RateLimiter {
 	rate := time.Duration(max(1, requestsPerSecond))
+	interval := (time.Second-1)/rate + 1
 	return &RateLimiter{
-		interval: (time.Second-1)/rate + 1,
-		done:     make(chan struct{}),
+		interval: interval, baseInterval: interval,
+		done: make(chan struct{}),
 	}
 }
 
@@ -29,6 +31,13 @@ func (rl *RateLimiter) Pause(duration time.Duration) {
 	if until := time.Now().Add(duration); until.After(rl.next) {
 		rl.next = until
 	}
+}
+
+// SetIntervalMultiplier changes the rate for future grants without shortening a pending pause.
+func (rl *RateLimiter) SetIntervalMultiplier(multiplier int) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	rl.interval = rl.baseInterval * time.Duration(max(1, multiplier))
 }
 
 func (rl *RateLimiter) Wait(ctx context.Context) error {

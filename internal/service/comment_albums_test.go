@@ -104,8 +104,8 @@ func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
 	}
 	svc := &MigrationService{tgClient: &MockTGClient{}, commentRepo: repo}
 	replies := []telegram.Comment{
-		{Message: telegram.Message{MessageID: 81, GroupedID: 200, Text: "подпись", Media: []telegram.Media{{Type: "photo", Spoiler: true}}}, DiscussionID: 42},
-		{Message: telegram.Message{MessageID: 82, GroupedID: 200, Media: []telegram.Media{{Type: "video", Spoiler: true}}}, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 81, GroupedID: 200, Text: "подпись", Media: []telegram.Media{{Type: "photo"}}}, DiscussionID: 42},
+		{Message: telegram.Message{MessageID: 82, GroupedID: 200, Media: []telegram.Media{{Type: "video"}}}, DiscussionID: 42},
 		{Message: telegram.Message{MessageID: 83, GroupedID: 200, Media: []telegram.Media{{Type: "photo"}}}, DiscussionID: 42},
 		{Message: telegram.Message{MessageID: 84, Text: "к фото"}, ReplyToID: 82, DiscussionID: 42},
 		{Message: telegram.Message{MessageID: 85, Text: "к комментарию"}, ReplyToID: 84, DiscussionID: 42},
@@ -118,7 +118,7 @@ func TestCommentAlbumElementContextPreservesCanonicalParent(t *testing.T) {
 	if err != nil || len(stored) != 3 {
 		t.Fatalf("stored = %v, err = %v", stored, err)
 	}
-	if got := stored[0]; got.Text != "Внимание: вложение содержит спойлер.\n\nподпись" ||
+	if got := stored[0]; got.Text != "подпись" ||
 		!slices.Equal(got.TelegramAlbumIDs, []int{81, 82, 83}) {
 		t.Fatalf("spoiler album = %+v", got)
 	}

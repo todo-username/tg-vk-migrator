@@ -332,3 +332,35 @@ func TestMediaTransferFailureRespectsSaveBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentTransferSeparatesHTTP413FromTemporaryFailures(t *testing.T) {
+	for _, tt := range []struct {
+		status   int
+		tooLarge bool
+	}{
+		{http.StatusRequestEntityTooLarge, true}, {http.StatusGatewayTimeout, false},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			// Arrange
+			c := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/method/docs.getWallUploadServer":
+					writeJSON(w, fmt.Sprintf(`{"response":{"upload_url":"http://%s/upload"}}`, r.Host))
+				case "/upload":
+					w.WriteHeader(tt.status)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			})
+
+			// Act
+			_, _, err := c.UploadDocument(t.Context(), 9, []byte("data"), "file.pdf")
+
+			// Assert
+			if !errors.Is(err, ErrUploadBeforeSave) || !errors.Is(err, ErrDocumentTransfer) ||
+				errors.Is(err, ErrDocumentTooLarge) != tt.tooLarge {
+				t.Fatalf("HTTP %d classification: %v", tt.status, err)
+			}
+		})
+	}
+}

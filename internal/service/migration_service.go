@@ -197,6 +197,30 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 		"telegram_channel_id", mapping.TelegramChannelID,
 		"vk_group_id", mapping.VKGroupID)
 
+	// A blocked queue head cannot advance. Defer the next history request
+	// until the transient cooldown expires or the confirmed rejection is resolved.
+	head, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+	if err != nil {
+		return err
+	}
+	if head != nil && head.Status == domain.StatusFailed && !slices.ContainsFunc(s.cfg.ExistingPosts, func(link config.ExistingPost) bool {
+		return link.TelegramChannelID == mapping.TelegramChannelID && link.VKGroupID == mapping.VKGroupID &&
+			link.TelegramMessageID == head.TelegramMessageID
+	}) {
+		if head.RetryAfter != nil && time.Now().Before(*head.RetryAfter) {
+			return &PostError{PostID: head.ID, Err: fmt.Errorf("post retry scheduled for %s: %s", head.RetryAfter.Format(time.RFC3339), head.ErrorMessage)}
+		}
+		if head.VKPostID == 0 {
+			rejected, err := s.postRepo.HasOversizedMedia(ctx, head.ID)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				return &PostError{PostID: head.ID, Err: vk.ErrDocumentTooLarge}
+			}
+		}
+	}
+
 	// Каждый цикл догружаем новые сообщения (при первом запуске — всю историю).
 	if err := s.fetchAndStorePosts(ctx, mapping); err != nil {
 		return fmt.Errorf("failed to fetch posts: %w", err)
@@ -307,9 +331,6 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 			}
 		}
 		post.Text = strings.Join(captions, "\n\n")
-		if mediaHasSpoiler(media) {
-			post.Text = appendReplyContext(mediaSpoilerNotice, post.Text)
-		}
 		post.MediaCount = len(media)
 		if len(media) > 0 {
 			post.MediaType = media[0].Type
@@ -452,7 +473,7 @@ func (s *MigrationService) commentMessageIDs(ctx context.Context, post *domain.P
 		return nil, fmt.Errorf("get album members for post %d: %w", post.ID, err)
 	}
 	for _, item := range media {
-		if item.TelegramMessageID > post.TelegramMessageID {
+		if item.TelegramMessageID > post.TelegramMessageID && !slices.Contains(ids, item.TelegramMessageID) {
 			ids = append(ids, item.TelegramMessageID)
 		}
 	}
@@ -1137,6 +1158,11 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 	audioOnly := len(mediaList) > 0
 
 	for _, media := range mediaList {
+		if media.Status == domain.StatusUploadTooLarge {
+			return nil, false, fmt.Errorf("media %d: %w", media.ID, vk.ErrDocumentTooLarge)
+		}
+	}
+	for _, media := range mediaList {
 		audioOnly = audioOnly && media.TelegramFileType == domain.MediaTypeAudio
 		if media.VKUploadPending {
 			return nil, false, fmt.Errorf("media %d has an %w", media.ID, repository.ErrVKUploadPending)
@@ -1169,6 +1195,11 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 			}
 			return err
 		}); err != nil {
+			if errors.Is(err, vk.ErrDocumentTooLarge) && !errors.Is(err, repository.ErrVKUploadPending) {
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				err = errors.Join(err, s.mediaRepo.UpdateStatus(saveCtx, media.ID, domain.StatusUploadTooLarge, err.Error()))
+				cancel()
+			}
 			return nil, false, fmt.Errorf("upload media %d (%s) to VK: %w", media.ID, media.TelegramFileType, err)
 		}
 		attachments = append(attachments, attachment)
@@ -1192,7 +1223,13 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 		}
 		return upload(ctx, groupID, data, name)
 	}
-	switch vkUploadMediaType(file.Type, file.Data) {
+	kind := vkUploadMediaType(file.Type, file.Data)
+	// Telegram can send MP4 as a file with only a filename attribute.
+	// Keep explicit audio, animation and sticker classifications authoritative.
+	if kind == domain.MediaTypeDocument && file.MimeType == "video/mp4" && http.DetectContentType(file.Data) == "video/mp4" {
+		kind = domain.MediaTypeVideo
+	}
+	switch kind {
 	case domain.MediaTypePhoto:
 		return send(uploadPhoto, file.Data, file.FileName)
 	case domain.MediaTypeVideo:
@@ -1270,6 +1307,9 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 		if comment.Status == domain.StatusCompleted {
 			continue
 		}
+		if comment.Status == domain.StatusUploadTooLarge {
+			return fmt.Errorf("Telegram comment %d: %w", comment.TelegramMessageID, vk.ErrDocumentTooLarge)
+		}
 		if respectCooldown && comment.RetryAfter != nil && time.Now().Before(*comment.RetryAfter) {
 			return fmt.Errorf("Telegram comment %d retry scheduled for %s: %s",
 				comment.TelegramMessageID, comment.RetryAfter.Format(time.RFC3339), comment.ErrorMessage)
@@ -1323,6 +1363,11 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			failure := fmt.Errorf("prepare comment %d: %w", comment.ID, err)
 			if errors.Is(err, repository.ErrVKUploadPending) {
 				return failure
+			}
+			if errors.Is(err, vk.ErrDocumentTooLarge) {
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return errors.Join(failure, repo.MarkUploadTooLarge(saveCtx, comment.ID, failure.Error()))
 			}
 			return errors.Join(failure,
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))

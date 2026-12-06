@@ -388,28 +388,10 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 		return "", "", fmt.Errorf("failed to save video: %w", err)
 	}
 
-	// Only the multipart envelope needs buffering. The video already resides
-	// in memory, so send it directly between the part header and terminator.
-	var envelope bytes.Buffer
-	writer := multipart.NewWriter(&envelope)
-	if _, err := writer.CreateFormFile("video_file", fileName); err != nil {
-		return "", "", fmt.Errorf("failed to create form file: %w", err)
-	}
-	partOffset := envelope.Len()
-	if err := writer.Close(); err != nil {
-		return "", "", fmt.Errorf("finish multipart upload: %w", err)
-	}
-	body := func() io.Reader {
-		frame := envelope.Bytes()
-		return io.MultiReader(bytes.NewReader(frame[:partOffset]), bytes.NewReader(fileBytes), bytes.NewReader(frame[partOffset:]))
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, videoSave.UploadURL, body())
+	req, err := newMediaUploadRequest(ctx, videoSave.UploadURL, "video_file", fileName, "application/octet-stream", fileBytes)
 	if err != nil {
 		return "", "", fmt.Errorf("create VK video transfer request: %w", uploadTransportError(err))
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.ContentLength = int64(envelope.Len()) + int64(len(fileBytes))
-	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body()), nil }
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -443,6 +425,35 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	return attachmentType, attachmentID, nil
 }
 
+// newMediaUploadRequest buffers only the multipart envelope and can replay
+// the same bytes on a method-preserving HTTP redirect.
+func newMediaUploadRequest(ctx context.Context, uploadURL, field, fileName, contentType string, data []byte) (*http.Request, error) {
+	var envelope bytes.Buffer
+	writer := multipart.NewWriter(&envelope)
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", multipart.FileContentDisposition(field, fileName))
+	header.Set("Content-Type", contentType)
+	if _, err := writer.CreatePart(header); err != nil {
+		return nil, err
+	}
+	partOffset := envelope.Len()
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	frame := envelope.Bytes()
+	body := func() io.Reader {
+		return io.MultiReader(bytes.NewReader(frame[:partOffset]), bytes.NewReader(data), bytes.NewReader(frame[partOffset:]))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, body())
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.ContentLength = int64(len(frame)) + int64(len(data))
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body()), nil }
+	return req, nil
+}
+
 func (c *Client) UploadDocument(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 	return c.uploadDocument(ctx, groupID, fileBytes, fileName, false)
 }
@@ -465,11 +476,6 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		return "", "", beforeMediaSave(fmt.Errorf("get VK document upload server: %w", err))
 	}
 
-	// Загружаем файл
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", multipart.FileContentDisposition("file", fileName))
 	isGIF := strings.HasSuffix(strings.ToLower(fileName), ".gif")
 	contentType := "application/octet-stream"
 	if strings.HasSuffix(strings.ToLower(fileName), ".mp3") {
@@ -479,25 +485,11 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 	} else if isGIF {
 		contentType = "image/gif"
 	}
-	header.Set("Content-Type", contentType)
-	part, err := writer.CreatePart(header)
-	if err != nil {
-		return "", "", fmt.Errorf("failed to create form file: %w", err)
-	}
-
-	if _, err := part.Write(fileBytes); err != nil {
-		return "", "", fmt.Errorf("failed to copy file: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return "", "", fmt.Errorf("finish multipart upload: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadServer.UploadURL, body)
+	req, err := newMediaUploadRequest(ctx, uploadServer.UploadURL, "file", fileName, contentType, fileBytes)
 	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil ||
 		(req.URL.Scheme != "https" && req.URL.Scheme != "http") {
 		return "", "", beforeMediaSave(errors.New("VK returned an invalid document upload URL"))
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	// net/http changes POST to GET on 301, 302 and 303. Keep multipart POSTs
 	// on method-preserving redirects and handle other redirects as transfer failures.
@@ -523,6 +515,8 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 	if resp.StatusCode != http.StatusOK {
 		statusErr := fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode)
 		switch resp.StatusCode {
+		case http.StatusRequestEntityTooLarge:
+			return "", "", documentTransferFailure(ErrDocumentTooLarge)
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusProxyAuthRequired:
 			return "", "", beforeMediaSave(statusErr)
 		default:

@@ -262,6 +262,14 @@ func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg 
 	return err
 }
 
+// HasOversizedMedia checks for a confirmed size refusal without touching upload reservations.
+func (r *PostRepository) HasOversizedMedia(ctx context.Context, postID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM media WHERE post_id = $1 AND status = $2)`,
+		postID, domain.StatusUploadTooLarge).Scan(&exists)
+	return exists, err
+}
+
 func (r *PostRepository) MarkUploadBlocked(ctx context.Context, postID int64, reason string) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE posts SET status = 'failed', error_message = $2 WHERE id = $1 AND status = 'processing'`, postID, reason)

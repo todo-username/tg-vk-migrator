@@ -85,11 +85,12 @@ type Poll struct {
 }
 
 const (
-	StatusPending    = "pending"
-	StatusProcessing = "processing"
-	StatusCompleted  = "completed"
-	StatusFailed     = "failed"
-	StatusSkipped    = "skipped" // в посте нет контента, который можно перенести в VK
+	StatusUploadTooLarge = "upload_too_large" // confirmed VK document rejection, before saving
+	StatusPending        = "pending"
+	StatusProcessing     = "processing"
+	StatusCompleted      = "completed"
+	StatusFailed         = "failed"
+	StatusSkipped        = "skipped" // в посте нет контента, который можно перенести в VK
 )
 
 const (

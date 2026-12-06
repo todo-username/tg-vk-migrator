@@ -21,6 +21,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
@@ -131,7 +132,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 					data := testPhotoJPEG(t, len(photos)+1, 4)
 					photos[id], photoIDs[string(data)] = data, id
 				}
-				msg.Media = []telegram.Media{{MessageID: id, Type: kind, Spoiler: id == 5 || id == 9}}
+				msg.Media = []telegram.Media{{MessageID: id, Type: kind}}
 				attachments = append(attachments, fmt.Sprintf("%s-98765_%d", kind, id))
 			}
 			history = append(history, msg)
@@ -259,8 +260,6 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			i := publications
 			post, wantCaption := tests[i], tests[i].caption
 			switch post.id {
-			case 4:
-				wantCaption = "Внимание: вложение содержит спойлер.\n\n" + wantCaption
 			case 718:
 				wantCaption = "Викторина из Telegram перенесена как обычный опрос."
 			case 719:
@@ -374,4 +373,28 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 		t.Fatalf("publications %d, uploads %d, comments %v, threads %v, checkpoints %v",
 			publications, uploads, commentPublications, threadsRead, historyOffsets)
 	}
+
+	t.Run("persisted rejection blocks the queue before Telegram history", func(t *testing.T) {
+		// Arrange
+		svc := newService(openDB())
+		blocked := &domain.Post{TelegramChannelID: mapping.TelegramChannelID, VKGroupID: mapping.VKGroupID,
+			TelegramMessageID: 5573, CreatedAt: time.Unix(5573, 0), Status: domain.StatusFailed, MediaCount: 1}
+		if err := svc.postRepo.CreateWithMedia(ctx, blocked, []*domain.Media{{
+			TelegramFileID: "test:5573", TelegramMessageID: 5573, TelegramFileType: domain.MediaTypeDocument,
+			Status: domain.StatusUploadTooLarge,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		before := len(historyOffsets)
+
+		// Act
+		err := newService(openDB()).MigrateChannel(ctx, mapping)
+
+		// Assert
+		var postErr *PostError
+		if !errors.Is(err, vk.ErrDocumentTooLarge) || !errors.As(err, &postErr) ||
+			postErr.PostID != blocked.ID || len(historyOffsets) != before || publications != len(tests) {
+			t.Fatalf("blocked queue error=%v, history calls=%d, wall publications=%d", err, len(historyOffsets), publications)
+		}
+	})
 }

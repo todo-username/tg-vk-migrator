@@ -19,7 +19,7 @@ func TestTelegramTextSpoilerKeepsTheExactFragment(t *testing.T) {
 	got := convertMessage(message)
 
 	// Assert
-	if want := "🎬 [Спойлер: тайна] и [Спойлер: слово] 😀"; got.Text != want || len(got.Media) != 0 {
+	if want := "🎬 тайна и слово 😀"; got.Text != want || len(got.Media) != 0 {
 		t.Fatalf("message = %+v, want text %q and no emoji attachment", got, want)
 	}
 }
@@ -37,7 +37,7 @@ func TestRichTextSpoilerAndPlainFormatting(t *testing.T) {
 	got := renderRichText(text)
 
 	// Assert
-	if want := "H2[Спойлер: секрет]😀"; got != want {
+	if want := "H2секрет😀"; got != want {
 		t.Fatalf("rich text = %q, want %q", got, want)
 	}
 }
@@ -78,7 +78,7 @@ func TestConvertMessageKeepsSpoilerMediaAsAttachments(t *testing.T) {
 			got := convertMessage(source)
 
 			// Assert
-			if got.Text != "Подпись" || len(got.Media) != 1 || got.Media[0] != (Media{MessageID: 23, Type: tc.kind, Spoiler: true}) {
+			if got.Text != "Подпись" || len(got.Media) != 1 || got.Media[0] != (Media{MessageID: 23, Type: tc.kind}) {
 				t.Fatalf("spoiler attachment = %+v", got)
 			}
 		})

@@ -72,7 +72,6 @@ type Media struct {
 	MessageID int
 	Index     int    // 0 for ordinary media; rich blocks use a one-based position.
 	Type      string // photo, video, audio, document
-	Spoiler   bool
 }
 
 type Poll struct {
@@ -255,18 +254,69 @@ func (c *Client) call(ctx context.Context, fn func(api *tg.Client) error) error 
 
 func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) telegram.MiddlewareFunc {
 	return func(next tg.Invoker) telegram.InvokeFunc {
+		type rpcStats struct {
+			requests, floodWaits int
+			waitTotal            time.Duration
+		}
+		var mu sync.Mutex
+		stats := make(map[string]rpcStats)
+		total := rpcStats{}
+		multiplier, recentWaits, successes := 1, 0, 0
+		const recoverySuccesses = 32
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			var method string
+			if schema, ok := input.(interface{ TypeName() string }); ok {
+				method = schema.TypeName()
+			} else {
+				method = fmt.Sprintf("%T", input)
+			}
 			for {
 				if err := limiter.Wait(ctx); err != nil {
 					return err
 				}
+				mu.Lock()
+				current := stats[method]
+				current.requests++
+				stats[method] = current
+				total.requests++
+				mu.Unlock()
+
 				err := next.Invoke(ctx, input, output)
 				delay, limited := tgerr.AsFloodWait(err)
+				if limited {
+					limiter.Pause(delay)
+				}
+				mu.Lock()
+				current = stats[method]
+				if limited {
+					current.floodWaits++
+					current.waitTotal += delay
+					stats[method] = current
+					total.floodWaits++
+					total.waitTotal += delay
+					recentWaits++
+					successes = 0
+					if recentWaits > 1 && multiplier < 4 {
+						multiplier *= 2
+						limiter.SetIntervalMultiplier(multiplier)
+					}
+				} else if err == nil && recentWaits > 0 {
+					successes++
+					if successes == recoverySuccesses {
+						multiplier, recentWaits, successes = 1, 0, 0
+						limiter.SetIntervalMultiplier(multiplier)
+					}
+				}
+				session := total
+				rateFactor := multiplier
+				mu.Unlock()
 				if !limited {
 					return err
 				}
-				limiter.Pause(delay + time.Second)
-				log.Warn("Telegram FLOOD_WAIT", "duration", delay)
+				log.Warn("Telegram FLOOD_WAIT", "method", method, "duration", delay,
+					"requests", current.requests, "flood_waits", current.floodWaits, "wait_total", current.waitTotal.String(),
+					"session_requests", session.requests, "session_flood_waits", session.floodWaits,
+					"session_wait_total", session.waitTotal.String(), "interval_multiplier", rateFactor)
 			}
 		}
 	}
@@ -693,11 +743,11 @@ func convertMessage(m *tg.Message) Message {
 	switch media := m.Media.(type) {
 	case *tg.MessageMediaPhoto:
 		if _, ok := media.Photo.(*tg.Photo); ok {
-			message.Media = append(message.Media, Media{MessageID: m.ID, Type: "photo", Spoiler: media.Spoiler})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Type: "photo"})
 		}
 	case *tg.MessageMediaDocument:
 		if doc, ok := media.Document.(*tg.Document); ok {
-			message.Media = append(message.Media, Media{MessageID: m.ID, Type: documentType(doc), Spoiler: media.Spoiler})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Type: documentType(doc)})
 		}
 	case *tg.MessageMediaWebPage:
 		if page, ok := media.Webpage.(*tg.WebPage); ok {
@@ -741,7 +791,7 @@ func convertMessage(m *tg.Message) Message {
 			} else if media, ok := attachment.telegramMedia(rich).(*tg.MessageMediaDocument); ok {
 				kind = documentType(media.Document.(*tg.Document))
 			}
-			message.Media = append(message.Media, Media{MessageID: m.ID, Index: i + 1, Type: kind, Spoiler: attachment.spoiler})
+			message.Media = append(message.Media, Media{MessageID: m.ID, Index: i + 1, Type: kind})
 		}
 	}
 

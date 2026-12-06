@@ -2567,3 +2567,5 @@ func (m *MockTGClient) GetDiscussionAlbum(ctx context.Context, channelID int64, 
 	}
 	return telegram.DiscussionAlbum{}, nil
 }
+
+func (m *MockCommentRepository) MarkUploadTooLarge(context.Context, int64, string) error { return nil }

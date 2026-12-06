@@ -43,6 +43,7 @@ type CommentRepositoryInterface interface {
 	SaveAttachment(ctx context.Context, commentID int64, attachment string) error
 	MarkCompleted(ctx context.Context, commentID, vkCommentID int64, edit *domain.PostLinkEdit, vkCommentIDs []int64) error
 	MarkFailed(ctx context.Context, commentID int64, errorMsg string, retryAfter *time.Time) error
+	MarkUploadTooLarge(ctx context.Context, commentID int64, reason string) error
 	ExistingAlbumComment(ctx context.Context, postID int64, memberIDs []int) (canonical int, split bool, err error)
 	GetPendingByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
 	GetAllByPostID(ctx context.Context, postID int64) ([]*domain.Comment, error)
@@ -475,6 +476,12 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
 		SELECT post_id, $1, $3::jsonb FROM published WHERE $3::jsonb IS NOT NULL
 		ON CONFLICT (post_id, vk_comment_id) DO NOTHING`, vkCommentID, commentID, data)
+	return err
+}
+
+func (r *CommentRepository) MarkUploadTooLarge(ctx context.Context, commentID int64, reason string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE comments SET status = $2, error_message = $3 WHERE id = $1`,
+		commentID, domain.StatusUploadTooLarge, reason)
 	return err
 }
 
