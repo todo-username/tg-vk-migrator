@@ -23,11 +23,7 @@ type storyRepository interface {
 }
 
 func (s *MigrationService) SyncStories(ctx context.Context, mapping domain.ChannelMapping) error {
-	stories, err := s.tgClient.ActiveStories(ctx, mapping.TelegramChannelID)
-	if err != nil {
-		return err
-	}
-	var result error
+	stories, result := s.tgClient.StoryIDs(ctx, mapping.TelegramChannelID)
 	for _, storyID := range stories {
 		if ctx.Err() != nil {
 			break
@@ -59,12 +55,10 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 		}
 	}()
 
-	file, expiresAt, err := s.tgClient.DownloadStory(ctx, channelID, storyID, s.cfg.MaxFileSizeBytes())
+	file, _, err := s.tgClient.DownloadStory(ctx, channelID, storyID, s.cfg.MaxFileSizeBytes())
 	if err != nil {
 		return 0, err
 	}
-	ctx, stopAtExpiry := context.WithDeadline(ctx, expiresAt)
-	defer stopAtExpiry()
 	if uploadResult == "" {
 		data, err := prepareStoryMedia(ctx, file.Type == domain.MediaTypeVideo, file.Data)
 		if err != nil {

@@ -78,6 +78,7 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		tick = ticker.C
 	}
 	observed := make(map[string]object.VideoVideo)
+	lastSeen := make(map[string]object.VideoVideo)
 	var checkErr error
 	for len(pending) > 0 && waitCtx.Err() == nil {
 		ids := make([]string, 0, len(pending))
@@ -85,7 +86,7 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
-		// Клип, исчезнувший из последнего ответа, нельзя предложить к публикации.
+		// Диагностика отражает последний ответ, даже если VK временно пропустил клип.
 		clear(observed)
 		response, err := c.api.VideoGet(api.Params{"videos": strings.Join(ids, ",")}.WithContext(waitCtx))
 		if err != nil && waitCtx.Err() == nil {
@@ -98,6 +99,7 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 		for _, video := range response.Items {
 			identity := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
 			observed[identity] = video
+			lastSeen[identity] = video
 			// Поле Player необязательно. Сверяем ID и ждём, только если VK сообщает об обработке или не
 			// возвращает объект.
 			for requested, id := range pending {
@@ -151,7 +153,7 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 	}
 	if len(pending) > 0 {
 		for _, id := range pending {
-			item := observed[id]
+			item := lastSeen[id]
 			if item.Type != "short_video" || item.Processing != 1 {
 				return updated, ErrCommentVideosProcessing
 			}

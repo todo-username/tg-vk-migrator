@@ -653,7 +653,7 @@ func (m *MockTGClient) ChannelHasUsername(channelID int64, username string) bool
 	return false
 }
 
-func (m *MockTGClient) ActiveStories(ctx context.Context, channelID int64) ([]int, error) {
+func (m *MockTGClient) StoryIDs(ctx context.Context, channelID int64) ([]int, error) {
 	return nil, nil
 }
 

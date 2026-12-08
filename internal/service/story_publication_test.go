@@ -17,7 +17,7 @@ type storyDownload struct {
 }
 
 func (storyDownload) DownloadStory(context.Context, int64, int, int64) (*telegram.DownloadedFile, time.Time, error) {
-	return &telegram.DownloadedFile{}, time.Now().Add(time.Hour), nil
+	return &telegram.DownloadedFile{}, time.Unix(1, 0), nil
 }
 
 type storyPublicationState struct {
@@ -45,7 +45,7 @@ func (s *storyPublicationState) ScheduleRetry(context.Context, int64, int64, int
 	return nil
 }
 
-func TestMigrateStoryDoesNotRepublishAfterLosingVKID(t *testing.T) {
+func TestMigrateExpiredStoryDoesNotRepublishAfterLosingVKID(t *testing.T) {
 	state := &storyPublicationState{}
 	publishes := 0
 	client := &MockVKClient{

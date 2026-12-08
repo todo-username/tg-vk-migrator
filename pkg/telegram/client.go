@@ -47,6 +47,8 @@ type Client struct {
 
 	channelsMu sync.Mutex
 	channels   map[int64]*channelInfo
+	storiesMu  sync.Mutex
+	stories    map[int64]*storyCatalog
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup

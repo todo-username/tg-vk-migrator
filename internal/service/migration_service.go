@@ -141,7 +141,7 @@ type TelegramDownloader interface {
 	ChatAvatar(ctx context.Context, chatID int64) (*telegram.Avatar, error)
 	ChannelHasUsername(channelID int64, username string) bool
 	ChannelUsername(channelID int64) string
-	ActiveStories(ctx context.Context, channelID int64) ([]int, error)
+	StoryIDs(ctx context.Context, channelID int64) ([]int, error)
 	DownloadStory(ctx context.Context, channelID int64, storyID int, maxFileSize int64) (*telegram.DownloadedFile, time.Time, error)
 }
 

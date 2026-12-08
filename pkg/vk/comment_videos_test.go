@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/telegram-vk-migrator/pkg/logger"
+	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 )
 
 func TestCheckCommentVideosPreservesKeyAndMatchesReturnedID(t *testing.T) {
@@ -95,5 +99,41 @@ func TestCheckCommentVideosHandlesIncompleteResponseAndProcessing(t *testing.T) 
 	want := []string{"video-20_30_recovered", "video-20_31_key", "photo-20_7", "video-20_32"}
 	if calls != 2 || err != nil || !slices.Equal(ready, want) {
 		t.Fatalf("second check: calls=%d ready=%v err=%v", calls, ready, err)
+	}
+}
+
+func TestPrepareCommentVideosUsesLastIdentifiedClipOnTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+		want  error
+	}{
+		{"клип временно пропал", `{"owner_id":-20,"id":30,"type":"short_video","processing":1}`, ErrCommentShortVideosWaitExpired},
+		{"обычное видео временно пропало", `{"owner_id":-20,"id":30,"type":"video","processing":1}`, ErrCommentVideosProcessing},
+		{"чужой клип", `{"owner_id":-21,"id":30,"type":"short_video","processing":1}`, ErrCommentVideosProcessing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := NewClient(StaticToken("fixture"), ratelimiter.New(100), logger.NewLogger())
+				calls := 0
+				client.api.Client.Transport = photoTestTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					response := httptest.NewRecorder()
+					items := ""
+					if calls == 1 {
+						items = tc.first
+					}
+					writeJSON(response, `{"response":{"items":[`+items+`]}}`)
+					return response.Result(), nil
+				})
+				attachments := []string{"video-20_30_fixture"}
+
+				got, err := client.resolveCommentVideos(t.Context(), attachments, nil, 5*time.Second)
+
+				if err != tc.want || !slices.Equal(got, attachments) || calls != 3 {
+					t.Fatalf("вложения %v, ошибка %v вместо %v, запросов %d", got, err, tc.want, calls)
+				}
+			})
+		})
 	}
 }
