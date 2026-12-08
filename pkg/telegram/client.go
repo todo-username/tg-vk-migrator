@@ -87,11 +87,12 @@ type Poll struct {
 }
 
 type DownloadedFile struct {
-	Type     string
-	Data     []byte
-	FileName string
-	MimeType string
-	Audio    AudioMetadata
+	Type       string
+	Data       []byte
+	FileName   string
+	MimeType   string
+	Audio      AudioMetadata
+	RoundVideo bool
 }
 
 type AudioMetadata struct {
@@ -1052,6 +1053,12 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		file.Type = documentType(doc)
 		file.MimeType = doc.MimeType
 		file.FileName = documentFileName(doc, messageID)
+		for _, attribute := range doc.Attributes {
+			if video, ok := attribute.(*tg.DocumentAttributeVideo); ok && video.RoundMessage {
+				file.RoundVideo = true
+				break
+			}
+		}
 		if file.Type == "audio" {
 			file.Audio = documentAudioMetadata(doc, msg.PostAuthor)
 		}

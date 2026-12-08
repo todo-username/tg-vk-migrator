@@ -23,6 +23,7 @@ func isolateLoadEnvironment(t *testing.T) {
 		"VK_CHAT_MAPPINGS":       "",
 		"TELEGRAM_RATE_LIMIT":    "",
 		"VK_RATE_LIMIT":          "",
+		"VK_AUTO_WALL_CLEANUP":   "",
 		"BATCH_SIZE":             "",
 		"RETRY_MAX_ATTEMPTS":     "",
 		"RETRY_INITIAL_DELAY":    "",
@@ -149,5 +150,21 @@ func TestLoadDatabaseURL(t *testing.T) {
 				t.Fatal("DATABASE_URL в конфигурации отличается от значения окружения")
 			}
 		})
+	}
+}
+
+func TestLoadAutoWallCleanupRequiresOptIn(t *testing.T) {
+	isolateLoadEnvironment(t)
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"invalid", false}, {"true", true}} {
+		t.Setenv("VK_AUTO_WALL_CLEANUP", tc.value)
+
+		cfg, err := Load()
+
+		if err != nil || cfg.VKAutoWallCleanup != tc.want {
+			t.Fatalf("VK_AUTO_WALL_CLEANUP=%q: конфигурация %v, ошибка %v", tc.value, err == nil, err)
+		}
 	}
 }

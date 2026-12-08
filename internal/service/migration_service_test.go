@@ -950,6 +950,10 @@ func (m *MockCommentRepository) CancelCommentMediaUpload(context.Context, int64,
 	return nil
 }
 
+func (m *MockCommentRepository) SaveCommentRoundVideoReservation(ctx context.Context, commentID int64, slot, video string) error {
+	return m.SaveCommentVideoReservation(ctx, commentID, slot, video)
+}
+
 func (m *MockCommentRepository) SaveCommentVideoReservation(context.Context, int64, string, string) error {
 	return nil
 }

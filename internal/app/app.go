@@ -189,6 +189,11 @@ func (a *App) Start(ctx context.Context) error {
 		}, func(err error) {
 			a.log.Warn("Failed to synchronize post links", "telegram_channel_id", channelID, "vk_group_id", groupID, "error", err)
 		})
+		a.startWorker(workerCtx, 30*time.Second, func() error {
+			return a.migrationService.SyncAutoWall(workerCtx, mapping)
+		}, func(err error) {
+			a.log.Warn("Failed to reconcile VK auto wall posts", "vk_group_id", groupID, "error", err)
+		})
 		a.log.Info("Started workers for channel", "telegram_channel_id", channelID, "vk_group_id", groupID)
 	}
 	a.startWorker(workerCtx, 5*time.Minute, func() error {

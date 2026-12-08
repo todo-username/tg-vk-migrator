@@ -184,6 +184,15 @@ func RunMigrations(db *sql.DB) error {
 		)`,
 		`ALTER TABLE avatars ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS vk_video_reservation TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS comment_auto_wall (
+			comment_id BIGINT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+			video TEXT NOT NULL,
+			reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+			wall_id BIGINT NOT NULL DEFAULT 0,
+			state TEXT NOT NULL DEFAULT 'watching',
+			snapshot TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (comment_id, video)
+		)`,
 	}
 
 	for i, migration := range migrations {

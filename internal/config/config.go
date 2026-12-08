@@ -24,6 +24,7 @@ type Config struct {
 
 	TelegramRateLimit int // запросов в секунду
 	VKRateLimit       int // запросов в секунду
+	VKAutoWallCleanup bool
 
 	BatchSize         int
 	RetryMaxAttempts  int
@@ -42,6 +43,7 @@ type ExistingPost struct {
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 
+	autoWallCleanup, _ := strconv.ParseBool(os.Getenv("VK_AUTO_WALL_CLEANUP"))
 	cfg := &Config{
 		TelegramSessionFile: os.Getenv("TELEGRAM_SESSION_FILE"),
 		TelegramAPIID:       getEnvAsInt("TELEGRAM_API_ID", 0),
@@ -51,6 +53,7 @@ func Load() (*Config, error) {
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		TelegramRateLimit:   getEnvAsInt("TELEGRAM_RATE_LIMIT", 25),
 		VKRateLimit:         getEnvAsInt("VK_RATE_LIMIT", 3),
+		VKAutoWallCleanup:   autoWallCleanup,
 		BatchSize:           getEnvAsInt("BATCH_SIZE", 100),
 		RetryMaxAttempts:    getEnvAsInt("RETRY_MAX_ATTEMPTS", 5),
 		RetryInitialDelay:   getEnvAsInt("RETRY_INITIAL_DELAY", 1),

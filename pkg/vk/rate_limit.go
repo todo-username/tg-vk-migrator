@@ -1,6 +1,7 @@
 package vk
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -18,6 +19,10 @@ func (e *httpRateLimitError) Error() string { return "VK returned HTTP 429" }
 
 func (t rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
+	if err == nil && req.Context().Value(noWallDeleteRedirect{}) != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, errors.New("unexpected VK wall.delete redirect")
+	}
 	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
 		return resp, err
 	}

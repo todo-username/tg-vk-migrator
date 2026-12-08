@@ -152,6 +152,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			}
 		}
 
+		if method == "wall.delete" {
+			return resp, err
+		}
 		if once, _ := ctx.Value(singleCommentPublicationKey{}).(bool); method == "wall.createComment" && once {
 			return resp, err
 		}

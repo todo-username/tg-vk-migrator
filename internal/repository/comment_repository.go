@@ -35,6 +35,7 @@ type CommentRepositoryInterface interface {
 	BeginCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	CancelCommentMediaUpload(ctx context.Context, commentID int64, slot string) error
 	SaveCommentVideoReservation(ctx context.Context, commentID int64, slot, video string) error
+	SaveCommentRoundVideoReservation(ctx context.Context, commentID int64, slot, video string) error
 	SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error
 	SaveCommentPhotoUpload(ctx context.Context, commentID int64, slot, attachment string, receipt domain.CommentPhotoReceipt) error
 	CommentPhotoReceipts(ctx context.Context, commentID int64) (map[string]domain.CommentPhotoReceipt, error)
@@ -259,6 +260,21 @@ func (r *CommentRepository) SaveCommentVideoReservation(ctx context.Context, com
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb
 		   OR vk_media_uploads->$2::text = jsonb_build_object('video', $3::text))`, commentID, slot, video)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for comment %d media %s", commentID, slot))
+}
+
+func (r *CommentRepository) SaveCommentRoundVideoReservation(ctx context.Context, commentID int64, slot, video string) error {
+	result, err := r.db.ExecContext(ctx, `
+		WITH reserved AS (
+			UPDATE comments SET vk_media_uploads = vk_media_uploads ||
+			    jsonb_build_object($2::text, jsonb_build_object('video', $3::text))
+			WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb
+			   OR vk_media_uploads->$2::text = jsonb_build_object('video', $3::text))
+			RETURNING id
+		)
+		INSERT INTO comment_auto_wall (comment_id, video)
+		SELECT id, $3 FROM reserved
+		ON CONFLICT (comment_id, video) DO UPDATE SET video = EXCLUDED.video`, commentID, slot, video)
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK round video reservation for comment %d media %s", commentID, slot))
 }
 
 func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error {

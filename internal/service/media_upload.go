@@ -101,6 +101,9 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 		return "", err
 	}
 	ctx = s.withVideoReservation(ctx, func(ctx context.Context, video string) error {
+		if file.RoundVideo {
+			return repo.SaveCommentRoundVideoReservation(ctx, commentID, slot, video)
+		}
 		return repo.SaveCommentVideoReservation(ctx, commentID, slot, video)
 	})
 	var receipt domain.CommentPhotoReceipt
