@@ -82,7 +82,7 @@ func TestMigratePollHTTP(t *testing.T) {
 		saved           bool
 		want            []string
 	}{
-		{name: "quiz without text", quiz: true, want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
+		{name: "quiz without text", quiz: true, wantText: "Опрос", want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},
 		{name: "quiz with original caption", quiz: true, text: "  Выберите ответ.  ", wantText: "  Выберите ответ.  ",
 			anonymous: true, disableRevoting: true, endDate: 2100000000,
 			want: []string{"polls.create", "polls.getById", "wall.post", "wall.getById"}},

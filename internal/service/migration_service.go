@@ -960,7 +960,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if audioOnly && post.Poll == nil && len(post.ReplyTargets) == 0 {
 		sourceText = ""
 	}
-	if post.Poll != nil && !post.Poll.Quiz && strings.TrimSpace(sourceText) == "" {
+	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
 		sourceText = "Опрос"
 	}
 	replyContext := s.postReplyContext(ctx, mapping, post)
