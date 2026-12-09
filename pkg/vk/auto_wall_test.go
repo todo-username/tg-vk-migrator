@@ -39,3 +39,54 @@ func TestDeleteAutoWallPostDoesNotRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyAutoWallVideo(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reply   string
+		wantErr bool
+	}{
+		{
+			name:  "available clip",
+			reply: `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video"}]}}`,
+		},
+		{
+			name:    "processing clip",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","processing":1}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "restricted clip",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","can_play":0}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "deleted clip",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","restriction":{"can_play":0}}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing clip",
+			reply:   `{"response":{"items":[]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "wrong video",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":480,"type":"short_video"}]}}`,
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.reply))
+			})
+
+			err := client.VerifyAutoWallVideo(t.Context(), 9, 479, "-9_479")
+
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}

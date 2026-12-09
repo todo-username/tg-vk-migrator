@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/SevereCloud/vksdk/v3/object"
@@ -35,17 +34,45 @@ func (c *Client) ReadAutoWallPost(ctx context.Context, groupID, postID int64) (*
 }
 
 func (c *Client) VerifyAutoWallVideo(ctx context.Context, groupID, videoID int64, ref string) error {
-	res, err := c.api.VideoGet(api.Params{"videos": ref}.WithContext(ctx))
+	var res struct {
+		Items []struct {
+			OwnerID                  int64               `json:"owner_id"`
+			ID                       int64               `json:"id"`
+			Type                     string              `json:"type"`
+			Processing               int                 `json:"processing"`
+			ContentRestricted        int                 `json:"content_restricted"`
+			ContentRestrictedMessage string              `json:"content_restricted_message"`
+			CanPlay                  *object.BaseBoolInt `json:"can_play"`
+			Restriction              *struct {
+				CanPlay *object.BaseBoolInt `json:"can_play"`
+			} `json:"restriction"`
+		} `json:"items"`
+	}
+
+	err := c.api.RequestUnmarshal("video.get", &res, api.Params{
+		"videos":   ref,
+		"extended": false,
+	}.WithContext(ctx))
 	if err != nil {
 		return err
 	}
+
 	if len(res.Items) == 1 {
 		video := res.Items[0]
-		if int64(video.OwnerID) == -groupID && int64(video.ID) == videoID && video.Type == "short_video" &&
-			video.Processing == 0 && (strings.TrimSpace(video.Player) != "" || video.Files != (object.VideoVideoFiles{})) {
+
+		if video.OwnerID == -groupID &&
+			video.ID == videoID &&
+			video.Type == "short_video" &&
+			video.Processing == 0 &&
+			video.ContentRestricted == 0 &&
+			video.ContentRestrictedMessage == "" &&
+			(video.CanPlay == nil || bool(*video.CanPlay)) &&
+			(video.Restriction == nil ||
+				(video.Restriction.CanPlay != nil && bool(*video.Restriction.CanPlay))) {
 			return nil
 		}
 	}
+
 	return errors.New("VK did not confirm availability of the exact clip")
 }
 
