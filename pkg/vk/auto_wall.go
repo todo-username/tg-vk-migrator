@@ -63,7 +63,7 @@ func (c *Client) VerifyAutoWallVideo(ctx context.Context, groupID, videoID int64
 		if video.OwnerID == -groupID &&
 			video.ID == videoID &&
 			video.Type == "short_video" &&
-			video.Processing == 0 &&
+			(video.Processing == 0 || video.Processing == 1) &&
 			video.ContentRestricted == 0 &&
 			video.ContentRestrictedMessage == "" &&
 			(video.CanPlay == nil || bool(*video.CanPlay)) &&

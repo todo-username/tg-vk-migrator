@@ -53,7 +53,7 @@ func TestVerifyAutoWallVideo(t *testing.T) {
 		{
 			name:    "processing clip",
 			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","processing":1}]}}`,
-			wantErr: true,
+			wantErr: false,
 		},
 		{
 			name:    "restricted clip",
@@ -73,6 +73,16 @@ func TestVerifyAutoWallVideo(t *testing.T) {
 		{
 			name:    "wrong video",
 			reply:   `{"response":{"items":[{"owner_id":-9,"id":480,"type":"short_video"}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "processing restricted clip",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","processing":1,"can_play":0}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "unknown processing state",
+			reply:   `{"response":{"items":[{"owner_id":-9,"id":479,"type":"short_video","processing":2}]}}`,
 			wantErr: true,
 		},
 	} {
