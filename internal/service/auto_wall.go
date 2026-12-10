@@ -30,6 +30,26 @@ func (s *MigrationService) SyncAutoWall(ctx context.Context, mapping domain.Chan
 	}
 	group := mapping.VKGroupID
 	cleanup := s.cfg.VKAutoWallCleanup
+	if pair := s.cfg.VKAutoWallPair; pair != "" {
+		parts := strings.Split(pair, ":")
+		if len(parts) != 4 {
+			return errors.New("VK_AUTO_WALL_PAIR requires media_id:telegram_message_id:vk_post_id:extra_vk_post_id")
+		}
+		var ids [4]int64
+		for i, part := range parts {
+			id, err := strconv.ParseInt(part, 10, 64)
+			if err != nil || id <= 0 {
+				return errors.New("invalid VK_AUTO_WALL_PAIR identifier")
+			}
+			ids[i] = id
+		}
+		if ids[2] == ids[3] {
+			return errors.New("VK_AUTO_WALL_PAIR must identify distinct wall posts")
+		}
+		if err := s.postRepo.RegisterAutoWallPair(ctx, mapping, ids[0], ids[1], ids[2], ids[3]); err != nil {
+			return err
+		}
+	}
 	videos, err := s.postRepo.AutoWallVideos(ctx, mapping, cleanup)
 	if err != nil {
 		return err
@@ -49,7 +69,7 @@ func (s *MigrationService) SyncAutoWall(ctx context.Context, mapping domain.Chan
 		if err != nil || id <= 0 {
 			continue
 		}
-		if v.State == "watching" || cleanup && v.State == "seen" {
+		if !v.Manual && (v.State == "watching" || cleanup && v.State == "seen") {
 			if !wallRead {
 				wallRead = true
 				wall, err = client.RecentAutoWallPosts(ctx, group)
@@ -61,12 +81,25 @@ func (s *MigrationService) SyncAutoWall(ctx context.Context, mapping domain.Chan
 			}
 		}
 		if v.State == "watching" {
+			if v.Manual {
+				post, err := client.ReadAutoWallPost(ctx, group, v.WallID)
+				if err != nil {
+					result = errors.Join(result, err)
+					continue
+				}
+				if post == nil || !eligibleAutoWall(*post, group, id, v) {
+					result = errors.Join(result, s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", ""))
+					continue
+				}
+				result = errors.Join(result, s.detectAutoWall(ctx, group, id, v, []object.WallWallpost{*post}))
+				continue
+			}
 			result = errors.Join(result, s.detectAutoWall(ctx, group, id, v, wall))
 			// Повторное чтение рабочего состояния на следующем проходе.
 			continue
 		}
 		if cleanup {
-			if v.State == "seen" {
+			if v.State == "seen" && !v.Manual {
 				match, unique := autoWallMatch(v, group, id, wall)
 				if !unique || match == nil || int64(match.ID) != v.WallID || !autoWallCovered(v, wall) {
 					result = errors.Join(result, s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", ""))
@@ -106,7 +139,8 @@ func eligibleAutoWall(post object.WallWallpost, group, id int64, v repository.Au
 func autoWallMatch(v repository.AutoWallVideo, group, id int64, wall []object.WallWallpost) (*object.WallWallpost, bool) {
 	var match *object.WallWallpost
 	for _, post := range wall {
-		if !autoWallTime(v, post) || !autoWallHasVideo(post, group, id) {
+		if v.MediaID != 0 && (int64(post.ID) == v.ParentID || post.PostSource.Type != "vk") ||
+			!autoWallTime(v, post) || !autoWallHasVideo(post, group, id) {
 			continue
 		}
 		if match != nil {
@@ -157,7 +191,7 @@ func (s *MigrationService) detectAutoWall(ctx context.Context, group, id int64, 
 }
 
 func (s *MigrationService) cleanAutoWall(ctx context.Context, client autoWallClient, group, id int64, v repository.AutoWallVideo) error {
-	if !v.Completed || len(v.VKCommentIDs) == 0 || v.ParentID <= 0 || v.WallID <= 0 {
+	if !v.Completed || v.MediaID == 0 && len(v.VKCommentIDs) == 0 || v.ParentID <= 0 || v.WallID <= 0 {
 		return nil
 	}
 	_, unlock, err := s.commentRepo.LockPost(ctx, v.PostID)
@@ -165,13 +199,26 @@ func (s *MigrationService) cleanAutoWall(ctx context.Context, client autoWallCli
 		return err
 	}
 	defer unlock()
+	verifyVideo := client.VerifyAutoWallVideo
+	snapshotTarget := func(_ time.Time) (string, error) {
+		return client.SnapshotAutoWallComment(ctx, group, v.ParentID, id, v.VKCommentIDs)
+	}
+	if v.MediaID != 0 {
+		postClient, ok := client.(interface {
+			VerifyAutoWallPostVideo(context.Context, int64, int64, string) error
+			SnapshotAutoWallPost(context.Context, int64, int64, int64, time.Time) (string, error)
+		})
+		if !ok {
+			return nil
+		}
+		verifyVideo = postClient.VerifyAutoWallPostVideo
+		snapshotTarget = func(after time.Time) (string, error) {
+			return postClient.SnapshotAutoWallPost(ctx, group, v.ParentID, id, after)
+		}
+	}
 	snapshot := v.Snapshot
 	if v.State == "seen" {
-		if err := client.VerifyAutoWallVideo(ctx, group, id, v.Video); err != nil {
-			return err
-		}
-		snapshot, err = client.SnapshotAutoWallComment(ctx, group, v.ParentID, id, v.VKCommentIDs)
-		if err != nil || snapshot == "" {
+		if err := verifyVideo(ctx, group, id, v.Video); err != nil {
 			return err
 		}
 		post, err := client.ReadAutoWallPost(ctx, group, v.WallID)
@@ -180,6 +227,19 @@ func (s *MigrationService) cleanAutoWall(ctx context.Context, client autoWallCli
 		}
 		if post == nil || !eligibleAutoWall(*post, group, id, v) {
 			return s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", snapshot)
+		}
+		snapshot, err = snapshotTarget(time.Unix(int64(post.Date), 0))
+		if err != nil || snapshot == "" {
+			return err
+		}
+		if v.MediaID != 0 {
+			fresh, err := client.ReadAutoWallPost(ctx, group, v.WallID)
+			if err != nil {
+				return err
+			}
+			if fresh == nil || fresh.Date != post.Date || !eligibleAutoWall(*fresh, group, id, v) {
+				return s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", snapshot)
+			}
 		}
 		mapped, err := s.postRepo.HasWallMapping(ctx, group, v.WallID)
 		if err != nil {
@@ -211,8 +271,8 @@ func (s *MigrationService) cleanAutoWall(ctx context.Context, client autoWallCli
 		return errors.Join(fmt.Errorf("VK auto wall deletion not confirmed for post %d", v.WallID),
 			s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", snapshot))
 	}
-	videoErr := client.VerifyAutoWallVideo(ctx, group, id, v.Video)
-	after, commentErr := client.SnapshotAutoWallComment(ctx, group, v.ParentID, id, v.VKCommentIDs)
+	videoErr := verifyVideo(ctx, group, id, v.Video)
+	after, commentErr := snapshotTarget(time.Time{})
 	if videoErr != nil || commentErr != nil || after != snapshot {
 		return errors.Join(fmt.Errorf("VK auto wall cleanup integrity not confirmed for post %d", v.WallID),
 			videoErr, commentErr, s.postRepo.SetAutoWallState(ctx, v, v.WallID, "blocked", snapshot))

@@ -99,8 +99,13 @@ func (r *MediaRepository) BeginMediaUpload(ctx context.Context, mediaID int64, p
 
 func (r *MediaRepository) SaveMediaVideoReservation(ctx context.Context, mediaID int64, video string) error {
 	result, err := r.db.ExecContext(ctx, `
-		UPDATE media SET vk_video_reservation = $2
-		WHERE id = $1 AND vk_upload_pending AND vk_video_reservation IN ('', $2)`, mediaID, video)
+		WITH reserved AS (
+			UPDATE media SET vk_video_reservation = $2
+			WHERE id = $1 AND vk_upload_pending AND vk_video_reservation IN ('', $2)
+			RETURNING id
+		)
+		INSERT INTO media_auto_wall (media_id, video) SELECT id, $2 FROM reserved
+		ON CONFLICT (media_id, video) DO UPDATE SET video = EXCLUDED.video`, mediaID, video)
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for media %d", mediaID))
 }
 

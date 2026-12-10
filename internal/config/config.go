@@ -25,6 +25,7 @@ type Config struct {
 	TelegramRateLimit int // запросов в секунду
 	VKRateLimit       int // запросов в секунду
 	VKAutoWallCleanup bool
+	VKAutoWallPair    string
 
 	BatchSize         int
 	RetryMaxAttempts  int
@@ -54,6 +55,7 @@ func Load() (*Config, error) {
 		TelegramRateLimit:   getEnvAsInt("TELEGRAM_RATE_LIMIT", 25),
 		VKRateLimit:         getEnvAsInt("VK_RATE_LIMIT", 3),
 		VKAutoWallCleanup:   autoWallCleanup,
+		VKAutoWallPair:      os.Getenv("VK_AUTO_WALL_PAIR"),
 		BatchSize:           getEnvAsInt("BATCH_SIZE", 100),
 		RetryMaxAttempts:    getEnvAsInt("RETRY_MAX_ATTEMPTS", 5),
 		RetryInitialDelay:   getEnvAsInt("RETRY_INITIAL_DELAY", 1),

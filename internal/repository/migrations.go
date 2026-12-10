@@ -193,6 +193,16 @@ func RunMigrations(db *sql.DB) error {
 			snapshot TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (comment_id, video)
 		)`,
+		`CREATE TABLE IF NOT EXISTS media_auto_wall (
+			media_id BIGINT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+			video TEXT NOT NULL,
+			reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+			wall_id BIGINT NOT NULL DEFAULT 0,
+			state TEXT NOT NULL DEFAULT 'watching',
+			snapshot TEXT NOT NULL DEFAULT '',
+			manual BOOLEAN NOT NULL DEFAULT FALSE,
+			PRIMARY KEY (media_id, video)
+		)`,
 	}
 
 	for i, migration := range migrations {
