@@ -107,12 +107,15 @@ func NewClient(sessionStorage session.Storage, apiID int, apiHash string, rateLi
 	if apiID == 0 || apiHash == "" {
 		return nil, errors.New("telegram api_id and api_hash are required")
 	}
+
 	if sessionStorage == nil {
 		return nil, errors.New("session storage is required")
 	}
+
 	if rateLimiter == nil {
 		return nil, errors.New("rate limiter is required")
 	}
+
 	if log == nil {
 		return nil, errors.New("logger is required")
 	}
@@ -145,15 +148,19 @@ func CheckSessionFile(path string) error {
 	if os.IsNotExist(err) {
 		return fmt.Errorf("session file %s not found: run ./create_session first", path)
 	}
+
 	if err != nil {
 		return fmt.Errorf("session file %s: %w", path, err)
 	}
+
 	if info.IsDir() {
 		return fmt.Errorf("session file %s is a directory (probably created by docker volume mount); remove it and run ./create_session", path)
 	}
+
 	if info.Size() == 0 {
 		return fmt.Errorf("session file %s is empty: run ./create_session first", path)
 	}
+
 	return nil
 }
 
@@ -179,6 +186,7 @@ func (c *Client) run(ctx context.Context) {
 			if err != nil {
 				return fmt.Errorf("auth status: %w", err)
 			}
+
 			if !status.Authorized || status.User == nil {
 				return ErrNotAuthorized
 			}
@@ -189,12 +197,14 @@ func (c *Client) run(ctx context.Context) {
 
 			c.setState(c.mtproto.API(), nil)
 			<-ctx.Done()
+
 			return ctx.Err()
 		})
 
 		if ctx.Err() != nil {
 			return
 		}
+
 		if err == nil {
 			err = errors.New("MTProto connection closed")
 		}
@@ -224,18 +234,22 @@ func (c *Client) getAPI(ctx context.Context) (*tg.Client, error) {
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+
 	if c.api == nil {
 		if c.lastErr != nil {
 			return nil, fmt.Errorf("MTProto client is not connected: %w", c.lastErr)
 		}
+
 		return nil, errors.New("MTProto client is not connected")
 	}
+
 	return c.api, nil
 }
 
 // WaitReady ждёт подключения и возвращает ошибку, если авторизоваться не удалось.
 func (c *Client) WaitReady(ctx context.Context) error {
 	_, err := c.getAPI(ctx)
+
 	return err
 }
 
@@ -251,6 +265,7 @@ func (c *Client) call(ctx context.Context, fn func(api *tg.Client) error) error 
 	if err != nil {
 		return err
 	}
+
 	return fn(api)
 }
 
@@ -265,6 +280,7 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 		total := rpcStats{}
 		multiplier, recentWaits, successes := 1, 0, 0
 		const recoverySuccesses = 32
+
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
 			var method string
 			if schema, ok := input.(interface{ TypeName() string }); ok {
@@ -272,10 +288,12 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 			} else {
 				method = fmt.Sprintf("%T", input)
 			}
+
 			for {
 				if err := limiter.Wait(ctx); err != nil {
 					return err
 				}
+
 				mu.Lock()
 				current := stats[method]
 				current.requests++
@@ -288,6 +306,7 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 				if limited {
 					limiter.Pause(delay)
 				}
+
 				mu.Lock()
 				current = stats[method]
 				if limited {
@@ -298,6 +317,7 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 					total.waitTotal += delay
 					recentWaits++
 					successes = 0
+
 					if recentWaits > 1 && multiplier < 4 {
 						multiplier *= 2
 						limiter.SetIntervalMultiplier(multiplier)
@@ -309,12 +329,15 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 						limiter.SetIntervalMultiplier(multiplier)
 					}
 				}
+
 				session := total
 				rateFactor := multiplier
 				mu.Unlock()
+
 				if !limited {
 					return err
 				}
+
 				log.Warn("Telegram FLOOD_WAIT", "method", method, "duration", delay,
 					"requests", current.requests, "flood_waits", current.floodWaits, "wait_total", current.waitTotal.String(),
 					"session_requests", session.requests, "session_flood_waits", session.floodWaits,
@@ -330,9 +353,11 @@ func RawChannelID(channelID int64) int64 {
 	if channelID <= -prefix {
 		return -channelID - prefix
 	}
+
 	if channelID < 0 {
 		return -channelID
 	}
+
 	return channelID
 }
 
@@ -359,11 +384,13 @@ func (c *Client) ResolveChannel(ctx context.Context, channelID int64) (*tg.Input
 		if err := c.loadDialogs(ctx, folder); err != nil {
 			return nil, err
 		}
+
 		if ch, ok := c.channels[rawID]; ok {
 			c.log.Info("Telegram channel resolved",
 				"channel_id", channelID,
 				"title", ch.title,
 				"username", ch.username)
+
 			return ch.input, nil
 		}
 	}
@@ -378,6 +405,7 @@ func (c *Client) loadDialogs(ctx context.Context, folder int) error {
 	if err != nil {
 		return err
 	}
+
 	q := dialogs.NewQueryBuilder(api).GetDialogs().BatchSize(100)
 	if folder >= 0 {
 		q = q.FolderID(folder)
@@ -390,6 +418,7 @@ func (c *Client) loadDialogs(ctx context.Context, folder int) error {
 		if !ok {
 			continue
 		}
+
 		info := &channelInfo{
 			input: &tg.InputChannel{ChannelID: peer.ChannelID, AccessHash: peer.AccessHash},
 		}
@@ -399,9 +428,11 @@ func (c *Client) loadDialogs(ctx context.Context, folder int) error {
 		}
 		c.channels[peer.ChannelID] = info
 	}
+
 	if err := iter.Err(); err != nil {
 		return fmt.Errorf("failed to iterate dialogs: %w", err)
 	}
+
 	return nil
 }
 
@@ -414,17 +445,20 @@ func (c *Client) describeChannels() string {
 	for id := range c.channels {
 		ids = append(ids, id)
 	}
+
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
 	parts := make([]string, 0, len(ids))
 	for _, id := range ids {
 		ch := c.channels[id]
 		desc := fmt.Sprintf("%d %q", -1_000_000_000_000-id, ch.title)
+
 		if ch.username != "" {
 			desc += " @" + ch.username
 		}
 		parts = append(parts, desc)
 	}
+
 	return strings.Join(parts, "; ")
 }
 
@@ -439,6 +473,7 @@ func (c *Client) GetChannelHistory(ctx context.Context, channelID int64, minID i
 	if err != nil {
 		return nil, err
 	}
+
 	peer := inputPeer(ch)
 
 	c.log.Info("Fetching channel history via MTProto",
@@ -457,6 +492,7 @@ func (c *Client) GetChannelHistory(ctx context.Context, channelID int64, minID i
 				Limit:    historyBatchSize,
 				MinID:    minID,
 			})
+
 			return err
 		})
 		if err != nil {
@@ -490,6 +526,7 @@ func (c *Client) GetChannelHistory(ctx context.Context, channelID int64, minID i
 	}
 
 	sort.Slice(all, func(i, j int) bool { return all[i].MessageID < all[j].MessageID })
+
 	return all, nil
 }
 
@@ -525,10 +562,12 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		if err != nil {
 			return nil, err
 		}
+
 		modified, ok := page.AsModified()
 		if !ok {
 			return nil, fmt.Errorf("unexpected getReplies response for message %d: %T", messageID, page)
 		}
+
 		raw := modified.GetMessages()
 		if len(raw) == 0 {
 			break
@@ -538,15 +577,18 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		if title := authors.channels[ch.ChannelID].Name; title != "" {
 			channelTitle = title
 		}
+
 		lowest := 0
 		for _, mc := range raw {
 			id := mc.GetID()
 			if id <= 0 || (offsetID != 0 && id >= offsetID) {
 				continue
 			}
+
 			if lowest == 0 || id < lowest {
 				lowest = id
 			}
+
 			rowsRead++
 			if reply, ok := convertComment(mc, ch.ChannelID, authors); ok {
 				result = append(result, reply)
@@ -556,6 +598,7 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		if lowest == 0 {
 			return nil, fmt.Errorf("getReplies for message %d did not advance past offset %d", messageID, offsetID)
 		}
+
 		// Если точный счётчик хотя бы одной страницы не совпал, читаем до пустой страницы.
 		counted, ok := page.(interface {
 			GetCount() int
@@ -569,16 +612,20 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		case counted.GetCount() != exactTotal:
 			exactTotal = 0
 		}
+
 		if exactTotal > 0 && rowsRead == exactTotal {
 			break
 		}
+
 		offsetID = lowest
 	}
 
 	for i := range result {
 		result[i].ChannelTitle = channelTitle
 	}
+
 	sort.Slice(result, func(i, j int) bool { return result[i].MessageID < result[j].MessageID })
+
 	return result, nil
 }
 
@@ -589,11 +636,13 @@ func (c *Client) getReplies(ctx context.Context, peer tg.InputPeerClass, message
 		resp, err = api.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
 			Peer: peer, MsgID: messageID, OffsetID: offsetID, Limit: limit,
 		})
+
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get replies for message %d: %w", messageID, err)
 	}
+
 	return resp, nil
 }
 
@@ -615,6 +664,7 @@ func commentAuthors(page tg.ModifiedMessagesMessages) commentAuthorProfiles {
 			}
 		}
 	}
+
 	for _, raw := range page.GetChats() {
 		if channel, ok := raw.(*tg.Channel); ok {
 			authors.channels[channel.ID] = CommentAuthor{
@@ -622,6 +672,7 @@ func commentAuthors(page tg.ModifiedMessagesMessages) commentAuthorProfiles {
 			}
 		}
 	}
+
 	return authors
 }
 
@@ -629,11 +680,13 @@ func activeUsername(primary string, aliases []tg.Username) string {
 	if primary != "" {
 		return primary
 	}
+
 	for _, alias := range aliases {
 		if alias.Active {
 			return alias.Username
 		}
 	}
+
 	return ""
 }
 
@@ -652,6 +705,7 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 	if discussion != nil {
 		reply.DiscussionID = discussion.ChannelID
 	}
+
 	if header, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok {
 		parentPeer, explicit := header.GetReplyToPeerID()
 		parentChannel, _ := parentPeer.(*tg.PeerChannel)
@@ -659,11 +713,13 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 			reply.ReplyToID, _ = header.GetReplyToMsgID()
 		}
 	}
+
 	from, hasSender := m.GetFromID()
 	if !hasSender && discussion != nil && discussion.ChannelID != channelID {
 		// Telegram может опустить from_id, когда сообщение отправлено от имени группы обсуждения.
 		return reply, true
 	}
+
 	if sender, ok := from.(*tg.PeerChannel); ok &&
 		(sender.ChannelID == channelID || (discussion != nil && sender.ChannelID == discussion.ChannelID)) {
 		return reply, true
@@ -675,9 +731,11 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 	case *tg.PeerChannel:
 		reply.Author = authors.channels[sender.ChannelID]
 	}
+
 	if reply.Author.Name == "" {
 		reply.Author.Name = "Пользователь Telegram"
 	}
+
 	return reply, true
 }
 
@@ -685,10 +743,12 @@ func rawMessages(response tg.MessagesMessagesClass) []tg.MessageClass {
 	if response == nil {
 		return nil
 	}
+
 	modified, ok := response.AsModified()
 	if !ok {
 		return nil
 	}
+
 	return modified.GetMessages()
 }
 
@@ -700,6 +760,7 @@ func (c *Client) convertMessages(resp tg.MessagesMessagesClass) []Message {
 		if !ok {
 			continue
 		}
+
 		messages = append(messages, convertMessage(m))
 	}
 
@@ -711,14 +772,17 @@ func channelReplyTarget(m *tg.Message) domain.TelegramMessageRef {
 	if !m.Post || !ok {
 		return domain.TelegramMessageRef{}
 	}
+
 	messageID, _ := header.GetReplyToMsgID()
 	peer := m.PeerID
 	if explicitPeer, ok := header.GetReplyToPeerID(); ok {
 		peer = explicitPeer
 	}
+
 	if channel, ok := peer.(*tg.PeerChannel); ok && channel.ChannelID > 0 && messageID > 0 {
 		return domain.TelegramMessageRef{ChannelID: channel.ChannelID, MessageID: messageID}
 	}
+
 	return domain.TelegramMessageRef{}
 }
 
@@ -751,6 +815,7 @@ func convertMessage(m *tg.Message) Message {
 			if !containsWebURL(message.Text, page.URL) {
 				message.Text = joinText(message.Text, page.URL)
 			}
+
 			if media.Manual {
 				message.PreviewURL = page.URL
 			}
@@ -758,14 +823,17 @@ func convertMessage(m *tg.Message) Message {
 	case *tg.MessageMediaPoll:
 		poll := media.Poll
 		options := make([]string, 0, len(poll.Answers))
+
 		for _, ans := range poll.Answers {
 			answer := ans.GetText()
 			options = append(options, renderText(answer.Text, answer.Entities))
 		}
+
 		endDate, hasEndDate := poll.GetCloseDate()
 		if period, ok := poll.GetClosePeriod(); !hasEndDate && ok && period > 0 {
 			endDate = m.Date + period
 		}
+
 		message.Poll = &Poll{
 			EndDate:          int64(endDate),
 			Question:         renderText(poll.Question.Text, poll.Question.Entities),
@@ -799,14 +867,17 @@ func documentType(doc *tg.Document) string {
 	if doc.MimeType == "application/x-tgsticker" {
 		return "tgs"
 	}
+
 	for _, attr := range doc.Attributes {
 		if name, ok := attr.(*tg.DocumentAttributeFilename); ok && strings.HasSuffix(strings.ToLower(name.FileName), ".tgs") {
 			return "tgs"
 		}
 	}
+
 	if doc.MimeType == "image/gif" {
 		return "animation"
 	}
+
 	if doc.MimeType == "video/mp4" {
 		for _, attr := range doc.Attributes {
 			if _, ok := attr.(*tg.DocumentAttributeAnimated); ok {
@@ -814,20 +885,25 @@ func documentType(doc *tg.Document) string {
 			}
 		}
 	}
+
 	if doc.MimeType == "video/webm" || doc.MimeType == "image/webp" {
 		for _, attr := range doc.Attributes {
 			if _, ok := attr.(*tg.DocumentAttributeSticker); !ok {
 				continue
 			}
+
 			if doc.MimeType == "video/webm" {
 				return "animation"
 			}
+
 			return "photo"
 		}
 	}
+
 	if doc.MimeType == "video/webm" {
 		return "video"
 	}
+
 	for _, attr := range doc.Attributes {
 		switch attr.(type) {
 		case *tg.DocumentAttributeVideo:
@@ -838,9 +914,11 @@ func documentType(doc *tg.Document) string {
 			return "document"
 		}
 	}
+
 	if strings.HasPrefix(doc.MimeType, "audio/") {
 		return "audio"
 	}
+
 	return "document"
 }
 
@@ -854,11 +932,13 @@ func (c *Client) DownloadMedia(ctx context.Context, channelID int64, messageID, 
 		if err != nil {
 			return nil, err
 		}
+
 		for _, raw := range messages {
 			if msg, ok := raw.(*tg.Message); ok && msg.ID == messageID {
 				return msg, nil
 			}
 		}
+
 		return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
 	})
 }
@@ -868,10 +948,12 @@ func (c *Client) downloadMessageMedia(ctx context.Context, channelID int64, mess
 	if err != nil {
 		return nil, err
 	}
+
 	media, err := messageMediaAt(msg, index)
 	if err != nil {
 		return nil, err
 	}
+
 	return c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
 		fresh, err := load(ctx)
 		if err != nil {
@@ -894,20 +976,24 @@ func (c *Client) GetCommentThreads(ctx context.Context, channelID int64, message
 		if err != nil {
 			return nil, err
 		}
+
 		for _, raw := range messages {
 			message, ok := raw.(*tg.Message)
 			if !ok {
 				continue
 			}
+
 			replies, ok := message.GetReplies()
 			if !ok || !replies.Comments {
 				continue
 			}
+
 			threads[message.ID] = CommentThread{
 				MessageID: message.ID, ReplyCount: replies.Replies, LastReplyID: replies.MaxID,
 			}
 		}
 	}
+
 	return threads, nil
 }
 
@@ -921,6 +1007,7 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 	for _, id := range messageIDs {
 		ids = append(ids, &tg.InputMessageID{ID: id})
 	}
+
 	var resp tg.MessagesMessagesClass
 	err = c.call(ctx, func(api *tg.Client) error {
 		var err error
@@ -928,11 +1015,13 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 			Channel: ch,
 			ID:      ids,
 		})
+
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get channel messages %v: %w", messageIDs, err)
 	}
+
 	return rawMessages(resp), nil
 }
 
@@ -949,6 +1038,7 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 		if err != nil {
 			return err
 		}
+
 		return upload(file)
 	})
 }
@@ -960,27 +1050,32 @@ func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, t
 	if err != nil {
 		return err
 	}
+
 	items := convertMessage(msg).Media
 	if len(items) == 0 || len(items) > limit {
 		return fmt.Errorf("comment %d has %d downloadable attachments (limit %d)", commentID, len(items), limit)
 	}
+
 	for _, item := range items {
 		if err := visit(func() (*DownloadedFile, error) {
 			media, err := messageMediaAt(msg, item.Index)
 			if err != nil {
 				return nil, err
 			}
+
 			return c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
 				fresh, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
 				if err != nil {
 					return nil, err
 				}
+
 				return messageMediaAt(fresh, item.Index)
 			})
 		}); err != nil {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -989,15 +1084,18 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 	if err != nil {
 		return nil, err
 	}
+
 	replies, err := c.getReplies(ctx, inputPeer(ch), threadID, commentID+1, 1)
 	if err != nil {
 		return nil, err
 	}
+
 	for _, reply := range rawMessages(replies) {
 		if msg, ok := reply.(*tg.Message); ok && msg.ID == commentID {
 			return msg, nil
 		}
 	}
+
 	return nil, fmt.Errorf("comment %d of message %d not found", commentID, threadID)
 }
 
@@ -1012,6 +1110,7 @@ func (c *Client) downloadMediaMessage(msg *tg.Message, media tg.MessageMediaClas
 			c.channelsMu.Unlock()
 		}
 	}
+
 	return &tg.Message{ID: msg.ID, Media: media, PostAuthor: source}
 }
 
@@ -1028,10 +1127,12 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		if !ok {
 			return nil, fmt.Errorf("message %d: photo is empty", messageID)
 		}
+
 		size := largestPhotoSize(photo)
 		if size == "" {
 			return nil, fmt.Errorf("message %d: photo has no downloadable sizes", messageID)
 		}
+
 		location = &tg.InputPhotoFileLocation{
 			ID:            photo.ID,
 			AccessHash:    photo.AccessHash,
@@ -1046,19 +1147,23 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		if !ok {
 			return nil, fmt.Errorf("message %d: document is empty", messageID)
 		}
+
 		if maxSize > 0 && doc.Size > maxSize {
 			return nil, fmt.Errorf("message %d: file is too large (%d bytes, limit %d)", messageID, doc.Size, maxSize)
 		}
+
 		location = doc.AsInputDocumentFileLocation("")
 		file.Type = documentType(doc)
 		file.MimeType = doc.MimeType
 		file.FileName = documentFileName(doc, messageID)
+
 		for _, attribute := range doc.Attributes {
 			if video, ok := attribute.(*tg.DocumentAttributeVideo); ok && video.RoundMessage {
 				file.RoundVideo = true
 				break
 			}
 		}
+
 		if file.Type == "audio" {
 			file.Audio = documentAudioMetadata(doc, msg.PostAuthor)
 		}
@@ -1070,21 +1175,26 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 	err := c.call(ctx, func(api *tg.Client) error {
 		buf.Reset()
 		download := c.downloader.Download(api, location)
+
 		if refresh != nil {
 			download.WithRefresh(func(ctx context.Context) (tg.InputFileLocationClass, error) {
 				media, err := refresh(ctx)
 				if err != nil {
 					return nil, err
 				}
+
 				return fileref.FromMedia(location, media)
 			})
 		}
+
 		_, err := download.Stream(ctx, &buf)
+
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to download media of message %d: %w", messageID, err)
 	}
+
 	file.Data = buf.Bytes()
 
 	c.log.Info("File downloaded",
@@ -1104,6 +1214,7 @@ func (b *mediaDownloadBuffer) Write(data []byte) (int, error) {
 	if b.maxSize > 0 && int64(len(data)) > b.maxSize-int64(b.Len()) {
 		return 0, fmt.Errorf("download exceeds file size limit of %d bytes", b.maxSize)
 	}
+
 	return b.Buffer.Write(data)
 }
 
@@ -1121,6 +1232,7 @@ func largestPhotoSize(photo *tg.Photo) string {
 			}
 		}
 	}
+
 	return best
 }
 
@@ -1133,6 +1245,7 @@ func documentAudioMetadata(doc *tg.Document, source string) AudioMetadata {
 			}
 		}
 	}
+
 	return AudioMetadata{Source: source}
 }
 
@@ -1142,19 +1255,23 @@ func documentFileName(doc *tg.Document, messageID int) string {
 			return a.FileName
 		}
 	}
+
 	ext := ".bin"
 	if exts, _ := mime.ExtensionsByType(doc.MimeType); len(exts) > 0 {
 		ext = exts[0]
 	}
+
 	switch {
 	case strings.HasPrefix(doc.MimeType, "video/"):
 		if ext == ".bin" {
 			ext = ".mp4"
 		}
+
 		return fmt.Sprintf("video_%d%s", messageID, ext)
 	case strings.HasPrefix(doc.MimeType, "audio/"):
 		return fmt.Sprintf("audio_%d%s", messageID, ext)
 	}
+
 	return fmt.Sprintf("file_%d%s", messageID, ext)
 }
 
@@ -1165,8 +1282,10 @@ func (c *Client) ChannelHasUsername(channelID int64, username string) bool {
 func (c *Client) ChannelUsername(channelID int64) string {
 	c.channelsMu.Lock()
 	defer c.channelsMu.Unlock()
+
 	if info := c.channels[RawChannelID(channelID)]; info != nil {
 		return info.username
 	}
+
 	return ""
 }

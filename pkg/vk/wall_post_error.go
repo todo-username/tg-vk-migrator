@@ -32,6 +32,7 @@ func (e *wallPostError) Unwrap() error { return e.code }
 // подтвердить тип и ID вложения.
 func WallPostAttachmentRejected(err error) bool {
 	var response *wallPostError
+
 	return errors.As(err, &response) && response.code == api.ErrParam && response.attachmentParameter
 }
 
@@ -45,6 +46,7 @@ func wallPostAccessFailure(message string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -66,21 +68,26 @@ func wallPostAPIError(err *api.Error) error {
 			details = append(details, phrase)
 		}
 	}
+
 	var fields []string
 	for _, field := range wallPostParameter.FindAllString(message, -1) {
 		if !slices.Contains(fields, field) {
 			fields = append(fields, field)
 		}
 	}
+
 	if len(fields) > 0 {
 		details = append(details, "parameters mentioned: "+strings.Join(fields, ", "))
 	}
+
 	if len(details) == 0 {
 		details = append(details, "no recognized safe detail in error_msg")
 	}
+
 	if err.Subcode != 0 {
 		details = append(details, fmt.Sprintf("subcode %d", err.Subcode))
 	}
+
 	return &wallPostError{
 		code: err.Code, detail: strings.Join(details, "; "),
 		attachmentParameter: len(fields) == 1 && fields[0] == "attachments" && !wallPostAccessFailure(message),

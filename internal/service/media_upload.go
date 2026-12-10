@@ -24,6 +24,7 @@ func (s *MigrationService) recordMediaUpload(ctx context.Context, groupID int64,
 	save func(context.Context, string, string) error,
 ) (string, string, error) {
 	ctx = s.withVideoReservation(ctx, reserveVideo)
+
 	return s.recordUpload(ctx, func(start func() error) (string, string, error) {
 		return s.uploadMediaWithStart(ctx, groupID, file, start, s.vkClient.UploadPhoto)
 	}, begin, cancelUpload, save)
@@ -33,6 +34,7 @@ func (s *MigrationService) withVideoReservation(ctx context.Context, save func(c
 	return vk.WithVideoUploadReservation(ctx, func(video string) error {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+
 		return s.retryOperation(saveCtx, func() error { return save(saveCtx, video) })
 	})
 }
@@ -45,14 +47,18 @@ func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() 
 		if started {
 			return nil
 		}
+
 		if err := reserveVKOperation(ctx, begin, cancelUpload); err != nil {
 			return err
 		}
 		started = true
+
 		return nil
 	})
+
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+
 	if err != nil {
 		if started {
 			if uploadRejected(err) {
@@ -63,21 +69,26 @@ func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() 
 				err = errors.Join(err, repository.ErrVKUploadPending)
 			}
 		}
+
 		return "", "", err
 	}
+
 	if err := s.retryOperation(saveCtx, func() error { return save(saveCtx, kind, id) }); err != nil {
 		safeID := id
 		if kind == domain.MediaTypeVideo || kind == "doc" || kind == domain.MediaTypePhoto {
 			parts := strings.SplitN(id, "_", 3)
 			safeID = strings.Join(parts[:min(len(parts), 2)], "_")
 		}
+
 		return "", "", fmt.Errorf("%w for attachment %s%s: %w", errMediaUploadIDNotSaved, kind, safeID, err)
 	}
+
 	return kind, id, nil
 }
 
 func uploadRejected(err error) bool {
 	var gifRejected *vk.GIFRejection
+
 	return errors.As(err, &gifRejected) || errors.Is(err, vk.ErrUploadBeforeSave) || vk.PublicationRejected(err) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }
 
@@ -96,21 +107,26 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 	if err != nil || attachment != "" {
 		return attachment, err
 	}
+
 	file, err := prepare()
 	if err != nil {
 		return "", err
 	}
+
 	ctx = s.withVideoReservation(ctx, func(ctx context.Context, video string) error {
 		if file.RoundVideo {
 			return repo.SaveCommentRoundVideoReservation(ctx, commentID, slot, video)
 		}
+
 		return repo.SaveCommentVideoReservation(ctx, commentID, slot, video)
 	})
+
 	var receipt domain.CommentPhotoReceipt
 	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {
 		return s.uploadMediaWithStart(ctx, groupID, file, start, func(ctx context.Context, groupID int64, data []byte, name string) (string, string, error) {
 			kind, id, evidence, err := s.vkClient.UploadCommentPhoto(ctx, groupID, data, name)
 			receipt = evidence
+
 			return kind, id, err
 		})
 	},
@@ -120,8 +136,10 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 			if kind == domain.MediaTypePhoto {
 				return repo.SaveCommentPhotoUpload(ctx, commentID, slot, kind+id, receipt)
 			}
+
 			return repo.SaveCommentMediaUpload(ctx, commentID, slot, kind+id)
 		})
+
 	return kind + id, err
 }
 
@@ -131,10 +149,12 @@ func commentPhotoContext(ctx context.Context, repo commentRepository, commentID 
 	}) {
 		return ctx, nil
 	}
+
 	receipts, err := repo.CommentPhotoReceipts(ctx, commentID)
 	if err != nil {
 		return ctx, fmt.Errorf("load photo receipts for comment %d: %w", commentID, err)
 	}
+
 	return vk.WithCommentPhotoReceipts(ctx, receipts), nil
 }
 
@@ -144,13 +164,17 @@ func reserveVKOperation(ctx context.Context, begin, release func(context.Context
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	if err := begin(ctx); err != nil {
 		return err
 	}
+
 	if err := ctx.Err(); err != nil {
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+
 		return errors.Join(err, release(saveCtx))
 	}
+
 	return nil
 }

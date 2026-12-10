@@ -34,6 +34,7 @@ var stdin = bufio.NewReader(os.Stdin)
 func prompt(text string) string {
 	fmt.Print(text)
 	value, _ := stdin.ReadString('\n')
+
 	return strings.TrimSpace(value)
 }
 
@@ -44,8 +45,10 @@ func main() {
 	apiHash := os.Getenv("TELEGRAM_API_HASH")
 	if apiID == 0 || apiHash == "" {
 		fmt.Fprintln(os.Stderr, "TELEGRAM_API_ID and TELEGRAM_API_HASH must be set")
+
 		os.Exit(1)
 	}
+
 	sessionFile := os.Getenv("TELEGRAM_SESSION_FILE")
 	if sessionFile == "" {
 		sessionFile = "session/session.json"
@@ -53,10 +56,13 @@ func main() {
 
 	if info, err := os.Stat(sessionFile); err == nil && info.IsDir() {
 		fmt.Fprintf(os.Stderr, "%s является директорией (её мог создать docker). Удалите её: sudo rm -rf %s\n", sessionFile, sessionFile)
+
 		os.Exit(1)
 	}
+
 	if err := os.MkdirAll(filepath.Dir(sessionFile), 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "Не удалось создать директорию для сессии: %v\n", err)
+
 		os.Exit(1)
 	}
 
@@ -76,20 +82,24 @@ func main() {
 		if err != nil {
 			return fmt.Errorf("failed to get auth status: %w", err)
 		}
+
 		if status.Authorized {
 			fmt.Println("Уже авторизован")
+
 			return nil
 		}
 
 		fmt.Println("Способ входа:")
 		fmt.Println("  1 — QR-код (рекомендуется, SMS не нужна)")
 		fmt.Println("  2 — код по номеру телефона")
+
 		switch prompt("Выберите [1]: ") {
 		case "2":
 			err = loginByCode(ctx, client)
 		default:
 			err = loginByQR(ctx, client, loggedIn, filepath.Join(filepath.Dir(sessionFile), "login_qr.png"))
 		}
+
 		if err != nil {
 			return err
 		}
@@ -98,10 +108,13 @@ func main() {
 		if err != nil {
 			return fmt.Errorf("failed to get current user: %w", err)
 		}
+
 		fmt.Printf("Вход выполнен: %s %s (@%s)\n", self.FirstName, self.LastName, self.Username)
+
 		return nil
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Ошибка авторизации: %v\n", err)
+
 		os.Exit(1)
 	}
 
@@ -126,6 +139,7 @@ func loginByQR(ctx context.Context, client *telegram.Client, loggedIn qrlogin.Lo
 			fmt.Printf("Если код в терминале не читается, откройте картинку: %s\n", pngPath)
 		}
 		fmt.Printf("Код действует до %s, затем будет показан новый.\n", token.Expires().Local().Format("15:04:05"))
+
 		return nil
 	}
 
@@ -133,10 +147,12 @@ func loginByQR(ctx context.Context, client *telegram.Client, loggedIn qrlogin.Lo
 	if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") || errors.Is(err, auth.ErrPasswordAuthNeeded) {
 		return askPassword(ctx, client)
 	}
+
 	if err != nil {
 		return fmt.Errorf("QR login failed: %w", err)
 	}
 	_ = os.Remove(pngPath)
+
 	return nil
 }
 
@@ -148,6 +164,7 @@ func printQR(code *qr.Code) {
 		if x < 0 || y < 0 || x >= size || y >= size {
 			return true // поле вокруг кода — светлое
 		}
+
 		return !code.Black(x, y)
 	}
 
@@ -176,11 +193,13 @@ func savePNG(token qrlogin.Token, path string) error {
 	if err != nil {
 		return err
 	}
+
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+
 	return png.Encode(f, img)
 }
 
@@ -211,10 +230,12 @@ func loginByCode(ctx context.Context, client *telegram.Client) error {
 		if code != "" && !strings.EqualFold(code, "r") {
 			return signIn(ctx, client, phone, code, sentCode.PhoneCodeHash)
 		}
+
 		if _, ok := sentCode.GetNextType(); !ok {
 			fmt.Println("Telegram не предлагает другого способа доставки кода. Попробуйте вход по QR-коду.")
 			continue
 		}
+
 		sent, err = client.API().AuthResendCode(ctx, &tg.AuthResendCodeRequest{
 			PhoneNumber:   phone,
 			PhoneCodeHash: sentCode.PhoneCodeHash,
@@ -230,9 +251,11 @@ func signIn(ctx context.Context, client *telegram.Client, phone, code, phoneCode
 	if errors.Is(err, auth.ErrPasswordAuthNeeded) {
 		return askPassword(ctx, client)
 	}
+
 	if err != nil {
 		return fmt.Errorf("failed to sign in: %w", err)
 	}
+
 	return nil
 }
 
@@ -241,6 +264,7 @@ func askPassword(ctx context.Context, client *telegram.Client) error {
 	if _, err := client.Auth().Password(ctx, password); err != nil {
 		return fmt.Errorf("failed to sign in with password: %w", err)
 	}
+
 	return nil
 }
 

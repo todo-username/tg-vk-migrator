@@ -36,8 +36,10 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+
 	if err := run(ctx, o, os.Stdout, logger.NewLogger()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+
 		os.Exit(1)
 	}
 }
@@ -45,11 +47,14 @@ func main() {
 func run(ctx context.Context, o options, out io.Writer, log logger.Logger) error {
 	if !o.live {
 		_, err := fmt.Fprintln(out, "Offline. Use -live to run the selected experiment.")
+
 		return err
 	}
+
 	if o.group <= 0 {
 		return errors.New("use a positive -group ID")
 	}
+
 	switch o.mode {
 	case "inspect":
 		if o.poll <= 0 {
@@ -62,16 +67,19 @@ func run(ctx context.Context, o options, out io.Writer, log logger.Logger) error
 	default:
 		return errors.New("choose -mode inspect, without-text or with-text")
 	}
+
 	tokens, err := tokenProvider()
 	if err != nil {
 		return err
 	}
+
 	client := vk.NewPollProbeClient(tokens, ratelimiter.New(3), log)
 	if o.mode == "inspect" {
 		if err := client.InspectWallPoll(ctx, o.group, o.poll); err != nil {
 			return fmt.Errorf("polls.getById: %s", vk.PollProbeFailure(err, false))
 		}
 		_, err := fmt.Fprintf(out, "polls.getById confirmed owner_id=%d poll_id=%d\n", -o.group, o.poll)
+
 		return err
 	}
 
@@ -82,11 +90,13 @@ func run(ctx context.Context, o options, out io.Writer, log logger.Logger) error
 			return 0, err
 		}
 		_, rawID, _ := strings.Cut(attachment, "_")
+
 		return strconv.ParseInt(rawID, 10, 64)
 	})
 	if err != nil {
 		return err
 	}
+
 	attachment := fmt.Sprintf("poll%d_%d", -o.group, pollID)
 	guidHash := sha256.Sum256([]byte("tg-vk-migrator poll probe " + attachment))
 	guid := fmt.Sprintf("%x", guidHash[:16])
@@ -95,16 +105,19 @@ func run(ctx context.Context, o options, out io.Writer, log logger.Logger) error
 	if o.mode == "with-text" {
 		text = "Диагностическая публикация VK"
 	}
+
 	postID, err := runOperation(prefix+".wall", "wall.post", guid, out, func() (int64, error) {
 		return client.CreatePost(ctx, o.group, text, []string{attachment}, guid, false)
 	})
 	if err != nil {
 		return err
 	}
+
 	if err := client.VerifyWallPoll(ctx, o.group, postID, attachment); err != nil {
 		return fmt.Errorf("wall.getById did not verify %s in post %d_%d: %s", attachment, -o.group, postID, vk.PollProbeFailure(err, false))
 	}
 	_, err = fmt.Fprintf(out, "wall.getById confirmed %s in post %d_%d\n", attachment, -o.group, postID)
+
 	return err
 }
 
@@ -113,16 +126,20 @@ func tokenProvider() (vk.TokenProvider, error) {
 	if file == "" {
 		file = "session/vk_token.json"
 	}
+
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		source, err := vkid.NewTokenSource(file)
 		if err != nil {
 			return nil, errors.New("could not load existing VK ID authorization")
 		}
+
 		return source, nil
 	}
+
 	if token := os.Getenv("VK_ACCESS_TOKEN"); token != "" {
 		return vk.StaticToken(token), nil
 	}
+
 	return nil, errors.New("existing VK authorization is unavailable")
 }
 
@@ -138,15 +155,19 @@ func runOperation(path, method, attempt string, out io.Writer, operation func() 
 			return 0, fmt.Errorf("%s: invalid saved ID; inspect the experiment files", method)
 		}
 		fmt.Fprintf(out, "%s reused id=%d\n", method, id)
+
 		return id, nil
 	}
+
 	if !errors.Is(err, os.ErrNotExist) {
 		return 0, fmt.Errorf("%s: could not read saved ID", method)
 	}
+
 	if err := reserveAttempt(path+".attempt", attempt); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return 0, fmt.Errorf("%s: previous attempt has no available receipt; inspect its result before any further writes", method)
 		}
+
 		return 0, fmt.Errorf("%s: could not persist reservation; request not sent", method)
 	}
 
@@ -154,10 +175,13 @@ func runOperation(path, method, attempt string, out io.Writer, operation func() 
 	if err != nil {
 		return 0, fmt.Errorf("%s: %s", method, vk.PollProbeFailure(err, true))
 	}
+
 	fmt.Fprintf(out, "%s confirmed id=%d\n", method, id)
+
 	if err := saveReceipt(receipt, id); err != nil {
 		return 0, fmt.Errorf("%s: could not persist confirmed ID %d; preserve it for reconciliation", method, id)
 	}
+
 	return id, nil
 }
 
@@ -166,10 +190,12 @@ func reserveAttempt(path, data string) error {
 	if err != nil {
 		return err
 	}
+
 	_, err = fmt.Fprintln(file, data)
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
+
 	return syncDirectory(filepath.Dir(path))
 }
 
@@ -179,14 +205,18 @@ func saveReceipt(path string, id int64) error {
 	if err != nil {
 		return err
 	}
+
 	defer os.Remove(file.Name())
+
 	_, err = fmt.Fprintln(file, id)
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
+
 	if err := os.Rename(file.Name(), path); err != nil {
 		return err
 	}
+
 	return syncDirectory(dir)
 }
 
@@ -195,5 +225,6 @@ func syncDirectory(path string) error {
 	if err != nil {
 		return err
 	}
+
 	return errors.Join(dir.Sync(), dir.Close())
 }

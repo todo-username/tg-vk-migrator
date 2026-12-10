@@ -22,6 +22,7 @@ func linkEditJSON(edit *domain.PostLinkEdit) ([]byte, error) {
 	if edit == nil {
 		return nil, nil
 	}
+
 	return json.Marshal(edit)
 }
 
@@ -36,6 +37,7 @@ func (r *PostRepository) PendingLinkEdits(ctx context.Context, mapping domain.Ch
 	if err != nil {
 		return nil, err
 	}
+
 	defer rows.Close()
 
 	var edits []PendingPostLinkEdit
@@ -45,11 +47,14 @@ func (r *PostRepository) PendingLinkEdits(ctx context.Context, mapping domain.Ch
 		if err := rows.Scan(&edit.PostID, &edit.VKPostID, &edit.VKCommentID, &data); err != nil {
 			return nil, err
 		}
+
 		if err := json.Unmarshal(data, &edit.PostLinkEdit); err != nil {
 			return nil, err
 		}
+
 		edits = append(edits, edit)
 	}
+
 	return edits, rows.Err()
 }
 
@@ -69,13 +74,16 @@ func (r *PostRepository) ReloadCommentLinkEdit(ctx context.Context, edit Pending
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
+
 	if err != nil {
 		return nil, err
 	}
 	edit.PostLinkEdit = domain.PostLinkEdit{}
+
 	if err := json.Unmarshal(data, &edit.PostLinkEdit); err != nil {
 		return nil, err
 	}
+
 	return &edit, nil
 }
 
@@ -83,14 +91,18 @@ func (r *PostRepository) RecordLinkEdit(ctx context.Context, edit PendingPostLin
 	if !unresolved {
 		_, err := r.db.ExecContext(ctx, "DELETE FROM post_link_edits WHERE post_id = $1 AND vk_comment_id = $2",
 			edit.PostID, edit.VKCommentID)
+
 		return err
 	}
+
 	data, err := linkEditJSON(&edit.PostLinkEdit)
 	if err != nil {
 		return err
 	}
+
 	_, err = r.db.ExecContext(ctx, `
 		UPDATE post_link_edits SET payload = $3, next_attempt_at = NOW() + INTERVAL '5 minutes'
 		WHERE post_id = $1 AND vk_comment_id = $2`, edit.PostID, edit.VKCommentID, data)
+
 	return err
 }

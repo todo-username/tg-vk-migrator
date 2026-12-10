@@ -34,6 +34,7 @@ var ErrDocumentUploadDenied = errors.New("VK denied access to the document uploa
 
 func IsDocumentFormatRejected(err error) bool {
 	var uploadErr *api.UploadError
+
 	return errors.As(err, &uploadErr) && (uploadErr.Err == "wrong_mp3_file" || uploadErr.Err == "wrong_m4a_file")
 }
 
@@ -64,6 +65,7 @@ func NewClient(tokens TokenProvider, rateLimiter *ratelimiter.RateLimiter, log l
 		httpClient: &http.Client{Timeout: 30 * time.Minute},
 	}
 	vkAPI.Handler = client.request
+
 	return client
 }
 
@@ -96,10 +98,12 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			ctx = requestCtx
 		}
 	}
+
 	token, err := c.tokens.AccessToken(ctx)
 	if err != nil {
 		return api.Response{}, publicationPreflightError(method, fmt.Errorf("get VK token: %w", uploadTransportError(err)))
 	}
+
 	last := params[len(params)-1]
 	var resp api.Response
 	refreshed := false
@@ -114,16 +118,22 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			if attempt == 0 || retryingReply {
 				err = publicationPreflightError(method, err)
 			}
+
 			return resp, err
 		}
+
 		if retryingReply && !parent.recent() {
 			return resp, err
 		}
+
 		retryingReply = false
 		last["access_token"] = token
+
 		resp, err = c.api.DefaultHandler(method, params...)
+
 		var httpLimit *httpRateLimitError
 		isHTTPRateLimit := errors.As(err, &httpLimit)
+
 		var requestErr *url.Error
 		var responseErr *api.Error
 		switch {
@@ -137,6 +147,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 				if method == "wall.post" {
 					rejected.detail = wallPostAPIError(responseErr)
 				}
+
 				err = rejected
 			} else if method == "wall.post" {
 				err = wallPostAPIError(responseErr)
@@ -155,21 +166,26 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		if method == "wall.delete" {
 			return resp, err
 		}
+
 		if once, _ := ctx.Value(singleCommentPublicationKey{}).(bool); method == "wall.createComment" && once {
 			return resp, err
 		}
+
 		if errors.Is(err, api.ErrAuth) && !refreshed {
 			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
 			if refreshErr != nil {
 				return resp, fmt.Errorf("%w (VK token refresh failed)", err)
 			}
+
 			token, refreshed = updated, true
 			c.log.Info("VK token refreshed after authorization error")
 			continue
 		}
+
 		if c.pollProbe {
 			return resp, err
 		}
+
 		// Используем общий лимит попыток с повторами при ограничении частоты. Запрос с неизвестным
 		// результатом больше не повторяется.
 		retryingReply = canRetryReply && replyRetries < 3 && attempt < maxRateLimitRetries &&
@@ -178,23 +194,29 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			delay := time.Second << replyRetries
 			replyRetries++
 			timer := time.NewTimer(delay)
+
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+
 				return resp, publicationPreflightError(method, ctx.Err())
 			case <-timer.C:
 				continue
 			}
 		}
+
 		if !isHTTPRateLimit && !errors.Is(err, api.ErrTooMany) && !errors.Is(err, api.ErrFlood) {
 			return resp, err
 		}
+
 		delay := time.Second << min(attempt, maxRateLimitRetries)
 		if isHTTPRateLimit {
 			delay = max(delay, httpLimit.retryAfter)
 		}
+
 		c.rateLimiter.Pause(delay)
 		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
+
 		if attempt >= maxRateLimitRetries {
 			return resp, err
 		}
@@ -218,6 +240,7 @@ func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, att
 	builder.OwnerID(int(-groupID)) // Отрицательный ID для групп
 	builder.Message(text)
 	builder.FromGroup(true)
+
 	if guid != "" {
 		builder.GUID(guid)
 	}
@@ -243,6 +266,7 @@ func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, att
 	if err != nil {
 		return 0, fmt.Errorf("failed to create post: %w", err)
 	}
+
 	if response.PostID <= 0 {
 		return 0, errors.New("VK returned no published post ID")
 	}
@@ -261,12 +285,15 @@ func postAttachmentMode(attachments []string, carousel bool) string {
 			visual++
 		}
 	}
+
 	if visual < 2 {
 		return ""
 	}
+
 	if carousel {
 		return "carousel"
 	}
+
 	return "grid"
 }
 
@@ -275,16 +302,20 @@ func (c *Client) EditPostText(ctx context.Context, groupID, postID int64, text s
 	if len(attachments) > 0 {
 		request["attachments"] = strings.Join(attachments, ",")
 	}
+
 	if mode := postAttachmentMode(attachments, carousel); mode != "" {
 		request["primary_attachments_mode"] = mode
 	}
+
 	result, err := c.api.WallEdit(request.WithContext(ctx))
 	if err != nil {
 		return err
 	}
+
 	if int64(result.PostID) != postID {
 		return fmt.Errorf("VK did not confirm editing post %d", postID)
 	}
+
 	return nil
 }
 
@@ -293,13 +324,16 @@ func (c *Client) EditComment(ctx context.Context, groupID, commentID int64, text
 	if len(attachments) > 0 {
 		request["attachments"] = strings.Join(keyedCommentPhotos(ctx, attachments), ",")
 	}
+
 	result, err := c.api.WallEditComment(request.WithContext(ctx))
 	if err != nil {
 		return err
 	}
+
 	if result != 1 {
 		return fmt.Errorf("VK did not confirm editing comment %d", commentID)
 	}
+
 	return nil
 }
 
@@ -308,8 +342,10 @@ func (c *Client) UploadPhoto(ctx context.Context, groupID int64, fileBytes []byt
 	if err != nil {
 		return "", "", err
 	}
+
 	id := fmt.Sprintf("%d_%d", photo.OwnerID, photo.ID)
 	c.log.Info("Photo uploaded to VK", "attachment", id)
+
 	return "photo", id, nil
 }
 
@@ -332,6 +368,7 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 	if _, err := part.Write(fileBytes); err != nil {
 		return object.PhotosPhoto{}, fmt.Errorf("failed to copy file: %w", err)
 	}
+
 	if err := writer.Close(); err != nil {
 		return object.PhotosPhoto{}, fmt.Errorf("finish multipart upload: %w", err)
 	}
@@ -340,12 +377,14 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 	if err != nil {
 		return object.PhotosPhoto{}, beforeMediaSave(uploadTransportError(err))
 	}
+
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return object.PhotosPhoto{}, beforeMediaSave(uploadTransportError(err))
 	}
+
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
@@ -361,6 +400,7 @@ func (c *Client) savePhoto(ctx context.Context, groupID int64, fileBytes []byte,
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
 		return object.PhotosPhoto{}, beforeMediaSave(fmt.Errorf("decode VK photo transfer response: %w", uploadTransportError(err)))
 	}
+
 	if uploadResp.Photo == "" || uploadResp.Photo == "[]" {
 		return object.PhotosPhoto{}, beforeMediaSave(errors.New("VK returned no preliminary photo receipt"))
 	}
@@ -410,11 +450,13 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	if videoSave.OwnerID == 0 || videoSave.VideoID <= 0 {
 		return "", "", errors.New("VK did not return a valid video identity")
 	}
+
 	attachmentID := fmt.Sprintf("%d_%d", videoSave.OwnerID, videoSave.VideoID)
 	reservation := attachmentID
 	if videoSave.AccessKey != "" {
 		reservation += "_" + videoSave.AccessKey
 	}
+
 	if save, ok := ctx.Value(videoUploadReservationKey{}).(func(string) error); ok {
 		if err := save(reservation); err != nil {
 			return "", "", fmt.Errorf("save VK video reservation: %w", err)
@@ -430,11 +472,13 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	if err != nil {
 		return "", "", fmt.Errorf("transfer VK video: %w", uploadTransportError(err))
 	}
+
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("video upload failed with status: %d", resp.StatusCode)
 	}
+
 	var response struct {
 		videoUploadReceipt
 		Response *videoUploadReceipt `json:"response"`
@@ -442,16 +486,19 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
 		return "", "", fmt.Errorf("decode VK video upload response: %w", err)
 	}
+
 	receipt := response.videoUploadReceipt
 	if receipt.Code != 0 || receipt.Err != "" {
 		return "", "", fmt.Errorf("VK rejected video transfer (code %d)", receipt.Code)
 	}
+
 	if response.Response != nil {
 		receipt = *response.Response
 		if receipt.Code != 0 || receipt.Err != "" {
 			return "", "", fmt.Errorf("VK rejected video transfer (code %d)", receipt.Code)
 		}
 	}
+
 	// Сервер загрузки может подтвердить передачу размером или идентификатором видео.
 	if receipt.VideoID != nil && *receipt.VideoID != videoSave.VideoID ||
 		receipt.VideoID == nil && receipt.Size <= 0 {
@@ -462,6 +509,7 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 
 	c.log.Info("Video uploaded to VK",
 		"attachment", attachmentID, "has_access_key", videoSave.AccessKey != "")
+
 	return "video", reservation, nil
 }
 
@@ -473,24 +521,30 @@ func newMediaUploadRequest(ctx context.Context, uploadURL, field, fileName, cont
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", multipart.FileContentDisposition(field, fileName))
 	header.Set("Content-Type", contentType)
+
 	if _, err := writer.CreatePart(header); err != nil {
 		return nil, err
 	}
+
 	partOffset := envelope.Len()
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
+
 	frame := envelope.Bytes()
 	body := func() io.Reader {
 		return io.MultiReader(bytes.NewReader(frame[:partOffset]), bytes.NewReader(data), bytes.NewReader(frame[partOffset:]))
 	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, body())
 	if err != nil {
 		return nil, err
 	}
+
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.ContentLength = int64(len(frame)) + int64(len(data))
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(body()), nil }
+
 	return req, nil
 }
 
@@ -512,6 +566,7 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		if errors.Is(err, api.ErrAccess) {
 			return "", "", fmt.Errorf("%w: %w", ErrDocumentUploadDenied, err)
 		}
+
 		return "", "", beforeMediaSave(fmt.Errorf("get VK document upload server: %w", err))
 	}
 
@@ -524,6 +579,7 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 	} else if isGIF {
 		contentType = "image/gif"
 	}
+
 	req, err := newMediaUploadRequest(ctx, uploadServer.UploadURL, "file", fileName, contentType, fileBytes)
 	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil ||
 		(req.URL.Scheme != "https" && req.URL.Scheme != "http") {
@@ -537,20 +593,25 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		if next.Method != http.MethodPost || len(via) >= 10 {
 			return http.ErrUseLastResponse
 		}
+
 		if c.httpClient.CheckRedirect != nil {
 			return c.httpClient.CheckRedirect(next, via)
 		}
+
 		return nil
 	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", documentTransferError(err)
 	}
+
 	defer resp.Body.Close()
 
 	if isGIF && resp.StatusCode == http.StatusUnsupportedMediaType {
 		return "", "", beforeMediaSave(&GIFRejection{Stage: "document transfer (HTTP 415)"})
 	}
+
 	if resp.StatusCode != http.StatusOK {
 		statusErr := fmt.Errorf("VK document transfer returned HTTP %d", resp.StatusCode)
 		switch resp.StatusCode {
@@ -571,15 +632,19 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
 		return "", "", fmt.Errorf("read VK document transfer response: %w", documentTransferError(err))
 	}
+
 	if uploadResp.Err != "" || uploadResp.Code != 0 {
 		if isGIF && uploadResp.Err == "wrong_gif_file" {
 			return "", "", beforeMediaSave(&GIFRejection{Stage: "document transfer (wrong_gif_file)"})
 		}
+
 		if IsDocumentFormatRejected(&uploadResp.UploadError) {
 			return "", "", documentTransferFailure(&uploadResp.UploadError)
 		}
+
 		return "", "", documentTransferFailure(fmt.Errorf("VK rejected document transfer (code %d)", uploadResp.Code))
 	}
+
 	if strings.TrimSpace(uploadResp.File) == "" {
 		return "", "", documentTransferFailure(errors.New("VK returned no preliminary document receipt"))
 	}
@@ -602,6 +667,7 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 
 	c.log.Info("Document uploaded to VK",
 		"attachment", attachmentID, "has_access_key", docs.Doc.AccessKey != "")
+
 	if keepAccessKey && docs.Doc.AccessKey != "" {
 		if !documentAccessKey.MatchString(docs.Doc.AccessKey) {
 			return "", "", errors.New("VK returned an invalid document access key")
@@ -618,12 +684,15 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 	builder.PostID(int(postID))
 	builder.Message(text)
 	builder.FromGroup(int(groupID))
+
 	if replyToCommentID > 0 {
 		builder.ReplyToComment(int(replyToCommentID))
 	}
+
 	if len(attachments) > 0 {
 		builder.Attachments(keyedCommentPhotos(ctx, attachments))
 	}
+
 	if guid != "" {
 		builder.GUID(guid)
 	}
@@ -632,6 +701,7 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 	if err != nil {
 		return 0, fmt.Errorf("failed to create comment: %w", err)
 	}
+
 	if response.CommentID <= 0 {
 		return 0, errors.New("VK returned no published comment ID")
 	}
@@ -652,9 +722,11 @@ func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string,
 	builder.AddAnswers(string(answers))
 	builder.IsMultiple(multiple)
 	builder.IsAnonymous(anonymous)
+
 	if disableRevoting {
 		builder.Params["disable_unvote"] = true
 	}
+
 	if endDate > 0 {
 		builder.Params["end_date"] = endDate
 	}
@@ -667,8 +739,10 @@ func (c *Client) CreatePoll(ctx context.Context, groupID int64, question string,
 	if poll.ID <= 0 || poll.OwnerID != int(-groupID) {
 		return "", errors.New("VK did not confirm a poll ID in the target community")
 	}
+
 	attachment := fmt.Sprintf("poll%d_%d", poll.OwnerID, poll.ID)
 	c.log.Info("Poll created in VK", "attachment", attachment)
+
 	return attachment, nil
 }
 
@@ -682,8 +756,10 @@ func (c *Client) CheckWallUpload(ctx context.Context, groupID int64) error {
 		if errors.Is(err, api.ErrGroupAuth) {
 			return fmt.Errorf("VK token is a community token, but a user token of a community admin is required (run ./vk_auth): %w", err)
 		}
+
 		return fmt.Errorf("VK token cannot upload photos to group %d wall: %w", groupID, err)
 	}
+
 	return nil
 }
 
@@ -713,10 +789,12 @@ func (c *Client) CheckWallPost(ctx context.Context, groupID, postID int64) error
 	if err != nil {
 		return fmt.Errorf("get VK wall post %s: %w", ref, err)
 	}
+
 	for _, post := range response.Items {
 		if int64(post.OwnerID) == -groupID && int64(post.ID) == postID && !post.IsDeleted {
 			return nil
 		}
 	}
+
 	return fmt.Errorf("VK wall post %s was not found", ref)
 }

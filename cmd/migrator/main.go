@@ -21,9 +21,11 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+
 		if err := runCommand(ctx, log, os.Args[1], os.Args[2:]); err != nil {
 			log.Fatal("Migration command failed", "command", os.Args[1], "error", err)
 		}
+
 		return
 	}
 
@@ -39,14 +41,17 @@ func main() {
 	if err != nil {
 		log.Fatal("Failed to initialize application", "error", err)
 	}
+
 	defer application.Close()
 
 	if err := application.Start(ctx); err != nil {
 		log.Error("Failed to start application", "error", err)
 		application.Close()
+
 		// Пауза между запусками защищает от FLOOD_WAIT при частых переподключениях
 		// и повторном переборе диалогов после автоматического перезапуска Docker.
 		time.Sleep(time.Minute)
+
 		os.Exit(1)
 	}
 
@@ -99,10 +104,12 @@ func runCommand(ctx context.Context, log logger.Logger, command string, args []s
 	if err != nil {
 		return err
 	}
+
 	application, err := app.New(cfg, log)
 	if err != nil {
 		return err
 	}
+
 	defer application.Close()
 
 	if command == "migrate-story" {
@@ -110,15 +117,19 @@ func runCommand(ctx context.Context, log logger.Logger, command string, args []s
 		if err != nil {
 			return err
 		}
+
 		if id == 0 {
 			return fmt.Errorf("story %d is currently reserved or awaiting retry", messageID)
 		}
 		log.Info("Story available in VK", "telegram_story_id", messageID, "vk_story_id", id)
+
 		return nil
 	}
+
 	if err := application.BackfillComments(ctx, channelID, messageID, force); err != nil {
 		return err
 	}
 	log.Info("Comment backfill finished", "telegram_channel_id", channelID, "telegram_message_id", messageID)
+
 	return nil
 }

@@ -34,6 +34,7 @@ func uploadTransportError(err error) error {
 		if errors.As(err, &netErr) && netErr.Timeout() {
 			return context.DeadlineExceeded
 		}
+
 		return errors.New("VK upload transport failed")
 	}
 }
@@ -47,10 +48,12 @@ func documentTransferError(err error) error {
 	if errors.As(err, &certificateErr) {
 		return beforeMediaSave(errors.New("verify VK document upload server certificate"))
 	}
+
 	err = uploadTransportError(err)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("%w: %w", ErrDocumentTransferTimeout, err)
 	}
+
 	return documentTransferFailure(err)
 }
 

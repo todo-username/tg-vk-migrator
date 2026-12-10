@@ -60,17 +60,20 @@ func scanPost(row rowScanner) (*domain.Post, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if pollData != "" {
 		post.Poll = &domain.Poll{}
 		if err := json.Unmarshal([]byte(pollData), post.Poll); err != nil {
 			return nil, fmt.Errorf("post %d: invalid poll_data: %w", post.ID, err)
 		}
 	}
+
 	if len(replyTargets) != 0 {
 		if err := json.Unmarshal(replyTargets, &post.ReplyTargets); err != nil {
 			return nil, fmt.Errorf("post %d: invalid telegram_reply_targets: %w", post.ID, err)
 		}
 	}
+
 	return post, nil
 }
 
@@ -103,6 +106,7 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 	if err != nil {
 		return nil, err
 	}
+
 	defer rows.Close()
 
 	var posts []PostCommentCheck
@@ -115,6 +119,7 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 		}
 		posts = append(posts, post)
 	}
+
 	return posts, rows.Err()
 }
 
@@ -123,6 +128,7 @@ func (r *PostRepository) RecordCommentCheck(ctx context.Context, postID int64, r
 		comments_reply_count = $2, comments_last_reply_id = $3, comments_replies_checked = $4,
 		comments_read_at = CASE WHEN $5 THEN NOW() ELSE comments_read_at END WHERE id = $1`,
 		postID, replyCount, lastReplyID, repliesChecked, repliesRead)
+
 	return err
 }
 
@@ -134,15 +140,18 @@ func (r *PostRepository) CreateWithMedia(ctx context.Context, post *domain.Post,
 		return err
 	}
 	defer tx.Rollback()
+
 	if err := createPost(ctx, tx, post); err != nil {
 		return err
 	}
+
 	for _, item := range media {
 		item.PostID = post.ID
 		if err := createMedia(ctx, tx, item); err != nil {
 			return err
 		}
 	}
+
 	return tx.Commit()
 }
 
@@ -153,6 +162,7 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		if err != nil {
 			return fmt.Errorf("failed to encode poll: %w", err)
 		}
+
 		pollData = sql.NullString{String: string(data), Valid: true}
 	}
 
@@ -164,6 +174,7 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 			return fmt.Errorf("encode Telegram reply targets: %w", err)
 		}
 	}
+
 	query := `
 		INSERT INTO posts (
 			telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
@@ -207,7 +218,6 @@ func createPost(ctx context.Context, db commentQueries, post *domain.Post) error
 		replyTargets,
 		post.PreviewURL,
 	).Scan(&post.ID)
-
 	if err == sql.ErrNoRows {
 		return db.QueryRowContext(ctx,
 			"SELECT id FROM posts WHERE telegram_channel_id = $1 AND vk_group_id = $2 AND telegram_message_id = $3",
@@ -230,6 +240,7 @@ func (r *PostRepository) GetNextPost(ctx context.Context, channelID, groupID int
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+
 	return post, err
 }
 
@@ -244,10 +255,12 @@ func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error
 	if err != nil {
 		return err
 	}
+
 	updated, err := result.RowsAffected()
 	if err == nil && updated != 1 {
 		return fmt.Errorf("post %d is no longer available for processing or has an unresolved VK publication", postID)
 	}
+
 	return err
 }
 
@@ -257,6 +270,7 @@ func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg 
 		SET status = 'failed', error_message = $1, retry_count = COALESCE(retry_count, 0) + 1, retry_after = $3
 		WHERE id = $2
 	`, errorMsg, postID, retryAfter)
+
 	return err
 }
 
@@ -265,12 +279,14 @@ func (r *PostRepository) HasOversizedMedia(ctx context.Context, postID int64) (b
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM media WHERE post_id = $1 AND status = $2)`,
 		postID, domain.StatusUploadTooLarge).Scan(&exists)
+
 	return exists, err
 }
 
 func (r *PostRepository) MarkUploadBlocked(ctx context.Context, postID int64, reason string) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE posts SET status = 'failed', error_message = $2 WHERE id = $1 AND status = 'processing'`, postID, reason)
+
 	return err
 }
 
@@ -284,11 +300,13 @@ func (r *PostRepository) BeginPostPublication(ctx context.Context, postID int64)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("post %d already has a VK ID or unresolved publication, or is no longer processing", postID)
 	}
+
 	return guid, err
 }
 
 func (r *PostRepository) CancelPostPublication(ctx context.Context, postID int64) error {
 	_, err := r.db.ExecContext(ctx, "UPDATE posts SET vk_publication_pending = FALSE WHERE id = $1", postID)
+
 	return err
 }
 
@@ -297,6 +315,7 @@ func (r *PostRepository) MarkPublished(ctx context.Context, postID, vkPostID int
 	if err != nil {
 		return err
 	}
+
 	var savedID int64
 	err = r.db.QueryRowContext(ctx, `
 		WITH published AS (
@@ -307,6 +326,7 @@ func (r *PostRepository) MarkPublished(ctx context.Context, postID, vkPostID int
 			ON CONFLICT (post_id, vk_comment_id) DO NOTHING
 		)
 		SELECT id FROM published`, postID, vkPostID, data).Scan(&savedID)
+
 	return err
 }
 
@@ -317,7 +337,9 @@ func (r *PostRepository) MarkCompleted(ctx context.Context, postID int64, vkPost
 		    error_message = NULL, retry_after = NULL
 		WHERE id = $2
 	`
+
 	_, err := r.db.ExecContext(ctx, query, vkPostID, postID)
+
 	return err
 }
 
@@ -328,6 +350,7 @@ func (r *PostRepository) ResetProcessing(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+
 	return res.RowsAffected()
 }
 
@@ -343,6 +366,7 @@ func (r *PostRepository) MaxMessageID(ctx context.Context, channelID, groupID in
 			          JOIN posts p ON p.id = m.post_id WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2), 0)
 		) ELSE 0 END
 	`, channelID, groupID).Scan(&maxID)
+
 	return maxID, err
 }
 
@@ -352,6 +376,7 @@ func (r *PostRepository) MarkHistoryScanned(ctx context.Context, channelID, grou
 		VALUES ($1, $2, 1)
 		ON CONFLICT (telegram_channel_id, vk_group_id) DO UPDATE SET text_format_version = EXCLUDED.text_format_version
 		WHERE post_import_pairs.text_format_version < EXCLUDED.text_format_version`, channelID, groupID)
+
 	return err
 }
 
@@ -396,5 +421,6 @@ func (r *PostRepository) FindPublishedVKPost(ctx context.Context, mapping domain
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
+
 	return postID, err
 }

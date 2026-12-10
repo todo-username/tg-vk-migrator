@@ -15,7 +15,9 @@ func (r *PostRepository) LinkExistingPost(ctx context.Context, post *domain.Post
 	if err != nil {
 		return err
 	}
+
 	defer tx.Rollback()
+
 	result, err := tx.ExecContext(ctx, `
 		UPDATE posts p
 		SET vk_post_id = $2, status = 'completed', migrated_at = NOW(),
@@ -27,22 +29,28 @@ func (r *PostRepository) LinkExistingPost(ctx context.Context, post *domain.Post
 	if err != nil {
 		return err
 	}
+
 	count, err := result.RowsAffected()
 	if err != nil {
 		return err
 	}
+
 	if count != 1 {
 		return fmt.Errorf("cannot link VK post %d: it is already linked or Telegram post is processing", vkPostID)
 	}
+
 	if len(comments) == 0 {
 		return tx.Commit()
 	}
+
 	ids := make([]int32, 0, len(comments))
 	dates := make([]time.Time, 0, len(comments))
+
 	for _, comment := range comments {
 		ids = append(ids, int32(comment.TelegramMessageID))
 		dates = append(dates, comment.CreatedAt)
 	}
+
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO comments (post_id, telegram_message_id, text, created_at, status)
 		SELECT $1, message_id, '', MIN(created_at), 'completed'
@@ -54,5 +62,6 @@ func (r *PostRepository) LinkExistingPost(ctx context.Context, post *domain.Post
 	if err != nil {
 		return err
 	}
+
 	return tx.Commit()
 }

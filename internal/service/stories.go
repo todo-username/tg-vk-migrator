@@ -28,10 +28,12 @@ func (s *MigrationService) SyncStories(ctx context.Context, mapping domain.Chann
 		if ctx.Err() != nil {
 			break
 		}
+
 		if _, err := s.MigrateStory(ctx, mapping, storyID); err != nil {
 			result = errors.Join(result, err)
 		}
 	}
+
 	return result
 }
 
@@ -44,13 +46,16 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 	if err != nil {
 		return 0, err
 	}
+
 	if !claimed {
 		return s.storyRepo.PublishedID(ctx, channelID, groupID, storyID)
 	}
+
 	defer func() {
 		if result != nil {
 			retryCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
+
 			result = errors.Join(result, s.storyRepo.ScheduleRetry(retryCtx, channelID, groupID, storyID))
 		}
 	}()
@@ -59,11 +64,13 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 	if err != nil {
 		return 0, err
 	}
+
 	if uploadResult == "" {
 		data, err := prepareStoryMedia(ctx, file.Type == domain.MediaTypeVideo, file.Data)
 		if err != nil {
 			return 0, fmt.Errorf("prepare Telegram story %d: %w", storyID, err)
 		}
+
 		if err := reserveVKOperation(ctx,
 			func(ctx context.Context) error { return s.storyRepo.BeginStoryUpload(ctx, channelID, groupID, storyID) },
 			func(ctx context.Context) error {
@@ -71,15 +78,19 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 			}); err != nil {
 			return 0, err
 		}
+
 		uploadResult, err = s.vkClient.UploadStoryMedia(ctx, groupID, data, file.Type == domain.MediaTypeVideo)
 		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
+
 		if err != nil {
 			if uploadRejected(err) {
 				err = errors.Join(err, s.storyRepo.CancelStoryUpload(saveCtx, channelID, groupID, storyID))
 			}
+
 			return 0, err
 		}
+
 		if err := s.retryOperation(saveCtx, func() error {
 			return s.storyRepo.SaveUpload(saveCtx, channelID, groupID, storyID, uploadResult)
 		}); err != nil {
@@ -90,6 +101,7 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+
 	if err := reserveVKOperation(ctx,
 		func(ctx context.Context) error {
 			return s.storyRepo.BeginStoryPublication(ctx, channelID, groupID, storyID)
@@ -99,23 +111,30 @@ func (s *MigrationService) MigrateStory(ctx context.Context, mapping domain.Chan
 		}); err != nil {
 		return 0, err
 	}
+
 	vkStoryID, err := s.vkClient.PublishStory(ctx, groupID, uploadResult)
 	if err != nil {
 		if vk.PublicationRejected(err) {
 			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
+
 			err = errors.Join(err, s.storyRepo.CancelStoryPublication(saveCtx, channelID, groupID, storyID))
 		}
+
 		return 0, err
 	}
+
 	saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
+
 	if err := s.retryOperation(saveCtx, func() error {
 		return s.storyRepo.MarkPublished(saveCtx, channelID, groupID, storyID, vkStoryID)
 	}); err != nil {
 		return 0, fmt.Errorf("VK story %d was published but could not be saved: %w", vkStoryID, err)
 	}
+
 	s.log.Info("Story migrated", "telegram_channel_id", channelID, "telegram_story_id", storyID,
 		"vk_group_id", groupID, "vk_story_id", vkStoryID)
+
 	return vkStoryID, nil
 }

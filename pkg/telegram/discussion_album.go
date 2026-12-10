@@ -18,17 +18,20 @@ func (c *Client) GetDiscussionAlbum(ctx context.Context, channelID int64, thread
 	if err != nil {
 		return DiscussionAlbum{}, err
 	}
+
 	var result *tg.MessagesDiscussionMessage
 	err = c.call(ctx, func(api *tg.Client) error {
 		var err error
 		result, err = api.MessagesGetDiscussionMessage(ctx, &tg.MessagesGetDiscussionMessageRequest{
 			Peer: inputPeer(channel), MsgID: threadID,
 		})
+
 		return err
 	})
 	if err != nil {
 		return DiscussionAlbum{}, err
 	}
+
 	return discussionAlbum(result.Messages, channel.ChannelID, threadID), nil
 }
 
@@ -36,11 +39,13 @@ func discussionAlbum(messages []tg.MessageClass, channelID int64, threadID int) 
 	if len(messages) == 0 {
 		return DiscussionAlbum{}
 	}
+
 	// Telegram возвращает корень обсуждения последним сообщением.
 	root, ok := messages[len(messages)-1].(*tg.Message)
 	if !ok {
 		return DiscussionAlbum{}
 	}
+
 	peer, ok := root.PeerID.(*tg.PeerChannel)
 	group, grouped := root.GetGroupedID()
 	if !ok || peer.ChannelID == channelID || !grouped || group == 0 || forwardedChannelPost(root, channelID) != threadID {
@@ -53,13 +58,16 @@ func discussionAlbum(messages []tg.MessageClass, channelID int64, threadID int) 
 		if !ok || message.ID == root.ID || message.GroupedID != group {
 			continue
 		}
+
 		if source, ok := message.PeerID.(*tg.PeerChannel); !ok || source.ChannelID != peer.ChannelID {
 			continue
 		}
+
 		if id := forwardedChannelPost(message, channelID); id > 0 && id != threadID {
 			album.Members[message.ID] = id
 		}
 	}
+
 	return album
 }
 
@@ -68,12 +76,15 @@ func forwardedChannelPost(message *tg.Message, channelID int64) int {
 	if !ok {
 		return 0
 	}
+
 	source, ok := header.FromID.(*tg.PeerChannel)
 	if !ok {
 		source, ok = header.SavedFromPeer.(*tg.PeerChannel)
 	}
+
 	if ok && source.ChannelID == channelID {
 		return header.ChannelPost
 	}
+
 	return 0
 }

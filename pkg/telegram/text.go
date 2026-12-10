@@ -13,6 +13,7 @@ func renderText(text string, entities []tg.MessageEntityClass) string {
 	if len(entities) == 0 {
 		return text
 	}
+
 	type insertion struct {
 		at, other int
 		order     int
@@ -35,37 +36,47 @@ func renderText(text string, entities []tg.MessageEntityClass) string {
 		if !validStart || !validEnd || end <= start {
 			continue
 		}
+
 		prefix, suffix := textMarkers(entity, text[start:end])
 		if prefix != "" {
 			insertions = append(insertions, insertion{at: start, other: end, order: order, open: true, text: prefix})
 		}
+
 		if suffix != "" {
 			_, link := entity.(*tg.MessageEntityTextURL)
 			insertions = append(insertions, insertion{at: end, other: start, order: order, link: link, text: suffix})
 		}
 	}
+
 	slices.SortStableFunc(insertions, func(a, b insertion) int {
 		if a.at != b.at {
 			return a.at - b.at
 		}
+
 		if a.open != b.open {
 			if a.open {
 				return 1
 			}
+
 			return -1
 		}
+
 		if a.link != b.link {
 			if a.link {
 				return 1
 			}
+
 			return -1
 		}
+
 		if a.other != b.other {
 			return b.other - a.other
 		}
+
 		if a.open {
 			return a.order - b.order
 		}
+
 		return b.order - a.order
 	})
 
@@ -77,6 +88,7 @@ func renderText(text string, entities []tg.MessageEntityClass) string {
 		position = insert.at
 	}
 	rendered.WriteString(text[position:])
+
 	return rendered.String()
 }
 
@@ -89,6 +101,7 @@ func textMarkers(entity tg.MessageEntityClass, text string) (string, string) {
 	case *tg.MessageEntityBlockquote:
 		return "\n> ", "\n"
 	}
+
 	return "", ""
 }
 
@@ -100,5 +113,6 @@ func containsWebURL(text, target string) bool {
 			return true
 		}
 	}
+
 	return false
 }

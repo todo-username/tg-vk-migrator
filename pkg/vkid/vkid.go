@@ -65,11 +65,13 @@ func RandomString(n int) (string, error) {
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
+
 	return base64.RawURLEncoding.EncodeToString(buf)[:n], nil
 }
 
 func CodeChallenge(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
+
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
@@ -82,6 +84,7 @@ func BuildAuthURL(clientID, redirectURI, scope, state, codeChallenge string) str
 	q.Set("state", state)
 	q.Set("code_challenge", codeChallenge)
 	q.Set("code_challenge_method", "S256")
+
 	return AuthorizeURL + "?" + q.Encode()
 }
 
@@ -99,6 +102,7 @@ func Exchange(ctx context.Context, httpClient *http.Client, clientID, redirectUR
 	if err != nil {
 		return nil, err
 	}
+
 	return &Token{
 		ClientID:     clientID,
 		AccessToken:  resp.AccessToken,
@@ -130,16 +134,20 @@ func Refresh(ctx context.Context, httpClient *http.Client, t *Token) (*Token, er
 
 	nt := *t
 	nt.AccessToken = resp.AccessToken
+
 	if resp.RefreshToken != "" {
 		nt.RefreshToken = resp.RefreshToken
 	}
+
 	if resp.Scope != "" {
 		nt.Scope = resp.Scope
 	}
+
 	if resp.UserID != 0 {
 		nt.UserID = resp.UserID
 	}
 	nt.ExpiresAt = expiresAt(resp.ExpiresIn)
+
 	return &nt, nil
 }
 
@@ -147,6 +155,7 @@ func expiresAt(expiresIn int64) time.Time {
 	if expiresIn <= 0 {
 		expiresIn = 3600
 	}
+
 	return time.Now().Add(time.Duration(expiresIn) * time.Second)
 }
 
@@ -159,6 +168,7 @@ func postToken(ctx context.Context, httpClient *http.Client, form url.Values, st
 	if err != nil {
 		return nil, err
 	}
+
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := httpClient.Do(req)
@@ -176,15 +186,19 @@ func postToken(ctx context.Context, httpClient *http.Client, form url.Values, st
 	if err := json.Unmarshal(body, &tr); err != nil {
 		return nil, fmt.Errorf("vk id token response (status %d): %s", resp.StatusCode, truncate(string(body), 300))
 	}
+
 	if tr.Error != "" {
 		return nil, fmt.Errorf("vk id: %s: %s", tr.Error, tr.ErrorDescription)
 	}
+
 	if tr.AccessToken == "" {
 		return nil, fmt.Errorf("vk id: empty access_token (status %d)", resp.StatusCode)
 	}
+
 	if tr.State != "" && tr.State != state {
 		return nil, errors.New("vk id: state mismatch in token response")
 	}
+
 	return &tr, nil
 }
 
@@ -192,6 +206,7 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
+
 	return s[:n] + "..."
 }
 
@@ -200,13 +215,16 @@ func LoadToken(path string) (*Token, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	var t Token
 	if err := json.Unmarshal(data, &t); err != nil {
 		return nil, fmt.Errorf("invalid token file %s: %w", path, err)
 	}
+
 	if t.RefreshToken == "" || t.ClientID == "" || t.DeviceID == "" {
 		return nil, fmt.Errorf("token file %s is incomplete: run ./vk_auth again", path)
 	}
+
 	return &t, nil
 }
 
@@ -216,26 +234,34 @@ func SaveToken(path string, t *Token) error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".vk_token_*.tmp")
 	if err != nil {
 		return err
 	}
+
 	defer os.Remove(tmp.Name())
 
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
+
 		return err
 	}
+
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
+
 		return err
 	}
+
 	if err := tmp.Close(); err != nil {
 		return err
 	}
+
 	return os.Rename(tmp.Name(), path)
 }
 
@@ -253,6 +279,7 @@ func NewTokenSource(path string) (*TokenSource, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	return &TokenSource{
 		path:       path,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
@@ -263,6 +290,7 @@ func NewTokenSource(path string) (*TokenSource, error) {
 func (s *TokenSource) UserID() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return s.token.UserID
 }
 
@@ -273,9 +301,11 @@ func (s *TokenSource) AccessToken(ctx context.Context) (string, error) {
 	if time.Until(s.token.ExpiresAt) > refreshBefore {
 		return s.token.AccessToken, nil
 	}
+
 	if err := s.refreshLocked(ctx); err != nil {
 		return "", err
 	}
+
 	return s.token.AccessToken, nil
 }
 
@@ -289,9 +319,11 @@ func (s *TokenSource) ForceRefresh(ctx context.Context, failedToken string) (str
 	if s.token.AccessToken != failedToken {
 		return s.token.AccessToken, nil
 	}
+
 	if err := s.refreshLocked(ctx); err != nil {
 		return "", err
 	}
+
 	return s.token.AccessToken, nil
 }
 
@@ -300,6 +332,7 @@ func (s *TokenSource) refreshLocked(ctx context.Context) error {
 	// refresh token одноразовый, поэтому берём самый свежий.
 	if fileToken, err := LoadToken(s.path); err == nil && fileToken.RefreshToken != s.token.RefreshToken {
 		s.token = fileToken
+
 		if time.Until(s.token.ExpiresAt) > refreshBefore {
 			return nil
 		}
@@ -309,11 +342,14 @@ func (s *TokenSource) refreshLocked(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to refresh VK token (run ./vk_auth again if this persists): %w", err)
 	}
+
 	// Старый refresh token уже недействителен, поэтому новый используем в любом случае.
 	s.token = nt
+
 	if err := SaveToken(s.path, nt); err != nil {
 		// Без сохранения после перезапуска придётся авторизоваться заново.
 		return fmt.Errorf("VK token refreshed but not saved to %s: %w", s.path, err)
 	}
+
 	return nil
 }

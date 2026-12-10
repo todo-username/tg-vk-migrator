@@ -18,6 +18,7 @@ type RateLimiter struct {
 func New(requestsPerSecond int) *RateLimiter {
 	rate := time.Duration(max(1, requestsPerSecond))
 	interval := (time.Second-1)/rate + 1
+
 	return &RateLimiter{
 		interval: interval, baseInterval: interval,
 		done: make(chan struct{}),
@@ -28,6 +29,7 @@ func New(requestsPerSecond int) *RateLimiter {
 func (rl *RateLimiter) Pause(duration time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+
 	if until := time.Now().Add(duration); until.After(rl.next) {
 		rl.next = until
 	}
@@ -37,6 +39,7 @@ func (rl *RateLimiter) Pause(duration time.Duration) {
 func (rl *RateLimiter) SetIntervalMultiplier(multiplier int) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+
 	rl.interval = rl.baseInterval * time.Duration(max(1, multiplier))
 }
 
@@ -45,6 +48,7 @@ func (rl *RateLimiter) Wait(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+
 		select {
 		case <-rl.done:
 			return context.Canceled
@@ -57,8 +61,10 @@ func (rl *RateLimiter) Wait(ctx context.Context) error {
 		if delay <= 0 {
 			rl.next = now.Add(rl.interval)
 			rl.mu.Unlock()
+
 			return nil
 		}
+
 		rl.mu.Unlock()
 
 		timer := time.NewTimer(delay)
@@ -66,9 +72,11 @@ func (rl *RateLimiter) Wait(ctx context.Context) error {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
+
 			return ctx.Err()
 		case <-rl.done:
 			timer.Stop()
+
 			return context.Canceled
 		}
 	}

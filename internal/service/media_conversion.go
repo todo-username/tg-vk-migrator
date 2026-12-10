@@ -24,6 +24,7 @@ func animationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]byte,
 		// Встроенный декодер VP9 в FFmpeg игнорирует альфа-канал WebM.
 		inputArgs = append(inputArgs, "-c:v", "libvpx-vp9")
 	}
+
 	return convertMedia(ctx, data, ".gif", inputArgs,
 		[]string{"-an", "-vf", "fps=15,scale=w='min(480,iw)':h=-1:flags=lanczos," + gifPaletteFilter, "-gifflags", "0"})
 }
@@ -35,6 +36,7 @@ func wallAnimationAsGIF(ctx context.Context, data []byte, webmSticker bool) ([]b
 		inputArgs = append(inputArgs, "-c:v", "libvpx-vp9")
 	}
 	const squarePixels = "scale=w='max(1,round(iw*if(gt(sar,0),sar,1)))':h=ih,setsar=1,"
+
 	return convertMedia(ctx, data, ".gif", inputArgs,
 		[]string{"-an", "-vf", squarePixels + gifPaletteFilter, "-fps_mode", "passthrough", "-gifflags", "0"})
 }
@@ -53,6 +55,7 @@ func prepareStoryMedia(ctx context.Context, video bool, data []byte) ([]byte, er
 				"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-threads:v", "1",
 				"-c:a", "aac", "-movflags", "+faststart"})
 	}
+
 	return convertMedia(ctx, data, ".jpg", []string{"-format_whitelist", "jpeg_pipe,png_pipe,webp_pipe"},
 		[]string{"-vf", portrait, "-frames:v", "1", "-q:v", "3", "-threads", "1"})
 }
@@ -66,6 +69,7 @@ func convertMedia(ctx context.Context, data []byte, extension string, inputArgs,
 
 	input := filepath.Join(dir, "input")
 	output := filepath.Join(dir, "output"+extension)
+
 	if err := os.WriteFile(input, data, 0600); err != nil {
 		return nil, err
 	}
@@ -75,9 +79,11 @@ func convertMedia(ctx context.Context, data []byte, extension string, inputArgs,
 	args = append(args, "-i", input)
 	args = append(args, outputArgs...)
 	args = append(args, output)
+
 	if logs, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(string(logs)))
 	}
+
 	return os.ReadFile(output)
 }
 

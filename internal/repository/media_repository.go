@@ -36,6 +36,7 @@ func createMedia(ctx context.Context, db commentQueries, media *domain.Media) er
 		media.TelegramFileType,
 		media.Status,
 	)
+
 	return err
 }
 
@@ -53,6 +54,7 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 	if err != nil {
 		return nil, err
 	}
+
 	defer rows.Close()
 
 	var mediaList []*domain.Media
@@ -86,7 +88,9 @@ func (r *MediaRepository) UpdateStatus(ctx context.Context, mediaID int64, statu
 		SET status = $1, error_message = $2, retry_count = COALESCE(retry_count, 0) + 1
 		WHERE id = $3
 	`
+
 	_, err := r.db.ExecContext(ctx, query, status, errorMsg, mediaID)
+
 	return err
 }
 
@@ -94,6 +98,7 @@ func (r *MediaRepository) BeginMediaUpload(ctx context.Context, mediaID int64, p
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE media SET vk_upload_pending = TRUE WHERE id = $1 AND NOT vk_upload_pending
 		  AND COALESCE(vk_attachment_type, '') = $2 AND COALESCE(vk_attachment_id, '') = $3`, mediaID, previousKind, previousID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("media %d has an unresolved VK upload, changed, or is missing", mediaID))
 }
 
@@ -106,11 +111,13 @@ func (r *MediaRepository) SaveMediaVideoReservation(ctx context.Context, mediaID
 		)
 		INSERT INTO media_auto_wall (media_id, video) SELECT id, $2 FROM reserved
 		ON CONFLICT (media_id, video) DO UPDATE SET video = EXCLUDED.video`, mediaID, video)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for media %d", mediaID))
 }
 
 func (r *MediaRepository) CancelMediaUpload(ctx context.Context, mediaID int64) error {
 	_, err := r.db.ExecContext(ctx, "UPDATE media SET vk_upload_pending = FALSE, vk_video_reservation = '' WHERE id = $1", mediaID)
+
 	return err
 }
 
@@ -124,7 +131,9 @@ func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAtt
 		    error_message = NULL
 		WHERE id = $3
 	`
+
 	result, err := r.db.ExecContext(ctx, query, vkAttachmentType, vkAttachmentID, mediaID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK upload for missing media %d", mediaID))
 }
 
@@ -134,5 +143,6 @@ func (r *MediaRepository) SaveDocumentAccessKey(ctx context.Context, mediaID int
 		UPDATE media SET vk_attachment_id = $1
 		WHERE id = $2 AND vk_attachment_type = 'doc' AND vk_attachment_id = $3
 		  AND status = 'completed' AND NOT vk_upload_pending`, newID, mediaID, oldID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("saved document receipt changed for media %d", mediaID))
 }

@@ -91,6 +91,7 @@ func Load() (*Config, error) {
 		if tgID == 0 {
 			return nil, errors.New("CHANNEL_MAPPINGS: telegram channel id must not be 0")
 		}
+
 		if vkID <= 0 {
 			return nil, fmt.Errorf("CHANNEL_MAPPINGS: VK group id for channel %d must be a positive number (without minus)", tgID)
 		}
@@ -111,9 +112,11 @@ func Load() (*Config, error) {
 	if cfg.TelegramRateLimit <= 0 || cfg.VKRateLimit <= 0 {
 		return nil, errors.New("TELEGRAM_RATE_LIMIT and VK_RATE_LIMIT must be positive")
 	}
+
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 100
 	}
+
 	if cfg.RetryMaxAttempts <= 0 {
 		cfg.RetryMaxAttempts = 1
 	}
@@ -125,16 +128,20 @@ func parseExistingPosts(value string) ([]ExistingPost, error) {
 	if value == "" {
 		return nil, nil
 	}
+
 	var posts []ExistingPost
 	if err := json.Unmarshal([]byte(value), &posts); err != nil {
 		return nil, fmt.Errorf("parse EXISTING_POST_MAPPINGS: %w", err)
 	}
+
 	sources := make(map[[3]int64]bool, len(posts))
 	targets := make(map[[2]int64]bool, len(posts))
+
 	for _, post := range posts {
 		if post.TelegramChannelID == 0 || post.TelegramMessageID <= 0 || post.VKGroupID <= 0 || post.VKPostID <= 0 {
 			return nil, errors.New("EXISTING_POST_MAPPINGS: invalid Telegram or VK ID")
 		}
+
 		source := [3]int64{post.TelegramChannelID, post.VKGroupID, int64(post.TelegramMessageID)}
 		target := [2]int64{post.VKGroupID, post.VKPostID}
 		if sources[source] || targets[target] {
@@ -142,6 +149,7 @@ func parseExistingPosts(value string) ([]ExistingPost, error) {
 		}
 		sources[source], targets[target] = true, true
 	}
+
 	return posts, nil
 }
 
@@ -149,31 +157,39 @@ func parseChatMappings(value string) (map[int64]int64, error) {
 	if value == "" {
 		return nil, nil
 	}
+
 	var mappings map[int64]int64
 	if err := json.Unmarshal([]byte(value), &mappings); err != nil {
 		return nil, fmt.Errorf("failed to parse VK_CHAT_MAPPINGS: %w", err)
 	}
+
 	const peerOffset = 2_000_000_000
 	targets := make(map[int64]bool, len(mappings))
+
 	for telegramID, vkID := range mappings {
 		if vkID >= peerOffset {
 			vkID -= peerOffset
 		}
+
 		if telegramID >= 0 || vkID <= 0 || vkID >= peerOffset {
 			return nil, errors.New("VK_CHAT_MAPPINGS: expected a negative Telegram chat ID and a positive VK chat ID")
 		}
+
 		if targets[vkID] {
 			return nil, fmt.Errorf("VK_CHAT_MAPPINGS: VK chat %d is mapped more than once", vkID)
 		}
+
 		targets[vkID] = true
 		mappings[telegramID] = vkID
 	}
+
 	return mappings, nil
 }
 
 // UseVKID сообщает, есть ли файл токена VK ID (тогда он используется вместо VK_ACCESS_TOKEN).
 func (c *Config) UseVKID() bool {
 	info, err := os.Stat(c.VKTokenFile)
+
 	return err == nil && !info.IsDir()
 }
 
@@ -182,6 +198,7 @@ func (c *Config) MaxFileSizeBytes() int64 {
 	if c.MaxFileSizeMB <= 0 {
 		return 0
 	}
+
 	return int64(c.MaxFileSizeMB) * 1024 * 1024
 }
 
@@ -189,6 +206,7 @@ func getEnvOrDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
 	}
+
 	return defaultValue
 }
 
@@ -197,5 +215,6 @@ func getEnvAsInt(key string, defaultValue int) int {
 	if err != nil {
 		return defaultValue
 	}
+
 	return value
 }

@@ -41,7 +41,9 @@ func (r *PostRepository) AutoWallVideos(ctx context.Context, mapping domain.Chan
 	if err != nil {
 		return nil, err
 	}
+
 	defer rows.Close()
+
 	var videos []AutoWallVideo
 	for rows.Next() {
 		var v AutoWallVideo
@@ -49,11 +51,13 @@ func (r *PostRepository) AutoWallVideos(ctx context.Context, mapping domain.Chan
 		if err := rows.Scan(&v.CommentID, &v.MediaID, &v.PostID, &v.ParentID, &v.WallID, &v.Video, &v.State, &v.Snapshot, &v.ReservedAt, &v.Completed, &ids, &v.Manual); err != nil {
 			return nil, err
 		}
+
 		if err := json.Unmarshal(ids, &v.VKCommentIDs); err != nil {
 			return nil, err
 		}
 		videos = append(videos, v)
 	}
+
 	return videos, rows.Err()
 }
 
@@ -68,12 +72,15 @@ func (r *PostRepository) SetAutoWallState(ctx context.Context, v AutoWallVideo, 
 			      AND m.vk_attachment_id = $2 AND p.status = 'completed' AND p.vk_post_id = $8
 			      AND NOT EXISTS (SELECT 1 FROM posts mapped WHERE mapped.vk_group_id = p.vk_group_id AND mapped.vk_post_id = $3)
 			  ))`, v.MediaID, v.Video, wallID, state, v.State, v.WallID, snapshot, v.ParentID)
+
 		return requirePublicationUpdate(result, err, fmt.Sprintf("VK auto wall state changed for media %d", v.MediaID))
 	}
+
 	ids, err := json.Marshal(v.VKCommentIDs)
 	if err != nil {
 		return err
 	}
+
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comment_auto_wall SET wall_id = $3, state = $4, snapshot = $7
 		WHERE comment_id = $1 AND video = $2 AND state = $5 AND wall_id = $6
@@ -84,6 +91,7 @@ func (r *PostRepository) SetAutoWallState(ctx context.Context, v AutoWallVideo, 
 		        SELECT 1 FROM posts mapped WHERE mapped.vk_group_id = p.vk_group_id AND mapped.vk_post_id = $3
 		      )
 		  ))`, v.CommentID, v.Video, wallID, state, v.State, v.WallID, snapshot, ids, v.ParentID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("VK auto wall state changed for comment %d", v.CommentID))
 }
 
@@ -91,6 +99,7 @@ func (r *PostRepository) HasWallMapping(ctx context.Context, groupID, wallID int
 	var exists bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT EXISTS (SELECT 1 FROM posts WHERE vk_group_id = $1 AND vk_post_id = $2)`, groupID, wallID).Scan(&exists)
+
 	return exists, err
 }
 
@@ -104,5 +113,6 @@ func (r *PostRepository) RegisterAutoWallPair(ctx context.Context, mapping domai
 		  AND p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed'
 		  AND m.status = 'completed' AND m.vk_attachment_type = 'video' AND m.uploaded_at IS NOT NULL
 		ON CONFLICT (media_id, video) DO NOTHING`, mapping.TelegramChannelID, mapping.VKGroupID, mediaID, messageID, parentID, wallID)
+
 	return err
 }

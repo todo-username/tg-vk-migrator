@@ -15,6 +15,7 @@ import (
 
 func (c *Client) RecentAutoWallPosts(ctx context.Context, groupID int64) ([]object.WallWallpost, error) {
 	res, err := c.api.WallGet(api.Params{"owner_id": -groupID, "count": 100, "filter": "owner"}.WithContext(ctx))
+
 	return res.Items, err
 }
 
@@ -23,15 +24,19 @@ func (c *Client) ReadAutoWallPost(ctx context.Context, groupID, postID int64) (*
 	if err != nil {
 		return nil, err
 	}
+
 	if len(res.Items) == 0 {
 		return nil, nil
 	}
+
 	if len(res.Items) != 1 || int64(res.Items[0].ID) != postID || int64(res.Items[0].OwnerID) != -groupID {
 		return nil, errors.New("unexpected VK wall response")
 	}
+
 	if bool(res.Items[0].IsDeleted) {
 		return nil, nil
 	}
+
 	return &res.Items[0], nil
 }
 
@@ -100,26 +105,32 @@ func (c *Client) SnapshotAutoWallComment(ctx context.Context, groupID, parentID,
 		if err != nil {
 			return "", err
 		}
+
 		snapshot := part{ID: item.ID, Reply: item.ReplyToComment, Parents: item.ParentsStack, Text: item.Text}
 		for _, attachment := range nativeCommentAttachments(item) {
 			ref := visibleCommentAttachment(attachment)
 			if ref == "" {
 				return "", errors.New("unrecognized native VK attachment")
 			}
+
 			snapshot.Media = append(snapshot.Media, ref)
 			if ref == fmt.Sprintf("video%d_%d", -groupID, videoID) {
 				matches++
 			}
 		}
+
 		parts = append(parts, snapshot)
 	}
+
 	if matches != 1 {
 		return "", errors.New("VK comment does not uniquely contain the native clip")
 	}
+
 	data, err := json.Marshal(parts)
 	if err != nil {
 		return "", err
 	}
+
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
@@ -131,9 +142,11 @@ func (c *Client) DeleteAutoWallPostOnce(ctx context.Context, groupID, postID int
 	if err != nil {
 		return err
 	}
+
 	if result != 1 {
 		return errors.New("VK did not acknowledge wall deletion")
 	}
+
 	return nil
 }
 
@@ -142,6 +155,7 @@ func (c *Client) SnapshotAutoWallPost(ctx context.Context, groupID, postID, vide
 	if err != nil {
 		return "", err
 	}
+
 	if post == nil || post.PostSource.Type != "api" || int64(post.FromID) != -groupID ||
 		!time.Unix(int64(post.Date), 0).After(after) {
 		return "", errors.New("VK did not confirm the mapped wall post")
@@ -200,15 +214,18 @@ func (c *Client) SnapshotAutoWallPost(ctx context.Context, groupID, postID, vide
 	if err != nil {
 		return "", err
 	}
+
 	for _, root := range response.Items {
 		if root.Thread.Count != len(root.Thread.Items) {
 			return "", errors.New("incomplete VK wall comment thread")
 		}
+
 		for _, item := range slices.Concat([]object.WallWallComment{root}, root.Thread.Items) {
 			if item.ID <= 0 || seen[item.ID] || bool(item.Deleted) ||
 				item.PostID != 0 && int64(item.PostID) != postID {
 				return "", errors.New("ambiguous VK wall comment snapshot")
 			}
+
 			seen[item.ID] = true
 			entry := comment{ID: item.ID, Reply: item.ReplyToComment, Text: item.Text}
 			for _, attachment := range nativeCommentAttachments(item) {
@@ -221,9 +238,11 @@ func (c *Client) SnapshotAutoWallPost(ctx context.Context, groupID, postID, vide
 			comments = append(comments, entry)
 		}
 	}
+
 	if len(comments) != post.Comments.Count || response.Count > len(comments) {
 		return "", errors.New("incomplete VK wall comment snapshot")
 	}
+
 	slices.SortFunc(comments, func(a, b comment) int { return a.ID - b.ID })
 
 	data, err := json.Marshal([]any{post.ID, post.Date, post.Text, media, comments})

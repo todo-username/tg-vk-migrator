@@ -27,6 +27,7 @@ var ErrCommentPhotoUnverified = errors.New("VK comment photo correspondence is u
 
 func (c *Client) VerifyCommentTarget(ctx context.Context, groupID, postID, commentID int64) error {
 	_, err := c.readComment(ctx, groupID, postID, commentID)
+
 	return err
 }
 
@@ -36,6 +37,7 @@ func (c *Client) VerifyComment(ctx context.Context, groupID, postID, commentID i
 	if err != nil {
 		return err
 	}
+
 	return c.verifyCommentAttachments(ctx, groupID, item, expected)
 }
 
@@ -46,36 +48,45 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 	if err != nil {
 		return err
 	}
+
 	if item.Text != previousText && item.Text != text {
 		return fmt.Errorf("%w: text of comment %d has changed", ErrCommentPublicationConflict, commentID)
 	}
+
 	err = c.verifyCommentAttachments(ctx, groupID, item, attachments)
 	if err == nil && item.Text == text {
 		return nil
 	}
+
 	if err != nil {
 		if !errors.Is(err, ErrCommentAttachmentsMissing) {
 			return err
 		}
+
 		// Восстанавливаем вложения только для строгого упорядоченного подмножества известных вложений.
 		// Неожиданные, переставленные или неопознанные копии исключают правку.
 		if err := c.verifyRestorableCommentSubset(ctx, groupID, item, attachments); err != nil {
 			return err
 		}
 	}
+
 	if err := c.EditComment(ctx, groupID, commentID, text, attachments...); err != nil {
 		return err
 	}
+
 	edited, err := c.readComment(ctx, groupID, postID, commentID)
 	if err != nil {
 		return err
 	}
+
 	if err := c.verifyCommentAttachments(ctx, groupID, edited, attachments); err != nil {
 		return err
 	}
+
 	if edited.Text != text {
 		return fmt.Errorf("VK did not confirm updated text for comment %d", commentID)
 	}
+
 	return nil
 }
 
@@ -90,6 +101,7 @@ func nativeCommentAttachments(item object.WallWallComment) []object.WallCommentA
 			attachments = append(attachments, attachment)
 		}
 	}
+
 	return attachments
 }
 
@@ -98,6 +110,7 @@ func (c *Client) verifyRestorableCommentSubset(ctx context.Context, groupID int6
 	if len(actual) == 0 && len(expected) > 0 {
 		return nil
 	}
+
 	// В части не более двух вложений. Если осталось одно, перед восстановлением всей части нужно
 	// подтвердить его однозначное соответствие.
 	if len(actual) == 1 && len(expected) == 2 {
@@ -106,26 +119,32 @@ func (c *Client) verifyRestorableCommentSubset(ctx context.Context, groupID int6
 				return nil
 			}
 		}
+
 		firstPhoto := strings.HasPrefix(expected[0], "photo")
 		secondPhoto := strings.HasPrefix(expected[1], "photo")
 		if firstPhoto != secondPhoto {
 			if firstPhoto {
 				return c.verifyCommentAttachments(ctx, groupID, item, expected[:1])
 			}
+
 			return c.verifyCommentAttachments(ctx, groupID, item, expected[1:])
 		}
 	}
+
 	return fmt.Errorf("%w: comment %d has unexpected attachments", ErrCommentPublicationConflict, item.ID)
 }
 
 func (c *Client) verifyCommentAttachments(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) error {
 	actual := nativeCommentAttachments(item)
 	missing := fmt.Errorf("%w: comment %d", ErrCommentAttachmentsMissing, item.ID)
+
 	if len(actual) != len(expected) {
 		return missing
 	}
+
 	var positions []int
 	var photos []object.PhotosPhoto
+
 	seen := make(map[string]bool, len(actual))
 	for i, attachment := range actual {
 		id := visibleCommentAttachment(attachment)
@@ -133,27 +152,33 @@ func (c *Client) verifyCommentAttachments(ctx context.Context, groupID int64, it
 			return missing
 		}
 		seen[id] = true
+
 		source := commentAttachmentIdentity(expected[i])
 		if source == id {
 			continue
 		}
+
 		if !strings.HasPrefix(source, "photo") || attachment.Type != "photo" ||
 			int64(item.FromID) != -groupID || int64(attachment.Photo.OwnerID) != -groupID ||
 			attachment.Photo.AlbumID != -8 || attachment.Photo.ID <= 0 {
 			return missing
 		}
+
 		// Исходный ID на другой позиции означает перестановку даже при одинаковых пикселях двух снимков.
 		for j, other := range expected {
 			if j != i && commentAttachmentIdentity(other) == id {
 				return missing
 			}
 		}
+
 		positions = append(positions, i)
 		photos = append(photos, attachment.Photo)
 	}
+
 	if len(photos) == 0 {
 		return nil
 	}
+
 	return c.verifyCommentPhotoCopies(ctx, item, expected, positions, photos)
 }
 
@@ -162,10 +187,12 @@ func commentAttachmentIdentity(attachment string) string {
 	if !ok {
 		return attachment
 	}
+
 	id, _, _ := strings.Cut(rest, "_")
 	if clip, ok := strings.CutPrefix(owner, "clip"); ok {
 		owner = "video" + clip
 	}
+
 	return owner + "_" + id
 }
 
@@ -191,25 +218,31 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 	if errors.Is(err, api.ErrNotFound) {
 		return object.WallWallComment{}, fmt.Errorf("VK reports comment %d not found: %w", commentID, err)
 	}
+
 	if err != nil {
 		return object.WallWallComment{}, fmt.Errorf("read VK comment %d: %w", commentID, err)
 	}
+
 	for _, item := range response.Items {
 		if int64(item.ID) != commentID {
 			continue
 		}
+
 		if bool(item.Deleted) {
 			return object.WallWallComment{}, fmt.Errorf("%w: comment %d is deleted", ErrCommentPublicationConflict, commentID)
 		}
+
 		if item.PostID != 0 && int64(item.PostID) != postID ||
 			item.OwnerID != 0 && int64(item.OwnerID) != -groupID ||
 			item.PostOwnerID != 0 && int64(item.PostOwnerID) != -groupID {
 			return object.WallWallComment{}, fmt.Errorf("%w: comment %d reports post_id=%d owner_id=%d post_owner_id=%d",
 				ErrCommentPublicationConflict, commentID, item.PostID, item.OwnerID, item.PostOwnerID)
 		}
+
 		if int64(item.PostID) == postID {
 			return item, nil
 		}
+
 		// Поле post_id необязательно в wall.getComment. Ищем точный ID в нужном посте и, если VK указал
 		// её, в ветке.
 		params := api.Params{"owner_id": -groupID, "post_id": postID, "start_comment_id": commentID, "count": 1}
@@ -218,25 +251,31 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 		} else if item.ReplyToComment > 0 {
 			params["comment_id"] = item.ReplyToComment
 		}
+
 		scoped, err := c.api.WallGetComments(params.WithContext(ctx))
 		if err != nil {
 			return object.WallWallComment{}, fmt.Errorf("find VK comment %d in post %d: %w", commentID, postID, err)
 		}
+
 		for _, match := range scoped.Items {
 			if int64(match.ID) != commentID {
 				continue
 			}
+
 			if bool(match.Deleted) || match.PostID != 0 && int64(match.PostID) != postID ||
 				match.OwnerID != 0 && int64(match.OwnerID) != -groupID ||
 				match.PostOwnerID != 0 && int64(match.PostOwnerID) != -groupID {
 				return object.WallWallComment{}, fmt.Errorf("%w: scoped result disagrees for comment %d", ErrCommentPublicationConflict, commentID)
 			}
+
 			// Поиск в пределах поста подтверждает назначение. Текст и вложения берём из одного ответа
 			// wall.getComment.
 			return item, nil
 		}
+
 		return object.WallWallComment{}, fmt.Errorf("VK did not confirm comment %d in post %d", commentID, postID)
 	}
+
 	return object.WallWallComment{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
 }
 
@@ -255,6 +294,7 @@ func WithVerifiedReplyParent(ctx context.Context, id int64, verifiedAt time.Time
 
 func (p verifiedReplyParent) recent() bool {
 	age := time.Since(p.at)
+
 	return p.id > 0 && age >= 0 && age < 15*time.Second
 }
 
@@ -264,17 +304,20 @@ func replyParentParameterError(err *api.Error) bool {
 	if err.Code != api.ErrParam {
 		return false
 	}
+
 	fields := strings.FieldsFunc(strings.ToLower(err.Message), func(r rune) bool {
 		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	if !slices.Contains(fields, "reply_to_comment") {
 		return false
 	}
+
 	for _, name := range []string{"owner_id", "post_id", "from_group", "guid", "attachments", "message"} {
 		if slices.Contains(fields, name) {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -284,6 +327,7 @@ func commentAPIError(err *api.Error) error {
 	if err.Code != api.ErrParam {
 		return fmt.Errorf("VK API error %d: %w", err.Code, err.Code)
 	}
+
 	msg := strings.ToLower(err.Message)
 	var fields []string
 	for _, name := range []string{"owner_id", "post_id", "from_group", "reply_to_comment", "guid", "attachments", "message"} {
@@ -291,9 +335,11 @@ func commentAPIError(err *api.Error) error {
 			fields = append(fields, name)
 		}
 	}
+
 	detail := "missing or invalid parameter"
 	if len(fields) != 0 {
 		detail += "; VK mentioned " + strings.Join(fields, ", ")
 	}
+
 	return fmt.Errorf("VK API error %d (%s): %w", err.Code, detail, err.Code)
 }

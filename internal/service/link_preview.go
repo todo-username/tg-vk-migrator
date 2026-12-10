@@ -13,11 +13,13 @@ func singlePreviewURL(group []telegram.Message) string {
 		if message.PreviewURL == "" {
 			continue
 		}
+
 		if preview != "" && preview != message.PreviewURL {
 			return ""
 		}
 		preview = message.PreviewURL
 	}
+
 	return preview
 }
 
@@ -27,5 +29,6 @@ func validWallPreviewURL(raw string) bool {
 		return false
 	}
 	link, err := url.Parse(raw)
+
 	return err == nil && (link.Scheme == "https" || link.Scheme == "http") && link.Hostname() != "" && link.User == nil
 }

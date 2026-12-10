@@ -30,10 +30,12 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
+
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return telegramPostLink{}
 	}
+
 	// Ссылка на стену VK не может обозначать комментарий, ветку или позицию воспроизведения.
 	query := parsed.Query()
 	for _, key := range []string{"thread", "comment", "t", "task", "option"} {
@@ -41,6 +43,7 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 			return telegramPostLink{}
 		}
 	}
+
 	host := strings.TrimPrefix(strings.ToLower(parsed.Host), "www.")
 	if parsed.Scheme == "tg" {
 		switch host {
@@ -49,28 +52,36 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 		case "resolve":
 			if query.Get("domain") != "" {
 				id, _ := strconv.Atoi(query.Get("post"))
+
 				return telegramPostLink{username: query.Get("domain"), messageID: id}
 			}
 		}
+
 		return telegramPostLink{}
 	}
+
 	if host != "t.me" && host != "telegram.me" {
 		return telegramPostLink{}
 	}
+
 	path := strings.TrimPrefix(parsed.Path, "/")
 	if parts := privatePostPath.FindStringSubmatch(path); parts != nil {
 		return privateTelegramPostLink(parts[1], parts[2])
 	}
+
 	if parts := postPath.FindStringSubmatch(path); parts != nil && !strings.EqualFold(parts[1], "c") {
 		id, _ := strconv.Atoi(parts[2])
+
 		return telegramPostLink{username: parts[1], messageID: id}
 	}
+
 	return telegramPostLink{}
 }
 
 func privateTelegramPostLink(channel, message string) telegramPostLink {
 	channelID, _ := strconv.ParseInt(channel, 10, 64)
 	messageID, _ := strconv.Atoi(message)
+
 	return telegramPostLink{channelID: channelID, messageID: messageID}
 }
 
@@ -80,13 +91,16 @@ func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.C
 		if !ok {
 			return "", false, nil
 		}
+
 		id, err := s.postRepo.FindPublishedVKPost(ctx, target, ref.messageID)
 		if err != nil {
 			return "", false, err
 		}
+
 		if id == 0 {
 			return "", true, nil
 		}
+
 		return fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id), false, nil
 	})
 }
@@ -100,21 +114,25 @@ func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replac
 		if start > 0 && isURLContinuation(text[start-1]) {
 			continue
 		}
+
 		raw := text[start:end]
 		trimmed := strings.TrimRight(raw, ".,!?;:'…*_~`|")
 		ref := parseTelegramPostLink(trimmed)
 		if ref.messageID <= 0 {
 			continue
 		}
+
 		replacement, wait, err := lookup(ref)
 		if err != nil {
 			return "", false, err
 		}
 		unresolved = unresolved || wait
+
 		if replacement == "" {
 			continue
 		}
 		result.WriteString(text[last:start])
+
 		// Оставляем символы форматирования за пределами ссылки, которую распознаёт VK.
 		if suffix := raw[len(trimmed):]; strings.ContainsAny(suffix, "*_~`|") {
 			result.WriteByte('(')
@@ -125,10 +143,12 @@ func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replac
 		}
 		last = start + len(trimmed)
 	}
+
 	if last == 0 {
 		return text, unresolved, nil
 	}
 	result.WriteString(text[last:])
+
 	return result.String(), unresolved, nil
 }
 
@@ -142,13 +162,16 @@ func (s *MigrationService) linkTarget(source domain.ChannelMapping, link telegra
 		link.username != "" && s.tgClient.ChannelHasUsername(source.TelegramChannelID, link.username) {
 		return source, true
 	}
+
 	for channelID, groupID := range s.cfg.ChannelMappings {
 		if link.channelID != telegram.RawChannelID(channelID) &&
 			(link.username == "" || !s.tgClient.ChannelHasUsername(channelID, link.username)) {
 			continue
 		}
+
 		return domain.ChannelMapping{TelegramChannelID: channelID, VKGroupID: groupID}, true
 	}
+
 	return domain.ChannelMapping{}, false
 }
 
@@ -158,9 +181,11 @@ func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.Cha
 	if err != nil {
 		return errors.Join(result, err)
 	}
+
 	for _, edit := range edits {
 		result = errors.Join(result, s.syncLinkEdit(ctx, mapping, edit))
 	}
+
 	return result
 }
 
@@ -170,11 +195,14 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 		if err != nil {
 			return err
 		}
+
 		defer unlock()
+
 		fresh, err := s.postRepo.ReloadCommentLinkEdit(ctx, edit)
 		if err != nil || fresh == nil {
 			return err
 		}
+
 		edit = *fresh
 		photoAttachments := slices.Concat(edit.Attachments, edit.VideoAttachments)
 		ctx, err = commentPhotoContext(ctx, repo, edit.CommentID, photoAttachments)
@@ -192,9 +220,11 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 		if complete {
 			edit.VideoAttachments = attachments
 		}
+
 		if errors.Is(err, vk.ErrCommentVideosProcessing) || err == nil && !complete {
 			return s.postRepo.RecordLinkEdit(ctx, edit, true)
 		}
+
 		if err == nil {
 			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
 		}
@@ -212,12 +242,15 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 			err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
 		}
 	}
+
 	if err != nil {
 		return errors.Join(fmt.Errorf("update VK post %d, comment %d: %w", edit.VKPostID, edit.VKCommentID, err),
 			s.postRepo.RecordLinkEdit(ctx, edit, true))
 	}
+
 	edit.SentText = text
 	edit.Attachments = attachments
 	edit.VideoAttachments = nil
+
 	return s.postRepo.RecordLinkEdit(ctx, edit, unresolved)
 }

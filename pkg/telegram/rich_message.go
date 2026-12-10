@@ -25,6 +25,7 @@ func (c *richContent) blocks(blocks []tg.PageBlockClass, separator string) strin
 			text = append(text, value)
 		}
 	}
+
 	return strings.Join(text, separator)
 }
 
@@ -32,18 +33,23 @@ func (c *richContent) block(block tg.PageBlockClass) string {
 	switch value := block.(type) {
 	case *tg.PageBlockPhoto:
 		c.attachments = append(c.attachments, richAttachment{id: value.PhotoID, photo: true})
+
 		return textWithURL(richCaption(value.Caption), value.URL)
 	case *tg.PageBlockVideo:
 		c.attachments = append(c.attachments, richAttachment{id: value.VideoID})
+
 		return richCaption(value.Caption)
 	case *tg.PageBlockAudio:
 		c.attachments = append(c.attachments, richAttachment{id: value.AudioID})
+
 		return richCaption(value.Caption)
 	case *tg.PageBlockDocument:
 		c.attachments = append(c.attachments, richAttachment{id: value.DocumentID})
+
 		return richCaption(value.Caption)
 	case *tg.PageBlockSlideshow:
 		c.carousel = true
+
 		return joinText(c.blocks(value.Items, "\n"), richCaption(value.Caption))
 	case *tg.PageBlockCollage:
 		return joinText(c.blocks(value.Items, "\n"), richCaption(value.Caption))
@@ -62,6 +68,7 @@ func (c *richContent) block(block tg.PageBlockClass) string {
 		for _, button := range value.Buttons {
 			buttons = append(buttons, renderRichButton(button.Text, button.Type))
 		}
+
 		return joinText(buttons...)
 	case *tg.PageBlockDivider:
 		return "—"
@@ -81,6 +88,7 @@ func (c *richContent) block(block tg.PageBlockClass) string {
 				lines = append(lines, listMarker(item.Checkbox, item.Checked)+c.blocks(item.Blocks, "\n"))
 			}
 		}
+
 		return strings.Join(lines, "\n")
 	case *tg.PageBlockOrderedList:
 		var lines []string
@@ -93,6 +101,7 @@ func (c *richContent) block(block tg.PageBlockClass) string {
 				lines = append(lines, number+c.blocks(item.Blocks, "\n"))
 			}
 		}
+
 		return strings.Join(lines, "\n")
 	case *tg.PageBlockTable:
 		lines := []string{renderRichText(value.Title)}
@@ -103,6 +112,7 @@ func (c *richContent) block(block tg.PageBlockClass) string {
 			}
 			lines = append(lines, strings.Join(cells, " | "))
 		}
+
 		return joinText(lines...)
 	case interface{ GetText() tg.RichTextClass }:
 		return renderRichText(value.GetText())
@@ -115,9 +125,11 @@ func listMarker(checkbox, checked bool) string {
 	if !checkbox {
 		return "• "
 	}
+
 	if checked {
 		return "☑ "
 	}
+
 	return "☐ "
 }
 
@@ -129,6 +141,7 @@ func quoteText(text string) string {
 	if text == "" {
 		return ""
 	}
+
 	return "> " + strings.ReplaceAll(text, "\n", "\n> ")
 }
 
@@ -139,6 +152,7 @@ func joinText(parts ...string) string {
 			result = append(result, part)
 		}
 	}
+
 	return strings.Join(result, "\n")
 }
 
@@ -162,6 +176,7 @@ func renderRichText(text tg.RichTextClass) string {
 		for _, part := range value.Texts {
 			result.WriteString(renderRichText(part))
 		}
+
 		return result.String()
 	case *tg.TextURL:
 		return textWithURL(renderRichText(value.Text), value.URL)
@@ -187,6 +202,7 @@ func renderRichButton(text tg.RichTextClass, kind tg.InlineButtonTypeClass) stri
 	if link, ok := kind.(*tg.InlineButtonTypeURL); ok {
 		return textWithURL(label, link.URL)
 	}
+
 	return label
 }
 
@@ -197,13 +213,16 @@ func (attachment richAttachment) telegramMedia(rich tg.RichMessage) tg.MessageMe
 				return &tg.MessageMediaPhoto{Photo: photo}
 			}
 		}
+
 		return nil
 	}
+
 	for _, raw := range rich.Documents {
 		if doc, ok := raw.(*tg.Document); ok && doc.ID == attachment.id {
 			return &tg.MessageMediaDocument{Document: doc}
 		}
 	}
+
 	return nil
 }
 
@@ -211,18 +230,23 @@ func messageMediaAt(msg *tg.Message, index int) (tg.MessageMediaClass, error) {
 	if index == 0 {
 		return msg.Media, nil
 	}
+
 	rich, ok := msg.GetRichMessage()
 	if !ok {
 		return nil, fmt.Errorf("message %d has no rich media", msg.ID)
 	}
+
 	var content richContent
 	content.blocks(rich.Blocks, "\n")
+
 	if index < 1 || index > len(content.attachments) {
 		return nil, fmt.Errorf("message %d has no attachment at position %d", msg.ID, index)
 	}
+
 	media := content.attachments[index-1].telegramMedia(rich)
 	if media == nil {
 		return nil, fmt.Errorf("message %d attachment %d has no downloadable media", msg.ID, index)
 	}
+
 	return media, nil
 }

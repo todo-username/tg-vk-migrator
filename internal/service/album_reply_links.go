@@ -19,10 +19,12 @@ func (s *MigrationService) postAlbumReplyTargets(ctx context.Context, post *doma
 	if post.GroupedID == 0 || len(ids) < 2 {
 		return nil
 	}
+
 	known := make(map[int]bool, len(replies))
 	for _, reply := range replies {
 		known[reply.MessageID] = true
 	}
+
 	if !slices.ContainsFunc(replies, func(reply telegram.Comment) bool {
 		return reply.DiscussionID > 0 && reply.ReplyToID > 0 && !known[reply.ReplyToID]
 	}) {
@@ -32,16 +34,20 @@ func (s *MigrationService) postAlbumReplyTargets(ctx context.Context, post *doma
 	discussion, err := s.tgClient.GetDiscussionAlbum(ctx, post.TelegramChannelID, threadID)
 	if err != nil {
 		s.log.Warn("Could not read Telegram discussion album", "post_id", post.ID, "error", err)
+
 		return nil
 	}
+
 	ordered := slices.Clone(ids)
 	slices.Sort(ordered)
 	ordered = slices.Compact(ordered)
+
 	targets := make(map[int]albumReplyTarget)
 	for _, reply := range replies {
 		if reply.DiscussionID != discussion.DiscussionID || known[reply.ReplyToID] {
 			continue
 		}
+
 		targetID := discussion.Members[reply.ReplyToID]
 		if index, found := slices.BinarySearch(ordered, targetID); found && targetID > 0 {
 			targets[reply.MessageID] = albumReplyTarget{
@@ -50,6 +56,7 @@ func (s *MigrationService) postAlbumReplyTargets(ctx context.Context, post *doma
 			}
 		}
 	}
+
 	return targets
 }
 
@@ -57,15 +64,19 @@ func (s *MigrationService) albumReplyContext(album commentAlbum, parent commentA
 	if parent.messageID != 0 {
 		return ""
 	}
+
 	for _, item := range album.items {
 		if target, ok := postTargets[item.MessageID]; ok {
 			label := fmt.Sprintf("Ответ на элемент №%d альбома публикации", target.position)
+
 			if link := s.telegramMessageLink(target.message); link != "" {
 				label += ": " + link
 			}
+
 			return label
 		}
 	}
+
 	return ""
 }
 
@@ -76,5 +87,6 @@ func commentReplyContext(saved string) string {
 			return ""
 		}
 	}
+
 	return saved
 }

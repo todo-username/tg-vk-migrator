@@ -20,11 +20,13 @@ func NewPollProbeClient(tokens TokenProvider, limiter *ratelimiter.RateLimiter, 
 	client := NewClient(tokens, limiter, log)
 	client.pollProbe = true
 	client.api.Client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 	return client
 }
 
 func (c *Client) InspectWallPoll(ctx context.Context, groupID, pollID int64) error {
 	_, err := c.readWallPoll(ctx, groupID, pollID)
+
 	return err
 }
 
@@ -45,6 +47,7 @@ func hasPollAttachment(parameters []api.Params) bool {
 			}
 		}
 	}
+
 	return false
 }
 
@@ -71,9 +74,11 @@ func pollAPIError(method string, response *api.Error, cause error, token string)
 	if token != "" {
 		message = strings.ReplaceAll(message, token, " [REDACTED] ")
 	}
+
 	message = strings.ToLower(pollErrorValues.ReplaceAllString(message, " [REDACTED] "))
 	message = pollErrorContractions.Replace(message)
 	words := pollErrorWords.FindAllString(message, 65)
+
 	var safe []string
 	for _, word := range words {
 		if !slices.Contains(pollErrorVocabulary, word) {
@@ -82,9 +87,11 @@ func pollAPIError(method string, response *api.Error, cause error, token string)
 				continue
 			}
 		}
+
 		safe = append(safe, word)
 	}
 	detail := fmt.Sprintf("%s code=%d subcode=%d error_msg=%q", method, response.Code, response.Subcode, strings.Join(safe, " "))
+
 	return &pollRequestError{cause: cause, detail: detail, accessFailure: pollErrorAccess.MatchString(message)}
 }
 
@@ -97,6 +104,7 @@ func PollProbeFailure(err error, write bool) string {
 	if hasResponse {
 		message = response.detail
 	}
+
 	var category string
 	switch {
 	case errors.Is(err, errPublicationNotSent):
@@ -112,5 +120,6 @@ func PollProbeFailure(err error, write bool) string {
 	default:
 		category = "read_failed"
 	}
+
 	return category + ": " + message
 }

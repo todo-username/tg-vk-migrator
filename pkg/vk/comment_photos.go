@@ -34,11 +34,13 @@ func WithCommentPhotoReceipts(ctx context.Context, receipts map[string]domain.Co
 	if len(receipts) == 0 {
 		return ctx
 	}
+
 	return context.WithValue(ctx, commentPhotoReceiptsKey{}, receipts)
 }
 
 func commentPhotoReceipts(ctx context.Context) map[string]domain.CommentPhotoReceipt {
 	receipts, _ := ctx.Value(commentPhotoReceiptsKey{}).(map[string]domain.CommentPhotoReceipt)
+
 	return receipts
 }
 
@@ -47,12 +49,14 @@ func keyedCommentPhotos(ctx context.Context, attachments []string) []string {
 	if len(receipts) == 0 {
 		return attachments
 	}
+
 	keyed := slices.Clone(attachments)
 	for i, attachment := range keyed {
 		if key := receipts[attachment].AccessKey; photoAccessKey.MatchString(key) {
 			keyed[i] += "_" + key
 		}
 	}
+
 	return keyed
 }
 
@@ -61,14 +65,16 @@ func (c *Client) UploadCommentPhoto(ctx context.Context, groupID int64, data []b
 	if err != nil {
 		return "", "", domain.CommentPhotoReceipt{}, err
 	}
-	// Загрузка уже прошла. Сбой необязательной проверки CDN, включая отмену, не должен вести к её
-	// повтору.
+
+	// Загрузка уже прошла. Сбой необязательной проверки CDN, включая отмену, не должен вести к её повтору.
 	evidenceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+
 	receipt := domain.CommentPhotoReceipt{
 		AccessKey: photo.AccessKey,
 		Upload:    photoFingerprint(evidenceCtx, data, 0, 0),
 	}
+
 	renditions := fullSizeRenditions(photo)
 	if len(renditions) == 0 {
 		if fetched, ok := c.lookupCommentPhoto(evidenceCtx, photo.ToAttachment(), receipt.AccessKey); ok {
@@ -79,20 +85,24 @@ func (c *Client) UploadCommentPhoto(ctx context.Context, groupID int64, data []b
 		}
 	}
 	receipt.FullSize = c.photoFingerprints(evidenceCtx, renditions)
+
 	return "photo", strings.TrimPrefix(photo.ToAttachment(), "photo"), receipt, nil
 }
 
 func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object.PhotosPhoto, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+
 	param := strings.TrimPrefix(id, "photo")
 	if photoAccessKey.MatchString(key) {
 		param += "_" + key
 	}
+
 	photos, err := c.api.PhotosGetByID(api.Params{"photos": param, "photo_sizes": true}.WithContext(ctx))
 	if err != nil || len(photos) != 1 || photos[0].ToAttachment() != id {
 		return object.PhotosPhoto{}, false
 	}
+
 	return photos[0], true
 }
 
@@ -110,11 +120,13 @@ func largestPhotoRenditions(photo object.PhotosPhoto, minLongEdge float64) []obj
 		if r.Width <= 0 || r.Height <= 0 {
 			return
 		}
+
 		size := r.Width * r.Height
 		if size > area {
 			area = size
 			best = best[:0]
 		}
+
 		if size == area && max(r.Width, r.Height) >= minLongEdge && r.URL != "" && len(best) < 2 &&
 			!slices.ContainsFunc(best, func(b object.BaseImage) bool { return b.URL == r.URL }) {
 			best = append(best, r)
@@ -123,9 +135,11 @@ func largestPhotoRenditions(photo object.PhotosPhoto, minLongEdge float64) []obj
 	for _, size := range photo.Sizes {
 		add(size.BaseImage)
 	}
+
 	for _, image := range photo.Images {
 		add(image.BaseImage)
 	}
+
 	return best
 }
 
@@ -135,11 +149,13 @@ func (c *Client) photoFingerprints(ctx context.Context, renditions []object.Base
 		if ctx.Err() != nil {
 			break
 		}
+
 		fingerprint, err := c.downloadPhotoFingerprint(ctx, rendition)
 		if err == nil && !slices.Contains(fingerprints, fingerprint) {
 			fingerprints = append(fingerprints, fingerprint)
 		}
 	}
+
 	return fingerprints
 }
 
@@ -151,6 +167,7 @@ func fingerprintsMatch(a, b []domain.PhotoFingerprint) bool {
 			}
 		}
 	}
+
 	return false
 }
 
@@ -159,14 +176,17 @@ func fingerprintsMatch(a, b []domain.PhotoFingerprint) bool {
 func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallWallComment, expected []string, positions []int, photos []object.PhotosPhoto) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+
 	refs := make([][]domain.PhotoFingerprint, len(positions))
 	uploads := make([][]domain.PhotoFingerprint, len(positions))
 	receipts := commentPhotoReceipts(ctx)
+
 	for i, pos := range positions {
 		id := commentAttachmentIdentity(expected[pos])
 		receipt := receipts[id]
 		uploads[i] = []domain.PhotoFingerprint{receipt.Upload}
 		refs[i] = append(slices.Clone(receipt.FullSize), receipt.Upload)
+
 		if len(receipt.FullSize) == 0 {
 			key := receipt.AccessKey
 			if key == "" {
@@ -175,11 +195,13 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 					key = ""
 				}
 			}
+
 			if source, ok := c.lookupCommentPhoto(ctx, id, key); ok {
 				refs[i] = append(refs[i], c.photoFingerprints(ctx, fullSizeRenditions(source))...)
 			}
 		}
 	}
+
 	for i, photo := range photos {
 		renditions := fullSizeRenditions(photo)
 		if len(renditions) == 0 {
@@ -188,30 +210,34 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 				renditions = fullSizeRenditions(photo)
 			}
 		}
+
 		references := refs
 		if len(renditions) == 0 {
-			// Уменьшенную версию можно подтверждать по точным данным загрузки. Две копии CDN могут совпасть
-			// лишь по миниатюре.
+			// Уменьшенную версию можно подтверждать по точным данным загрузки. Две копии CDN могут совпасть лишь по миниатюре.
 			references = uploads
 			if uploads[i][0] != (domain.PhotoFingerprint{}) {
 				renditions = largestPhotoRenditions(photo, 0)
 			}
 		}
+
 		actual := c.photoFingerprints(ctx, renditions)
 		if !fingerprintsMatch(references[i], actual) {
 			return fmt.Errorf("%w: comment %d has unexpected attachments or no exact photo evidence at position %d",
 				ErrCommentPhotoUnverified, item.ID, positions[i]+1)
 		}
+
 		for j := range references {
 			if j != i && fingerprintsMatch(references[j], actual) {
 				return fmt.Errorf("%w: comment %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, item.ID, positions[i]+1)
 			}
 		}
 	}
+
 	for i, photo := range photos {
 		c.log.Info("VK comment photo copy verified", "vk_comment_id", item.ID,
 			"source_photo", commentAttachmentIdentity(expected[positions[i]]), "published_photo", photo.ToAttachment())
 	}
+
 	return nil
 }
 
@@ -222,34 +248,43 @@ func (c *Client) downloadPhotoFingerprint(ctx context.Context, rendition object.
 		!isVKCommentPhotoHost(imageURL.Hostname()) {
 		return empty, errors.New("unrecognized VK photo CDN URL")
 	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL.String(), nil)
 	if err != nil {
 		return empty, errors.New("invalid VK photo CDN request")
 	}
+
 	req.Header.Set("Accept", "image/jpeg, image/png")
 	client := *c.httpClient
 	client.Jar = nil
 	client.Timeout = 2500 * time.Millisecond
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return empty, uploadTransportError(err)
 	}
+
 	defer resp.Body.Close()
+
 	if resp.StatusCode != http.StatusOK {
 		return empty, fmt.Errorf("VK photo CDN returned HTTP %d", resp.StatusCode)
 	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPhotoBytes+1))
 	if err != nil {
 		return empty, errors.New("could not read VK photo CDN response")
 	}
+
 	if len(body) > maxPhotoBytes {
 		return empty, errors.New("VK photo rendition exceeds size limit")
 	}
+
 	fingerprint := photoFingerprint(ctx, body, rendition.Width, rendition.Height)
 	if fingerprint.RasterV2 == "" {
 		return empty, errors.New("VK photo CDN response is not a complete supported image")
 	}
+
 	return fingerprint, nil
 }
 
@@ -258,15 +293,18 @@ func photoFingerprint(ctx context.Context, data []byte, width, height float64) d
 	if len(data) > maxPhotoBytes || ctx.Err() != nil {
 		return fingerprint
 	}
+
 	info, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || info.Width <= 0 || info.Height <= 0 || info.Width > 25_000_000/info.Height ||
 		width > 0 && float64(info.Width) != width || height > 0 && float64(info.Height) != height {
 		return fingerprint
 	}
+
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return fingerprint
 	}
+
 	hash := sha256.New()
 	var dimensions [8]byte
 	binary.BigEndian.PutUint32(dimensions[:4], uint32(info.Width))
@@ -274,10 +312,12 @@ func photoFingerprint(ctx context.Context, data []byte, width, height float64) d
 	hash.Write(dimensions[:])
 	bounds := img.Bounds()
 	row := make([]byte, info.Width*8)
+
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		if ctx.Err() != nil {
 			return fingerprint
 		}
+
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			rgba := straightRGBA16(img.At(x, y))
 			pixel := row[(x-bounds.Min.X)*8:]
@@ -289,6 +329,7 @@ func photoFingerprint(ctx context.Context, data []byte, width, height float64) d
 		hash.Write(row)
 	}
 	fingerprint.RasterV2 = fmt.Sprintf("%x", hash.Sum(nil))
+
 	return fingerprint
 }
 
@@ -305,5 +346,6 @@ func straightRGBA16(pixel color.Color) color.NRGBA64 {
 
 func isVKCommentPhotoHost(host string) bool {
 	host = strings.ToLower(host)
+
 	return strings.HasSuffix(host, ".userapi.com") || strings.HasSuffix(host, ".vkuserphoto.ru")
 }

@@ -99,6 +99,7 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 		  AND stored.telegram_album_ids @> jsonb_build_array(old.telegram_message_id)`,
 		comment.PostID, comment.TelegramMessageID, comment.Text, comment.CreatedAt, comment.Status,
 		comment.TelegramMediaThreadID, comment.TelegramReplyToID, album, comment.TelegramHeader, comment.TelegramAudioOnly, comment.ReplyContext)
+
 	return err
 }
 
@@ -108,6 +109,7 @@ func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int
 	if err != nil {
 		return 0, false, err
 	}
+
 	err = r.db.QueryRowContext(ctx, `
 		SELECT telegram_message_id, telegram_album_ids = '[]'::jsonb
 		FROM comments
@@ -123,6 +125,7 @@ func (r *CommentRepository) ExistingAlbumComment(ctx context.Context, postID int
 	if err == sql.ErrNoRows {
 		return 0, false, nil
 	}
+
 	return canonical, split, err
 }
 
@@ -139,6 +142,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	if excludeCompleted {
 		statusFilter += " AND status <> 'completed'"
 	}
+
 	query := `
 		SELECT id, post_id, telegram_message_id, COALESCE(vk_comment_id, 0),
 			   text, telegram_header, status, COALESCE(error_message, ''), COALESCE(retry_count, 0),
@@ -153,6 +157,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	if err != nil {
 		return nil, err
 	}
+
 	defer rows.Close()
 
 	var comments []*domain.Comment
@@ -184,12 +189,15 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 		if err != nil {
 			return nil, err
 		}
+
 		if err := json.Unmarshal(album, &comment.TelegramAlbumIDs); err != nil {
 			return nil, fmt.Errorf("read album for comment %d: %w", comment.ID, err)
 		}
+
 		if err := json.Unmarshal(vkCommentIDs, &comment.VKCommentIDs); err != nil {
 			return nil, fmt.Errorf("read vk_comment_ids for comment %d: %w", comment.ID, err)
 		}
+
 		comments = append(comments, comment)
 	}
 
@@ -201,6 +209,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 func (r *CommentRepository) SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error {
 	result, err := r.db.ExecContext(ctx, `
         UPDATE comments SET telegram_audio_only = $1 WHERE id = $2`, audioOnly, commentID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save audio classification for comment %d", commentID))
 }
 
@@ -215,9 +224,11 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
+
 	if err != nil {
 		return err
 	}
+
 	return fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
 }
 
@@ -226,6 +237,7 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
 	var exists bool
 	var attachment sql.NullString
+
 	err := r.db.QueryRowContext(ctx, `
 		SELECT vk_media_uploads ? $2::text, CASE WHEN jsonb_typeof(vk_media_uploads->$2::text) = 'string'
 			     THEN vk_media_uploads->>$2::text END FROM comments WHERE id = $1`,
@@ -233,9 +245,11 @@ func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID in
 	if err != nil {
 		return "", err
 	}
+
 	if exists && !attachment.Valid {
 		return "", fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
 	}
+
 	return attachment.String, nil
 }
 
@@ -243,6 +257,7 @@ func (r *CommentRepository) BeginCommentMediaUpload(ctx context.Context, comment
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_media_uploads = vk_media_uploads || jsonb_build_object($2::text, 'null'::jsonb)
 		WHERE id = $1 AND NOT (vk_media_uploads ? $2::text)`, commentID, slot)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot begin upload for comment %d media %s: slot unavailable", commentID, slot))
 }
 
@@ -250,6 +265,7 @@ func (r *CommentRepository) CancelCommentMediaUpload(ctx context.Context, commen
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_media_uploads = vk_media_uploads - $2::text
 		WHERE id = $1 AND vk_media_uploads->$2::text = 'null'::jsonb`, commentID, slot)
+
 	return err
 }
 
@@ -259,6 +275,7 @@ func (r *CommentRepository) SaveCommentVideoReservation(ctx context.Context, com
 		    jsonb_build_object($2::text, jsonb_build_object('video', $3::text))
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb
 		   OR vk_media_uploads->$2::text = jsonb_build_object('video', $3::text))`, commentID, slot, video)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK video reservation for comment %d media %s", commentID, slot))
 }
 
@@ -274,6 +291,7 @@ func (r *CommentRepository) SaveCommentRoundVideoReservation(ctx context.Context
 		INSERT INTO comment_auto_wall (comment_id, video)
 		SELECT id, $3 FROM reserved
 		ON CONFLICT (comment_id, video) DO UPDATE SET video = EXCLUDED.video`, commentID, slot, video)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK round video reservation for comment %d media %s", commentID, slot))
 }
 
@@ -283,6 +301,7 @@ func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentI
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3
 		   OR 'video' || (vk_media_uploads->$2::text->>'video') = $3)`,
 		commentID, slot, attachment)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save upload for comment %d media %s", commentID, slot))
 }
 
@@ -292,12 +311,14 @@ func (r *CommentRepository) SaveCommentPhotoUpload(ctx context.Context, commentI
 	if err != nil {
 		return err
 	}
+
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_media_uploads = vk_media_uploads ||
 		    jsonb_build_object($2::text, $3::text, 'photo:' || $3::text, $4::jsonb)
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR
 		    (vk_media_uploads->>$2::text = $3 AND vk_media_uploads->('photo:' || $3::text) = $4::jsonb))`,
 		commentID, slot, attachment, string(data))
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save photo upload for comment %d media %s", commentID, slot))
 }
 
@@ -313,16 +334,19 @@ func (r *CommentRepository) CommentPhotoReceipts(ctx context.Context, commentID 
 	if err != nil {
 		return nil, err
 	}
+
 	var receipts map[string]domain.CommentPhotoReceipt
 	if err := json.Unmarshal(data, &receipts); err != nil {
 		// Ошибка JSON может содержать сохранённый ключ или содержимое квитанции.
 		return nil, fmt.Errorf("invalid photo receipts for comment %d", commentID)
 	}
+
 	return receipts, nil
 }
 
 func (r *CommentRepository) SaveRepairAttachment(ctx context.Context, commentID int64, attachment string) error {
 	result, err := r.db.ExecContext(ctx, "UPDATE comments SET vk_repair_attachment = $1 WHERE id = $2", attachment, commentID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save repair plan for missing comment %d", commentID))
 }
 
@@ -339,6 +363,7 @@ func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64,
 			'Attachments', to_jsonb((string_to_array($1, ','))[1:2]),
 			'VideoAttachments', NULL::jsonb)
 		FROM repair r WHERE e.post_id = r.post_id AND e.vk_comment_id = r.vk_comment_id`, attachment, commentID)
+
 	return err
 }
 
@@ -348,6 +373,7 @@ func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64,
 func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error) {
 	var vkID int64
 	var complete bool
+
 	err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE((vk_comment_ids->>-1)::bigint, vk_comment_id, 0),
 		       status = 'completed' AND NOT vk_publication_pending AND vk_repair_attachment = ''
@@ -366,6 +392,7 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 	if err == sql.ErrNoRows {
 		return 0, false, false, nil
 	}
+
 	return vkID, err == nil, complete, err
 }
 
@@ -387,6 +414,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -397,6 +425,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 			return nil, fmt.Errorf("unmarshal vk_comment_ids: %w", err)
 		}
 	}
+
 	if len(vkCommentIDs) == 0 && vkCommentID > 0 {
 		vkCommentIDs = []int64{vkCommentID}
 	}
@@ -408,6 +437,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	comment.ID = id
 	comment.VKCommentID = vkCommentID
 	comment.VKCommentIDs = vkCommentIDs
+
 	return &comment, nil
 }
 
@@ -418,9 +448,11 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 	if err != nil {
 		return nil, nil, err
 	}
+
 	unlock := func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+
 		var released bool
 		if err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", -postID).Scan(&released); err != nil {
 			// Соединение с неизвестным состоянием блокировки нельзя возвращать в пул.
@@ -430,8 +462,10 @@ func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (Comment
 	}
 	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", -postID); err != nil {
 		unlock()
+
 		return nil, nil, err
 	}
+
 	return &CommentRepository{db: conn, pool: r.pool}, unlock, nil
 }
 
@@ -440,11 +474,13 @@ func (r *CommentRepository) BeginCommentPublication(ctx context.Context, comment
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_publication_pending = TRUE
 		WHERE id = $1 AND NOT vk_publication_pending`, commentID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("comment %d has an unresolved VK publication or is missing", commentID))
 }
 
 func (r *CommentRepository) CancelCommentPublication(ctx context.Context, commentID int64) error {
 	_, err := r.db.ExecContext(ctx, "UPDATE comments SET vk_publication_pending = FALSE WHERE id = $1", commentID)
+
 	return err
 }
 
@@ -452,10 +488,12 @@ func requirePublicationUpdate(result sql.Result, err error, message string) erro
 	if err != nil {
 		return err
 	}
+
 	count, err := result.RowsAffected()
 	if err == nil && count != 1 {
 		return fmt.Errorf("%s", message)
 	}
+
 	return err
 }
 
@@ -464,9 +502,11 @@ func (r *CommentRepository) SaveVKCommentIDs(ctx context.Context, commentID int6
 	if err != nil {
 		return err
 	}
+
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE comments SET vk_comment_ids = $1, vk_publication_pending = FALSE WHERE id = $2`,
 		string(ids), commentID)
+
 	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save VK IDs for missing comment %d", commentID))
 }
 
@@ -475,11 +515,13 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 	if err != nil {
 		return err
 	}
+
 	if len(vkCommentIDs) > 0 {
 		ids, err := json.Marshal(vkCommentIDs)
 		if err != nil {
 			return err
 		}
+
 		_, err = r.db.ExecContext(ctx, `
 			WITH published AS (
 				UPDATE comments
@@ -490,8 +532,10 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 			INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
 			SELECT post_id, $1, $4::jsonb FROM published WHERE $4::jsonb IS NOT NULL
 			ON CONFLICT (post_id, vk_comment_id) DO NOTHING`, vkCommentID, string(ids), commentID, data)
+
 		return err
 	}
+
 	_, err = r.db.ExecContext(ctx, `
 		WITH published AS (
 			UPDATE comments
@@ -502,12 +546,14 @@ func (r *CommentRepository) MarkCompleted(ctx context.Context, commentID, vkComm
 		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
 		SELECT post_id, $1, $3::jsonb FROM published WHERE $3::jsonb IS NOT NULL
 		ON CONFLICT (post_id, vk_comment_id) DO NOTHING`, vkCommentID, commentID, data)
+
 	return err
 }
 
 func (r *CommentRepository) MarkUploadTooLarge(ctx context.Context, commentID int64, reason string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE comments SET status = $2, error_message = $3 WHERE id = $1`,
 		commentID, domain.StatusUploadTooLarge, reason)
+
 	return err
 }
 
@@ -517,7 +563,9 @@ func (r *CommentRepository) MarkFailed(ctx context.Context, commentID int64, err
 		SET status = 'failed', error_message = $1, retry_count = COALESCE(retry_count, 0) + 1, retry_after = $3
 		WHERE id = $2
 	`
+
 	_, err := r.db.ExecContext(ctx, query, errorMsg, commentID, retryAfter)
+
 	return err
 }
 
@@ -540,5 +588,6 @@ func (r *CommentRepository) SaveRoundVideoRepair(ctx context.Context, comment *d
 			END)
 		FROM repaired r WHERE e.post_id = r.post_id AND e.vk_comment_id = r.vk_comment_id`,
 		comment.ID, attachment, text, oldLink)
+
 	return err
 }

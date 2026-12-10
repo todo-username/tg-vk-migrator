@@ -20,6 +20,7 @@ type commentAlbum struct {
 func groupCommentAlbums(replies []telegram.Comment) []commentAlbum {
 	var albums []commentAlbum
 	groups := make(map[int64]int)
+
 	for _, reply := range replies {
 		if reply.GroupedID != 0 && len(reply.Media) > 0 {
 			if index, exists := groups[reply.GroupedID]; exists {
@@ -30,46 +31,55 @@ func groupCommentAlbums(replies []telegram.Comment) []commentAlbum {
 		}
 		albums = append(albums, commentAlbum{items: []telegram.Comment{reply}})
 	}
+
 	for i := range albums {
 		album := &albums[i]
 		slices.SortFunc(album.items, func(a, b telegram.Comment) int { return cmp.Compare(a.MessageID, b.MessageID) })
 		album.canonicalID = album.items[0].MessageID
 	}
+
 	return albums
 }
 
 func (album commentAlbum) IDs() []int {
 	ids := make([]int, 0, len(album.items))
+
 	for _, item := range album.items {
 		ids = append(ids, item.MessageID)
 	}
+
 	return ids
 }
 
 func resolveCommentAlbums(ctx context.Context, repo commentRepository, postID int64, replies []telegram.Comment, force bool) ([]commentAlbum, error) {
 	albums := groupCommentAlbums(replies)
 	resolved := make([]commentAlbum, 0, len(albums))
+
 	for _, album := range albums {
 		if album.items[0].GroupedID == 0 || len(album.items[0].Media) == 0 {
 			resolved = append(resolved, album)
 			continue
 		}
+
 		canonical, split, err := repo.ExistingAlbumComment(ctx, postID, album.IDs())
 		if err != nil {
 			return nil, err
 		}
+
 		if split {
 			for _, item := range album.items {
 				resolved = append(resolved, commentAlbum{items: []telegram.Comment{item}, canonicalID: item.MessageID})
 			}
 			continue
 		}
+
 		if canonical != 0 {
 			album.canonicalID = canonical
 			album.alreadySent = !force
 		}
 		resolved = append(resolved, album)
 	}
+
 	return resolved, nil
 }
 
@@ -85,6 +95,7 @@ func albumCommentParents(albums []commentAlbum, rawParents map[int]int) map[int]
 			canonical[item.MessageID] = album.canonicalID
 		}
 	}
+
 	parents := make(map[int]commentAlbumParent)
 	for _, album := range albums {
 		for _, item := range album.items {
@@ -96,6 +107,7 @@ func albumCommentParents(albums []commentAlbum, rawParents map[int]int) map[int]
 			}
 		}
 	}
+
 	return parents
 }
 
@@ -110,15 +122,19 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 	if err != nil {
 		return err
 	}
+
 	parents := albumCommentParents(albums, telegramCommentParents(replies))
 	byMessage := make(map[int]telegram.Comment, len(replies))
+
 	for _, reply := range replies {
 		byMessage[reply.MessageID] = reply
 	}
+
 	for _, album := range albums {
 		if album.alreadySent {
 			continue
 		}
+
 		first := album.items[0]
 		parent := parents[album.canonicalID]
 		comment := &domain.Comment{
@@ -130,28 +146,35 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 			if item.Text != "" {
 				captions = append(captions, item.Text)
 			}
+
 			if len(item.Media) > 0 {
 				comment.TelegramMediaThreadID = threadID
 			}
+
 			if item.Date.Before(comment.CreatedAt) {
 				comment.CreatedAt = item.Date
 			}
 		}
+
 		audioOnly := audioOnlyCommentAlbum(album.items)
 		comment.TelegramAudioOnly = &audioOnly
 		comment.TelegramHeader = commentHeader(first, byMessage[parent.messageID])
 		comment.ReplyContext = s.albumReplyContext(album, parent, postTargets)
 		comment.Text = strings.Join(captions, "\n\n")
+
 		if first.Poll != nil {
 			comment.Text = commentPollText(comment.Text, first.Poll)
 		}
+
 		if len(album.items) > 1 {
 			comment.TelegramAlbumIDs = album.IDs()
 		}
+
 		if err := repo.Create(ctx, comment); err != nil {
 			return fmt.Errorf("store Telegram comment %d: %w", album.canonicalID, err)
 		}
 	}
+
 	return nil
 }
 
@@ -160,12 +183,14 @@ func audioOnlyCommentAlbum(items []telegram.Comment) bool {
 		if item.Poll != nil || len(item.Media) == 0 {
 			return false
 		}
+
 		for _, media := range item.Media {
 			if media.Type != domain.MediaTypeAudio {
 				return false
 			}
 		}
 	}
+
 	return len(items) > 0
 }
 
@@ -178,25 +203,31 @@ func (s *MigrationService) legacyCommentAudioOnly(ctx context.Context, channelID
 		if err != nil {
 			return nil, err
 		}
+
 		source = make(map[int]telegram.Comment, len(replies))
 		for _, reply := range replies {
 			source[reply.MessageID] = reply
 		}
 		threads[threadID] = source
 	}
+
 	ids := comment.TelegramAlbumIDs
 	if len(ids) == 0 {
 		ids = []int{comment.TelegramMessageID}
 	}
+
 	items := make([]telegram.Comment, 0, len(ids))
 	for _, id := range ids {
 		item, ok := source[id]
 		if !ok {
 			return nil, nil
 		}
+
 		items = append(items, item)
 	}
+
 	audioOnly := audioOnlyCommentAlbum(items)
+
 	return &audioOnly, nil
 }
 
@@ -205,6 +236,7 @@ func commentHeader(author, parent telegram.Comment) string {
 	if parent.MessageID == 0 {
 		return name
 	}
+
 	target := commentAuthorName(parent.Author)
 	if target == "" {
 		target = parent.ChannelTitle
@@ -212,8 +244,10 @@ func commentHeader(author, parent telegram.Comment) string {
 			target = "Канал Telegram"
 		}
 	}
+
 	if name == "" {
 		return "→ " + target
 	}
+
 	return name + " → " + target
 }

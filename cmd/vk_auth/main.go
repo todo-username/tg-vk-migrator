@@ -36,6 +36,7 @@ func main() {
 	if clientID == "" {
 		fail("VK_CLIENT_ID не задан: укажите ID приложения VK ID в .env")
 	}
+
 	redirectURI := envOr("VK_REDIRECT_URI", "http://localhost:8765/callback")
 	tokenFile := envOr("VK_TOKEN_FILE", "session/vk_token.json")
 	scope := envOr("VK_SCOPE", vkid.DefaultScope)
@@ -44,6 +45,7 @@ func main() {
 	if err != nil {
 		fail("не удалось сгенерировать code_verifier: %v", err)
 	}
+
 	state, err := vkid.RandomString(32)
 	if err != nil {
 		fail("не удалось сгенерировать state: %v", err)
@@ -59,9 +61,11 @@ func main() {
 	fmt.Println(authURL)
 	fmt.Println()
 	fmt.Println("2. Разрешите доступ. После этого браузер перейдёт на", redirectURI)
+
 	if srv != nil {
 		fmt.Println("   Если мигратор запущен на этом же компьютере, ответ будет принят автоматически.")
 	}
+
 	fmt.Println("   Если страница не открылась (например, сервер удалённый) — скопируйте")
 	fmt.Println("   ПОЛНЫЙ адрес из адресной строки браузера и вставьте сюда.")
 	fmt.Print("\nАдрес после редиректа: ")
@@ -86,9 +90,11 @@ func main() {
 	if res.err != nil {
 		fail("%v", res.err)
 	}
+
 	if res.state != state {
 		fail("state не совпадает: ответ относится к другому запросу авторизации, запустите vk_auth заново")
 	}
+
 	if res.deviceID == "" {
 		fail("в ответе VK нет device_id")
 	}
@@ -100,6 +106,7 @@ func main() {
 	if err != nil {
 		fail("не удалось получить токен: %v", err)
 	}
+
 	if err := vkid.SaveToken(tokenFile, token); err != nil {
 		fail("не удалось сохранить токен в %s: %v", tokenFile, err)
 	}
@@ -125,28 +132,34 @@ func startCallbackServer(redirectURI string, results chan<- callback) *http.Serv
 	if err != nil {
 		return nil
 	}
+
 	host := u.Hostname()
 	if host != "localhost" && host != "127.0.0.1" {
 		return nil
 	}
+
 	port := u.Port()
 	if port == "" {
 		port = "80"
 	}
+
 	path := u.Path
 	if path == "" {
 		path = "/"
 	}
 
 	mux := http.NewServeMux()
+
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		res := parseQuery(r.URL.Query())
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
 		if res.err != nil {
 			fmt.Fprintf(w, "<h3>Ошибка: %s</h3>", html.EscapeString(res.err.Error()))
 		} else {
 			fmt.Fprint(w, "<h3>Готово. Вкладку можно закрыть и вернуться в терминал.</h3>")
 		}
+
 		select {
 		case results <- res:
 		default:
@@ -156,14 +169,18 @@ func startCallbackServer(redirectURI string, results chan<- callback) *http.Serv
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		fmt.Printf("(не удалось занять порт %s для автоматического приёма ответа: %v)\n", port, err)
+
 		return nil
 	}
+
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Printf("callback server: %v\n", err)
 		}
 	}()
+
 	return srv
 }
 
@@ -172,6 +189,7 @@ func parseRedirect(raw string) callback {
 	if err != nil {
 		return callback{err: fmt.Errorf("не удалось разобрать адрес: %w", err)}
 	}
+
 	q := u.Query()
 	// На случай, если параметры пришли во фрагменте (#...).
 	if q.Get("code") == "" && q.Get("error") == "" && u.Fragment != "" {
@@ -179,6 +197,7 @@ func parseRedirect(raw string) callback {
 			q = fq
 		}
 	}
+
 	return parseQuery(q)
 }
 
@@ -186,24 +205,29 @@ func parseQuery(q url.Values) callback {
 	if e := q.Get("error"); e != "" {
 		return callback{err: fmt.Errorf("VK вернул ошибку: %s: %s", e, q.Get("error_description"))}
 	}
+
 	code := q.Get("code")
 	if code == "" {
 		return callback{err: errors.New("в адресе нет параметра code")}
 	}
+
 	return callback{code: code, state: q.Get("state"), deviceID: q.Get("device_id")}
 }
 
 func missingScopes(requested, granted string) []string {
 	have := make(map[string]bool)
+
 	for _, s := range strings.Fields(strings.ReplaceAll(granted, ",", " ")) {
 		have[s] = true
 	}
+
 	var missing []string
 	for _, s := range strings.Fields(requested) {
 		if !have[s] {
 			missing = append(missing, s)
 		}
 	}
+
 	return missing
 }
 
@@ -211,6 +235,7 @@ func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
+
 	return def
 }
 

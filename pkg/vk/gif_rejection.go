@@ -21,9 +21,11 @@ func (e *GIFRejection) Error() string {
 	if e.detail != nil {
 		return e.detail.Error()
 	}
+
 	if e.Code != 0 {
 		return fmt.Sprintf("VK rejected GIF at %s (API code %d)", e.Stage, e.Code)
 	}
+
 	return "VK rejected GIF at " + e.Stage
 }
 
@@ -31,6 +33,7 @@ func (e *GIFRejection) Unwrap() error {
 	if e.Code != 0 {
 		return e.Code
 	}
+
 	return nil
 }
 
@@ -46,6 +49,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 		if response.Code != api.ErrParam && response.Code != api.ErrSaveFile {
 			return nil
 		}
+
 		gif := false
 		for _, param := range params {
 			if title, _ := param["title"].(string); strings.HasSuffix(strings.ToLower(title), ".gif") {
@@ -53,6 +57,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 				break
 			}
 		}
+
 		if !gif {
 			return nil
 		}
@@ -64,6 +69,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 	if method == "wall.post" && wallPostAccessFailure(message) {
 		return nil
 	}
+
 	if !strings.Contains(message, "wrong_gif_file") &&
 		!strings.Contains(message, "invalid gif") &&
 		!strings.Contains(message, "unsupported gif") &&
@@ -72,6 +78,7 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 		!strings.Contains(message, "cannot publish a gif") {
 		return nil
 	}
+
 	rejection := &GIFRejection{Stage: method, Code: response.Code}
 	if method == "wall.post" {
 		matches := rejectedGIFDocument.FindAllStringSubmatch(message, -1)
@@ -82,5 +89,6 @@ func gifAPIRejection(method string, response *api.Error, params []api.Params) *G
 			return nil
 		}
 	}
+
 	return rejection
 }

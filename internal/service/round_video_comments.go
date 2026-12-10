@@ -17,6 +17,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	if comment.VKRepairAttachment != "" {
 		attachmentList = comment.VKRepairAttachment
 	}
+
 	var existingAttachments []string
 	if attachmentList != "" {
 		existingAttachments = strings.Split(attachmentList, ",")
@@ -47,6 +48,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	if err != nil {
 		return err
 	}
+
 	if len(preparedVideos) != len(formattedVideos) {
 		return fmt.Errorf("VK did not return all attachable videos for comment %d (expected %d, got %d)",
 			vkCommentIDs[0], len(formattedVideos), len(preparedVideos))
@@ -62,10 +64,12 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 
 	guid := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
 	mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
+
 	text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
 	if err != nil {
 		return err
 	}
+
 	parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, existingAttachments, 0, guid)
 	if len(vkCommentIDs) > len(parts) {
 		return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d)", len(vkCommentIDs), len(parts))
@@ -78,21 +82,26 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 			if err != nil {
 				return fmt.Errorf("find parent of Telegram comment %d: %w", comment.TelegramMessageID, err)
 			}
+
 			if !known || !complete {
 				return fmt.Errorf("Telegram comment %d is waiting for parent %d", comment.TelegramMessageID, comment.TelegramReplyToID)
 			}
+
 			for i := range parts {
 				parts[i].ReplyToID = parent
 			}
 		}
+
 		if err := checkCommentChronology(ctx, repo, post.ID, comment); err != nil {
 			return fmt.Errorf("parts count (%d) exceeds VK comment ID count (%d): %w", len(parts), len(vkCommentIDs), err)
 		}
+
 		if comment.VKRepairAttachment == "" {
 			if err := repo.SaveRepairAttachment(ctx, comment.ID, updatedAttachment); err != nil {
 				return err
 			}
 		}
+
 		for _, part := range parts[len(vkCommentIDs):] {
 			vkCommentIDs, err = s.createCommentPart(ctx, repo, post.VKGroupID, post.VKPostID, comment, part, vkCommentIDs)
 			if err != nil {
@@ -105,13 +114,16 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		if position >= 0 && position/vkMaxAttachmentsPerComment != i {
 			continue
 		}
+
 		part := parts[i]
 		if err := s.vkClient.VerifyCommentTarget(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
 			return fmt.Errorf("verify VK comment %d before round video repair: %w", vkID, err)
 		}
+
 		if err := s.vkClient.EditComment(ctx, post.VKGroupID, vkID, part.Text, part.Attachments...); err != nil {
 			return fmt.Errorf("repair round video in VK comment %d: %w", vkID, err)
 		}
+
 		if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID, part.Attachments...); err != nil {
 			return fmt.Errorf("verify repaired VK comment %d: %w", vkID, err)
 		}

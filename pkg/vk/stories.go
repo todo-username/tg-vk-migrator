@@ -21,6 +21,7 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 		if err != nil {
 			return "", beforeMediaSave(fmt.Errorf("get VK video story upload server: %w", err))
 		}
+
 		url = response.UploadURL
 		field, name = "video_file", "story.mp4"
 	} else {
@@ -30,6 +31,7 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 		}
 		url = response.UploadURL
 	}
+
 	if url == "" {
 		return "", beforeMediaSave(errors.New("VK returned no story upload URL"))
 	}
@@ -40,22 +42,27 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 	if err != nil {
 		return "", err
 	}
+
 	if _, err := part.Write(data); err != nil {
 		return "", err
 	}
+
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &body)
 	if err != nil {
 		return "", beforeMediaSave(uploadTransportError(err))
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return "", beforeMediaSave(uploadTransportError(err))
 	}
 	defer resp.Body.Close()
+
 	if resp.StatusCode != http.StatusOK {
 		return "", beforeMediaSave(fmt.Errorf("VK story upload returned HTTP %d", resp.StatusCode))
 	}
@@ -70,12 +77,15 @@ func (c *Client) UploadStoryMedia(ctx context.Context, groupID int64, data []byt
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return "", beforeMediaSave(fmt.Errorf("decode VK story transfer response: %w", uploadTransportError(err)))
 	}
+
 	if result.Response.UploadResult != "" {
 		return result.Response.UploadResult, nil
 	}
+
 	if result.UploadResult != "" {
 		return result.UploadResult, nil
 	}
+
 	return "", beforeMediaSave(fmt.Errorf("VK returned no story upload result (code %d)", result.Code))
 }
 
@@ -84,10 +94,12 @@ func (c *Client) PublishStory(ctx context.Context, groupID int64, uploadResult s
 	if err != nil {
 		return 0, fmt.Errorf("publish VK story: %w", err)
 	}
+
 	for _, story := range response.Items {
 		if story.OwnerID == int(-groupID) && story.ID > 0 {
 			return int64(story.ID), nil
 		}
 	}
+
 	return 0, fmt.Errorf("VK did not confirm publication in group %d", groupID)
 }
