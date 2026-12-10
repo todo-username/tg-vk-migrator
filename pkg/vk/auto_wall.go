@@ -73,7 +73,7 @@ func (c *Client) verifyAutoWallVideo(ctx context.Context, groupID, videoID int64
 		if video.OwnerID == -groupID &&
 			video.ID == videoID &&
 			(video.Type == "short_video" || !clipOnly && video.Type == "video") &&
-			(video.Processing == 0 || clipOnly && video.Processing == 1) &&
+			(video.Processing == 0 || video.Type == "short_video" && video.Processing == 1) &&
 			video.ContentRestricted == 0 &&
 			video.ContentRestrictedMessage == "" &&
 			(video.CanPlay == nil || bool(*video.CanPlay)) &&
@@ -146,15 +146,47 @@ func (c *Client) SnapshotAutoWallPost(ctx context.Context, groupID, postID, vide
 		!time.Unix(int64(post.Date), 0).After(after) {
 		return "", errors.New("VK did not confirm the mapped wall post")
 	}
+
 	found := false
+	var media []string
+
 	for _, attachment := range post.Attachments {
-		if attachment.Type == "video" && int64(attachment.Video.ID) == videoID && int64(attachment.Video.OwnerID) == -groupID {
-			found = true
+		var ownerID, id int64
+
+		switch attachment.Type {
+		case "video":
+			ownerID = int64(attachment.Video.OwnerID)
+			id = int64(attachment.Video.ID)
+			if ownerID == -groupID && id == videoID {
+				found = true
+			}
+		case "photo":
+			ownerID = int64(attachment.Photo.OwnerID)
+			id = int64(attachment.Photo.ID)
+		case "doc":
+			ownerID = int64(attachment.Doc.OwnerID)
+			id = int64(attachment.Doc.ID)
+		case "audio":
+			ownerID = int64(attachment.Audio.OwnerID)
+			id = int64(attachment.Audio.ID)
+		case "poll":
+			ownerID = int64(attachment.Poll.OwnerID)
+			id = int64(attachment.Poll.ID)
+		default:
+			return "", errors.New("unrecognized VK wall post attachment")
 		}
+
+		if ownerID == 0 || id <= 0 {
+			return "", errors.New("invalid VK wall post attachment")
+		}
+
+		media = append(media, fmt.Sprintf("%s%d_%d", attachment.Type, ownerID, id))
 	}
+
 	if !found {
 		return "", errors.New("the mapped wall post does not contain the exact video")
 	}
+
 	type comment struct {
 		ID, Reply int
 		Text      string
@@ -193,9 +225,11 @@ func (c *Client) SnapshotAutoWallPost(ctx context.Context, groupID, postID, vide
 		return "", errors.New("incomplete VK wall comment snapshot")
 	}
 	slices.SortFunc(comments, func(a, b comment) int { return a.ID - b.ID })
-	data, err := json.Marshal([]any{post.ID, post.Date, post.Text, post.Attachments, comments})
+
+	data, err := json.Marshal([]any{post.ID, post.Date, post.Text, media, comments})
 	if err != nil {
 		return "", err
 	}
+
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
