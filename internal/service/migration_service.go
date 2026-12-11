@@ -946,7 +946,7 @@ func commentPollText(text string, poll *telegram.Poll) string {
 	}
 
 	if poll.Quiz {
-		body.WriteString("Викторина из Telegram. Ниже вопрос и варианты ответа.\n")
+		body.WriteString("Викторина. Ниже вопрос и варианты ответа.\n")
 	}
 
 	fmt.Fprintf(&body, "Опрос: %s", poll.Question)
@@ -1542,7 +1542,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			continue
 		}
 
-		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, attachments, replyToVKID, guid)
+		header := comment.TelegramHeader
+		if len(vkCommentIDs) == 0 {
+			header = withoutLegacyTelegramHeader(header)
+		}
+
+		parts := PlanCommentAttachmentBatches(header, text, attachments, replyToVKID, guid)
 		if len(vkCommentIDs) > len(parts) {
 			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID)
 		}
@@ -1651,7 +1656,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		var edit *domain.PostLinkEdit
 		if unresolved {
-			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, sourceText), ReplyContext: replyContext, SentText: parts[0].Text, Attachments: parts[0].Attachments}
+			edit = &domain.PostLinkEdit{OriginalText: commentTextWithHeader(header, sourceText), ReplyContext: replyContext, SentText: parts[0].Text, Attachments: parts[0].Attachments}
 		}
 
 		if err := repo.MarkCompleted(context.WithoutCancel(ctx), comment.ID, vkCommentIDs[0], edit, vkCommentIDs); err != nil {

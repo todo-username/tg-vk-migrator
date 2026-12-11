@@ -191,7 +191,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 
 func (s *MigrationService) logHistoricalLinkPreview(mapping domain.ChannelMapping, candidate *repository.HistoricalLinkCandidate, plan linkRepairPlan) {
 	s.log.Info("Historical link repair dry-run", "vk_group_id", mapping.VKGroupID, "vk_post_id", candidate.PostID,
-		"vk_comment_id", candidate.CommentID, "targets", plan.Targets)
+		"vk_comment_id", candidate.CommentID, "targets", plan.Targets, "header_changed", plan.HeaderChanged)
 }
 
 func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping domain.ChannelMapping, client historicalLinkVK,
@@ -216,7 +216,7 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 		}
 	}
 
-	if len(originalURLs) == 0 && len(replyTargets) == 0 && candidate.ReplyContext == "" {
+	if len(originalURLs) == 0 && len(replyTargets) == 0 && candidate.ReplyContext == "" && candidate.Header == "" {
 		return linkRepairPlan{}, nil
 	}
 
@@ -229,6 +229,13 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 	var targets []linkRepairTarget
 	seenTargets := make(map[linkRepairTarget]bool)
 	lines := strings.Split(previous, "\n")
+	headerChanged := false
+	if candidate.Header != "" && repeatedLeadingHeader(lines, candidate.Header) >
+		repeatedLeadingHeader(strings.Split(candidate.Text, "\n"), candidate.Header) {
+		lines[0] = withoutLegacyTelegramHeader(candidate.Header)
+		headerChanged = lines[0] != candidate.Header
+	}
+
 	for i, line := range lines {
 		lines[i] = textURL.ReplaceAllStringFunc(line, func(raw string) string {
 			url := strings.TrimRight(raw, ".,!?;:'…*_~`|")
@@ -274,7 +281,18 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 		})
 	}
 
-	return linkRepairPlan{Previous: previous, Desired: strings.Join(lines, "\n"), Targets: targets}, rewriteErr
+	return linkRepairPlan{Previous: previous, Desired: strings.Join(lines, "\n"), Targets: targets, HeaderChanged: headerChanged}, rewriteErr
+}
+
+// repeatedLeadingHeader защищает дословную цитату подписи в начале пользовательского текста.
+func repeatedLeadingHeader(lines []string, header string) int {
+	for i, line := range lines {
+		if line != header {
+			return i
+		}
+	}
+
+	return len(lines)
 }
 
 func historicalLinkInSource(line, url string, originals map[string]bool,

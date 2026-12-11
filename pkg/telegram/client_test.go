@@ -66,7 +66,7 @@ func TestCommentAuthorFromReplyPage(t *testing.T) {
 	}{
 		{&tg.PeerUser{UserID: 40}, CommentAuthor{Name: "Иван Петров", Username: "ivan"}},
 		{&tg.PeerChannel{ChannelID: 41}, CommentAuthor{Name: "Другой канал", Username: "other"}},
-		{&tg.PeerUser{UserID: 42}, CommentAuthor{Name: "Пользователь Telegram"}},
+		{&tg.PeerUser{UserID: 42}, CommentAuthor{Name: "Пользователь"}},
 	} {
 		message.SetFromID(tc.sender)
 		reply, ok := convertComment(message, 10, authors)

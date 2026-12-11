@@ -77,6 +77,9 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	const tgURL = "https://t.me/todo_channelname/757?single"
 	const vkURL = "https://vk.ru/wall-9_279"
 	const label = "Ответ на элемент №10 альбома публикации: "
+	const oldHeader = "Пользователь Telegram → Канал Telegram"
+	const newHeader = "Пользователь → Канал"
+	const body = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram."
 	posts := repository.NewPostRepository(db)
 	post := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 1, GroupedID: 1,
 		Text: "Исходная " + tgURL, Status: domain.StatusCompleted, CreatedAt: time.Unix(1, 0)}
@@ -101,7 +104,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	comments := repository.NewCommentRepository(db)
-	comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 2, ReplyContext: label + tgURL,
+	comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 2, ReplyContext: label + tgURL, TelegramHeader: oldHeader, Text: body,
 		Status: domain.StatusPending, CreatedAt: time.Unix(2, 0)}
 	if err := comments.Create(ctx, comment); err != nil {
 		t.Fatal(err)
@@ -113,11 +116,17 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	if err := comments.MarkCompleted(ctx, rows[0].ID, 280, nil, []int64{280, 281}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO historical_link_repairs
+		(version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id, state)
+		VALUES (1, 123, 9, 279, 280, 'done')`); err != nil {
+		t.Fatal(err)
+	}
 	postKey, commentKey := [3]int64{9, 279, 0}, [3]int64{9, 279, 280}
 	client := &historicalLinkFixtureVK{text: map[[3]int64]string{
-		postKey:     "После ручной правки " + tgURL + ". Внешняя https://t.me/elsewhere/5",
-		commentKey:  "Подпись\n\n" + label + tgURL,
-		{9, 300, 0}: vkURL,
+		postKey:       "После ручной правки " + tgURL + ". Внешняя https://t.me/elsewhere/5",
+		commentKey:    oldHeader + "\n" + body + "\n\n" + label + tgURL,
+		{9, 279, 281}: oldHeader,
+		{9, 300, 0}:   vkURL,
 	}}
 	aliasChannel := int64(123)
 	tg := &MockTGClient{ChannelHasUsernameFunc: func(id int64, username string) bool {
@@ -149,12 +158,12 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for range 4 {
+	for range 5 {
 		if err := run(svc); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if client.reads != 3 || client.edits != 0 {
+	if client.reads != 4 || client.edits != 0 {
 		t.Fatalf("dry-run reads=%d edits=%d", client.reads, client.edits)
 	}
 
@@ -178,13 +187,13 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	unblock()
 	aliasChannel = 456
 	restarted := newService()
-	for range 4 {
+	for range 5 {
 		if err := run(restarted); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if client.edits != 2 || client.text[postKey] != "После ручной правки "+vkURL+". Внешняя https://t.me/elsewhere/5" ||
-		client.text[commentKey] != "Подпись\n\n"+label+vkURL {
+	if client.edits != 3 || client.text[postKey] != "После ручной правки "+vkURL+". Внешняя https://t.me/elsewhere/5" ||
+		client.text[commentKey] != newHeader+"\n"+body+"\n\n"+label+vkURL || client.text[[3]int64{9, 279, 281}] != newHeader {
 		t.Fatalf("unexpected repaired records: edits=%d text=%v", client.edits, client.text)
 	}
 
@@ -204,7 +213,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := client.reads
-	if err := run(newService()); err != nil || client.reads != reads || client.edits != 2 {
+	if err := run(newService()); err != nil || client.reads != reads || client.edits != 3 {
 		t.Fatalf("completed records checked again: reads=%d edits=%d error=%v", client.reads, client.edits, err)
 	}
 	if err := posts.StartHistoricalLinkSweep(ctx, other); err != nil {

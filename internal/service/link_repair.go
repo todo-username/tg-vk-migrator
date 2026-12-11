@@ -81,10 +81,11 @@ type linkRepairTarget struct {
 }
 
 type linkRepairPlan struct {
-	Previous string
-	Desired  string
-	State    string
-	Targets  []linkRepairTarget
+	Previous      string
+	Desired       string
+	State         string
+	Targets       []linkRepairTarget
+	HeaderChanged bool
 }
 
 func repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comments commentRepository, client linkRepairVK,

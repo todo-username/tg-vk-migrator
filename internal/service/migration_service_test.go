@@ -48,10 +48,10 @@ func TestVKUploadMediaType(t *testing.T) {
 }
 
 func TestCommentPollText(t *testing.T) {
-	poll := &telegram.Poll{Question: "Чай?", Options: []string{"Да", "Нет"}}
-	want := "Подпись\n\nОпрос: Чай?\n1. Да\n2. Нет"
+	poll := &telegram.Poll{Quiz: true, Question: "Чай?", Options: []string{"Да", "Нет"}}
+	want := "Подпись Telegram\n\nВикторина. Ниже вопрос и варианты ответа.\nОпрос: Чай?\n1. Да\n2. Нет"
 
-	got := commentPollText("Подпись", poll)
+	got := commentPollText("Подпись Telegram", poll)
 
 	if got != want {
 		t.Errorf("текст опроса = %q, ожидалось %q", got, want)
@@ -2171,3 +2171,22 @@ func (m *MockTGClient) GetDiscussionAlbum(ctx context.Context, channelID int64, 
 }
 
 func (m *MockCommentRepository) MarkUploadTooLarge(context.Context, int64, string) error { return nil }
+
+func TestWithoutLegacyTelegramHeader(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{"Пользователь Telegram", "Пользователь"},
+		{"Пользователь Telegram → Пользователь Telegram", "Пользователь → Пользователь"},
+		{"→ Канал Telegram", "→ Канал"},
+		{"Канал Telegram → Иван", "Канал Telegram → Иван"},
+		{"Иван Telegram → Канал Telegram (@news)", "Иван Telegram → Канал Telegram (@news)"},
+		{"Иван → Пользователь Telegram → Олег", "Иван → Пользователь Telegram → Олег"},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			got := withoutLegacyTelegramHeader(tc.header)
+
+			if got != tc.want {
+				t.Fatalf("header = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

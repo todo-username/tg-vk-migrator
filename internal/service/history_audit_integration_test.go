@@ -277,7 +277,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			case 131:
 				wantBody += "\n\nОтвет на элемент №10 альбома публикации: https://vk.ru/wall-98765_11719"
 			case 132:
-				wantBody = "→ Канал Telegram\n132"
+				wantBody = "→ Канал\n132"
 				wantParent = 20131
 			}
 			if parentID != wantParent || comment != wantBody {

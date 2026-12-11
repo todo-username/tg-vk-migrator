@@ -9,12 +9,17 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
-const historicalLinkRepairVersion = 1
+const (
+	historicalLinkRepairVersion   = 1
+	historicalHeaderRepairVersion = 2
+)
 
 type HistoricalLinkCandidate struct {
+	Version      int
 	PostID       int64
 	CommentID    int64
 	Text         string
+	Header       string
 	ReplyContext string
 	ReplyTargets json.RawMessage
 	Plan         json.RawMessage
@@ -39,38 +44,58 @@ func (r *PostRepository) StartHistoricalLinkSweep(ctx context.Context, mapping d
 	return err
 }
 
-// NextHistoricalLinkCandidate выбирает только опубликованные записи с признаками внутренних ссылок.
+// NextHistoricalLinkCandidate выбирает опубликованные записи с внутренними ссылками или старыми служебными подписями.
 func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mapping domain.ChannelMapping, dryRun bool) (*HistoricalLinkCandidate, error) {
 	var candidate HistoricalLinkCandidate
 	var plan []byte
 	err := r.db.QueryRowContext(ctx, `
 		WITH published AS (
-			SELECT p.id, p.vk_post_id, p.text, p.telegram_reply_targets, bounds.historical_link_comment_cutoff
+			SELECT p.id, p.vk_post_id, p.text, p.telegram_reply_targets,
+			       bounds.historical_link_post_cutoff, bounds.historical_link_comment_cutoff
 			FROM posts p JOIN post_import_pairs bounds USING (telegram_channel_id, vk_group_id)
-			WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed'
-			  AND p.vk_post_id > 0 AND p.id <= bounds.historical_link_post_cutoff
+			WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed' AND p.vk_post_id > 0
 		), candidates AS (
 			SELECT p.vk_post_id, 0::bigint AS vk_comment_id, COALESCE(p.text, '') AS body,
-			       '' AS reply_context, p.telegram_reply_targets AS reply_targets
+			       '' AS header, '' AS reply_context, p.telegram_reply_targets AS reply_targets, false AS legacy_header
 			FROM published p
-			WHERE p.text ~* '(t\.me/|telegram\.me/|tg://)' OR p.telegram_reply_targets <> '[]'::jsonb
+			WHERE p.id <= p.historical_link_post_cutoff
+			  AND (p.text ~* '(t\.me/|telegram\.me/|tg://)' OR p.telegram_reply_targets <> '[]'::jsonb)
 			UNION ALL
-			SELECT p.vk_post_id, COALESCE((c.vk_comment_ids->>0)::bigint, c.vk_comment_id),
-			       c.text, c.telegram_reply_context, '[]'::jsonb
+			SELECT p.vk_post_id, part.id,
+			       CASE WHEN part.num = 1 THEN c.text ELSE '' END,
+			       CASE WHEN legacy.header THEN c.telegram_header ELSE '' END,
+			       CASE WHEN part.num = 1 THEN c.telegram_reply_context ELSE '' END,
+			       '[]'::jsonb, legacy.header
 			FROM published p JOIN comments c ON c.post_id = p.id
-			WHERE c.status = 'completed' AND c.id <= p.historical_link_comment_cutoff
-			  AND COALESCE((c.vk_comment_ids->>0)::bigint, c.vk_comment_id) > 0
-			  AND (c.text ~* '(t\.me/|telegram\.me/|tg://)' OR c.telegram_reply_context ~* '(t\.me/|telegram\.me/|tg://)')
+			CROSS JOIN LATERAL (
+			    SELECT c.telegram_header ~ '(^Пользователь Telegram( → |$)|→ (Пользователь|Канал) Telegram$)' AS header
+			) legacy
+			CROSS JOIN LATERAL jsonb_array_elements_text(
+			    CASE WHEN c.vk_comment_ids <> '[]'::jsonb THEN c.vk_comment_ids
+			         ELSE jsonb_build_array(c.vk_comment_id) END
+			) WITH ORDINALITY AS ids(value, num)
+			CROSS JOIN LATERAL (SELECT ids.value::bigint AS id, ids.num) part
+			WHERE c.status = 'completed' AND part.id > 0
+			  AND (legacy.header OR (part.num = 1 AND p.id <= p.historical_link_post_cutoff
+			       AND c.id <= p.historical_link_comment_cutoff
+			       AND (c.text ~* '(t\.me/|telegram\.me/|tg://)' OR c.telegram_reply_context ~* '(t\.me/|telegram\.me/|tg://)')))
+		), versioned AS (
+			SELECT c.*, CASE WHEN c.legacy_header AND
+			       NOT COALESCE(old.state = 'conflict' OR (old.plan IS NOT NULL AND old.state = 'waiting'), false)
+			       THEN $5::integer ELSE $3::integer END AS version
+			FROM candidates c LEFT JOIN historical_link_repairs old ON old.version = $3
+			     AND old.telegram_channel_id = $1 AND old.vk_group_id = $2
+			     AND old.vk_post_id = c.vk_post_id AND old.vk_comment_id = c.vk_comment_id
 		)
-		SELECT c.vk_post_id, c.vk_comment_id, c.body, c.reply_context, c.reply_targets, r.plan
-		FROM candidates c LEFT JOIN historical_link_repairs r ON r.version = $3
+		SELECT c.version, c.vk_post_id, c.vk_comment_id, c.body, c.header, c.reply_context, c.reply_targets, r.plan
+		FROM versioned c LEFT JOIN historical_link_repairs r ON r.version = c.version
 		     AND r.telegram_channel_id = $1 AND r.vk_group_id = $2
 		     AND r.vk_post_id = c.vk_post_id AND r.vk_comment_id = c.vk_comment_id
-		WHERE c.vk_comment_id >= 0 AND (r.state IS NULL OR (r.state = 'waiting' AND r.next_attempt_at <= NOW())
-		    OR (r.state = 'previewed' AND NOT $4))
+		WHERE r.state IS NULL OR (r.state = 'waiting' AND r.next_attempt_at <= NOW())
+		    OR (r.state = 'previewed' AND NOT $4)
 		ORDER BY r.next_attempt_at NULLS FIRST, c.vk_post_id, c.vk_comment_id
-		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun).
-		Scan(&candidate.PostID, &candidate.CommentID, &candidate.Text, &candidate.ReplyContext, &candidate.ReplyTargets, &plan)
+		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion).
+		Scan(&candidate.Version, &candidate.PostID, &candidate.CommentID, &candidate.Text, &candidate.Header, &candidate.ReplyContext, &candidate.ReplyTargets, &plan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -92,7 +117,7 @@ func (r *PostRepository) SaveHistoricalLinkRepair(ctx context.Context, mapping d
 		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW() + INTERVAL '5 minutes')
 		ON CONFLICT (version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id)
 		DO UPDATE SET state = EXCLUDED.state, plan = EXCLUDED.plan, next_attempt_at = EXCLUDED.next_attempt_at
-		WHERE historical_link_repairs.state IN ('waiting', 'previewed')`, historicalLinkRepairVersion, mapping.TelegramChannelID,
+		WHERE historical_link_repairs.state IN ('waiting', 'previewed')`, candidate.Version, mapping.TelegramChannelID,
 		mapping.VKGroupID, candidate.PostID, candidate.CommentID, state, plan)
 
 	return err

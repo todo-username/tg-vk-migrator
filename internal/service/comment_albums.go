@@ -241,7 +241,7 @@ func commentHeader(author, parent telegram.Comment) string {
 	if target == "" {
 		target = parent.ChannelTitle
 		if target == "" {
-			target = "Канал Telegram"
+			target = "Канал"
 		}
 	}
 
@@ -250,4 +250,41 @@ func commentHeader(author, parent telegram.Comment) string {
 	}
 
 	return name + " → " + target
+}
+
+// withoutLegacyTelegramHeader изменяет только зарезервированные значения в служебной подписи.
+func withoutLegacyTelegramHeader(header string) string {
+	if strings.ContainsAny(header, "\r\n") || strings.Count(header, " → ") > 1 {
+		return header
+	}
+
+	author, target, reply := strings.Cut(header, " → ")
+	if !reply {
+		if header == "Пользователь Telegram" {
+			return "Пользователь"
+		}
+
+		if strings.HasPrefix(header, "→ ") {
+			return "→ " + withoutLegacyTelegramTarget(strings.TrimPrefix(header, "→ "))
+		}
+
+		return header
+	}
+
+	if author == "Пользователь Telegram" {
+		author = "Пользователь"
+	}
+
+	return author + " → " + withoutLegacyTelegramTarget(target)
+}
+
+func withoutLegacyTelegramTarget(target string) string {
+	switch target {
+	case "Пользователь Telegram":
+		return "Пользователь"
+	case "Канал Telegram":
+		return "Канал"
+	default:
+		return target
+	}
 }

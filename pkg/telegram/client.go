@@ -794,7 +794,7 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 	}
 
 	if reply.Author.Name == "" {
-		reply.Author.Name = "Пользователь Telegram"
+		reply.Author.Name = "Пользователь"
 	}
 
 	return reply, true
