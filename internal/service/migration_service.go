@@ -1537,6 +1537,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			return err
 		}
 
+		if len(vkCommentIDs) > 0 && comment.TelegramMediaThreadID != 0 {
+			photoCtx = vk.WithSavedCommentPhotoSource(photoCtx, func(ctx context.Context, attachment string) ([]byte, error) {
+				return s.savedCommentPhoto(ctx, repo, post, comment, attachment)
+			})
+		}
+
 		if verifiedAt, ok := verifiedParents[replyToVKID]; ok {
 			photoCtx = vk.WithVerifiedReplyParent(photoCtx, replyToVKID, verifiedAt)
 		}

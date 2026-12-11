@@ -24,7 +24,10 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
-const maxPhotoBytes = 20 << 20
+const (
+	maxPhotoBytes       = 20 << 20
+	fullSizeMinLongEdge = 1024
+)
 
 var photoAccessKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,256}$`)
 
@@ -71,8 +74,9 @@ func (c *Client) UploadCommentPhoto(ctx context.Context, groupID int64, data []b
 	defer cancel()
 
 	receipt := domain.CommentPhotoReceipt{
-		AccessKey: photo.AccessKey,
-		Upload:    photoFingerprint(evidenceCtx, data, 0, 0),
+		AccessKey:     photo.AccessKey,
+		Upload:        photoFingerprint(evidenceCtx, data, 0, 0),
+		WhiteRasterV1: smallWhitePhotoRaster(evidenceCtx, data),
 	}
 
 	renditions := fullSizeRenditions(photo)
@@ -109,7 +113,7 @@ func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object
 // Для подтверждения подлинности используется заявленная версия с наибольшей площадью.
 // Минимум длинной стороны исключает превью, сохраняя поддержку панорам и узких изображений с короткой стороной менее 512 пикселей.
 func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
-	return largestPhotoRenditions(photo, 1024)
+	return largestPhotoRenditions(photo, fullSizeMinLongEdge)
 }
 
 func largestPhotoRenditions(photo object.PhotosPhoto, minLongEdge float64) []object.BaseImage {
@@ -201,6 +205,7 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		}
 	}
 
+	var whiteRasters map[string]string
 	for i, photo := range photos {
 		renditions := fullSizeRenditions(photo)
 		if len(renditions) == 0 {
@@ -211,7 +216,8 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		}
 
 		references := refs
-		if len(renditions) == 0 {
+		small := len(renditions) == 0
+		if small {
 			// Уменьшенную версию можно подтверждать по точным данным загрузки. Две копии CDN могут совпасть лишь по миниатюре.
 			references = uploads
 			if uploads[i][0] != (domain.PhotoFingerprint{}) {
@@ -221,6 +227,17 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 
 		actual := c.photoFingerprints(ctx, renditions)
 		if !fingerprintsMatch(references[i], actual) {
+			id := commentAttachmentIdentity(expected[positions[i]])
+			if small && len(actual) > 0 && ctx.Err() == nil {
+				if whiteRasters == nil {
+					whiteRasters = commentPhotoWhiteRasters(ctx, receipts, expected)
+				}
+
+				if exactWhiteCopy(whiteRasters, receipts, id, actual) {
+					continue
+				}
+			}
+
 			return fmt.Errorf("%w: comment %d has unexpected attachments or no exact photo evidence at position %d",
 				ErrCommentPhotoUnverified, item.ID, positions[i]+1)
 		}
@@ -304,17 +321,23 @@ func photoFingerprint(ctx context.Context, data []byte, width, height float64) d
 		return fingerprint
 	}
 
+	fingerprint.RasterV2 = photoRasterSHA256(ctx, img, info.Width, info.Height)
+
+	return fingerprint
+}
+
+func photoRasterSHA256(ctx context.Context, img image.Image, width, height int) string {
+	bounds := img.Bounds()
 	hash := sha256.New()
 	var dimensions [8]byte
-	binary.BigEndian.PutUint32(dimensions[:4], uint32(info.Width))
-	binary.BigEndian.PutUint32(dimensions[4:], uint32(info.Height))
+	binary.BigEndian.PutUint32(dimensions[:4], uint32(width))
+	binary.BigEndian.PutUint32(dimensions[4:], uint32(height))
 	hash.Write(dimensions[:])
-	bounds := img.Bounds()
-	row := make([]byte, info.Width*8)
+	row := make([]byte, width*8)
 
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		if ctx.Err() != nil {
-			return fingerprint
+			return ""
 		}
 
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
@@ -325,11 +348,11 @@ func photoFingerprint(ctx context.Context, data []byte, width, height float64) d
 			binary.BigEndian.PutUint16(pixel[4:], rgba.B)
 			binary.BigEndian.PutUint16(pixel[6:], rgba.A)
 		}
+
 		hash.Write(row)
 	}
-	fingerprint.RasterV2 = fmt.Sprintf("%x", hash.Sum(nil))
 
-	return fingerprint
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func straightRGBA16(pixel color.Color) color.NRGBA64 {

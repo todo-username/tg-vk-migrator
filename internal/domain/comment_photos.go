@@ -12,4 +12,6 @@ type CommentPhotoReceipt struct {
 	AccessKey string             `json:"access_key,omitempty"`
 	Upload    PhotoFingerprint   `json:"upload"`
 	FullSize  []PhotoFingerprint `json:"full_size_v2,omitempty"`
+	// Пустая строка означает, что эталон неприменим; nil оставляет возможность восстановить его по прежней квитанции.
+	WhiteRasterV1 *string `json:"white_raster_sha256_v1,omitempty"`
 }

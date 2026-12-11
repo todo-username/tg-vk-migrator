@@ -175,3 +175,52 @@ func reserveVKOperation(ctx context.Context, begin, release func(context.Context
 
 	return nil
 }
+
+// savedCommentPhoto восстанавливает байты по сохранённому слоту только для сверки, без новой загрузки в VK.
+func (s *MigrationService) savedCommentPhoto(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment, attachment string) ([]byte, error) {
+	ids := comment.TelegramAlbumIDs
+	if len(ids) == 0 {
+		ids = []int{comment.TelegramMessageID}
+	}
+
+	var prepared []byte
+	for _, id := range ids {
+		index := 0
+		err := s.tgClient.VisitCommentAttachments(ctx, post.TelegramChannelID, comment.TelegramMediaThreadID,
+			id, vkMaxAttachments, s.cfg.MaxFileSizeBytes(), func(download func() (*telegram.DownloadedFile, error)) error {
+				if prepared != nil {
+					return nil
+				}
+
+				slot := fmt.Sprintf("%d:%d", id, index)
+				index++
+				saved, err := repo.CommentMediaUpload(ctx, comment.ID, slot)
+				if err != nil || saved != attachment {
+					return err
+				}
+
+				file, err := download()
+				if err != nil {
+					return err
+				}
+
+				file, err = prepareUploadPhoto(ctx, file)
+				if err != nil {
+					return err
+				}
+
+				prepared = file.Data
+
+				return nil
+			})
+		if err != nil {
+			return nil, err
+		}
+
+		if prepared != nil {
+			return prepared, nil
+		}
+	}
+
+	return nil, fmt.Errorf("saved photo slot not found for comment %d", comment.ID)
+}
