@@ -79,16 +79,25 @@ func (c *Client) UploadCommentPhoto(ctx context.Context, groupID int64, data []b
 		WhiteRasterV1: smallWhitePhotoRaster(evidenceCtx, data),
 	}
 
+	if receipt.Upload.RasterV2 != "" {
+		receipt.UploadWidth, receipt.UploadHeight = commentPhotoDimensions(data)
+	}
+
 	renditions := fullSizeRenditions(photo)
-	if len(renditions) == 0 {
+	small := exactSmallPhotoRenditions(photo, receipt.UploadWidth, receipt.UploadHeight)
+	if len(renditions) == 0 && len(small) == 0 {
 		if fetched, ok := c.lookupCommentPhoto(evidenceCtx, photo.ToAttachment(), receipt.AccessKey); ok {
 			if receipt.AccessKey == "" {
 				receipt.AccessKey = fetched.AccessKey
 			}
+
 			renditions = fullSizeRenditions(fetched)
+			small = exactSmallPhotoRenditions(fetched, receipt.UploadWidth, receipt.UploadHeight)
 		}
 	}
+
 	receipt.FullSize = c.photoFingerprints(evidenceCtx, renditions)
+	receipt.SmallFullSize = c.photoFingerprints(evidenceCtx, small)
 
 	return "photo", strings.TrimPrefix(photo.ToAttachment(), "photo"), receipt, nil
 }
@@ -146,6 +155,28 @@ func largestPhotoRenditions(photo object.PhotosPhoto, minLongEdge float64) []obj
 	return best
 }
 
+func commentPhotoDimensions(data []byte) (int, int) {
+	info, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0
+	}
+
+	return info.Width, info.Height
+}
+
+// exactSmallPhotoRenditions исключает превью по обеим сторонам исходной загрузки.
+func exactSmallPhotoRenditions(photo object.PhotosPhoto, width, height int) []object.BaseImage {
+	if width <= 0 || height <= 0 || max(width, height) >= fullSizeMinLongEdge {
+		return nil
+	}
+
+	renditions := largestPhotoRenditions(photo, 0)
+
+	return slices.DeleteFunc(renditions, func(r object.BaseImage) bool {
+		return r.Width != float64(width) || r.Height != float64(height)
+	})
+}
+
 func (c *Client) photoFingerprints(ctx context.Context, renditions []object.BaseImage) []domain.PhotoFingerprint {
 	var fingerprints []domain.PhotoFingerprint
 	for _, rendition := range renditions {
@@ -182,7 +213,10 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 
 	refs := make([][]domain.PhotoFingerprint, len(positions))
 	uploads := make([][]domain.PhotoFingerprint, len(positions))
+	smallRefs := make([][]domain.PhotoFingerprint, len(positions))
+	sizes := make([]image.Point, len(positions))
 	receipts := commentPhotoReceipts(ctx)
+	sourceData := trustedCommentPhotoSources(ctx, receipts)
 
 	for i, pos := range positions {
 		id := commentAttachmentIdentity(expected[pos])
@@ -190,7 +224,10 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		uploads[i] = []domain.PhotoFingerprint{receipt.Upload}
 		refs[i] = append(slices.Clone(receipt.FullSize), receipt.Upload)
 
-		if len(receipt.FullSize) == 0 {
+		sizes[i] = image.Pt(receipt.UploadWidth, receipt.UploadHeight)
+		smallRefs[i] = slices.Clone(receipt.SmallFullSize)
+
+		if len(receipt.FullSize) == 0 && len(receipt.SmallFullSize) == 0 {
 			key := receipt.AccessKey
 			if key == "" {
 				key = strings.TrimPrefix(expected[pos], id+"_")
@@ -200,12 +237,22 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 			}
 
 			if source, ok := c.lookupCommentPhoto(ctx, id, key); ok {
-				refs[i] = append(refs[i], c.photoFingerprints(ctx, fullSizeRenditions(source))...)
+				renditions := fullSizeRenditions(source)
+				refs[i] = append(refs[i], c.photoFingerprints(ctx, renditions)...)
+
+				if len(renditions) == 0 && len(largestPhotoRenditions(source, 0)) > 0 {
+					// Для старой квитанции размеры берём только из файла, совпавшего с отпечатком загрузки.
+					if sizes[i] == (image.Point{}) {
+						width, height := commentPhotoDimensions(sourceData(id))
+						sizes[i] = image.Pt(width, height)
+					}
+
+					smallRefs[i] = c.photoFingerprints(ctx, exactSmallPhotoRenditions(source, sizes[i].X, sizes[i].Y))
+				}
 			}
 		}
 	}
 
-	source := trustedCommentPhotoSources(ctx, receipts)
 	var whiteRasters map[string]string
 	var jpegHashes map[string]string
 	var checkedWhite, checkedJPEG bool
@@ -213,8 +260,11 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		renditions := fullSizeRenditions(photo)
 		if len(renditions) == 0 {
 			if fetched, ok := c.lookupCommentPhoto(ctx, photo.ToAttachment(), photo.AccessKey); ok {
-				photo = fetched
-				renditions = fullSizeRenditions(photo)
+				renditions = fullSizeRenditions(fetched)
+				if len(renditions) > 0 || sizes[i] == (image.Point{}) || len(largestPhotoRenditions(photo, 0)) == 0 ||
+					len(exactSmallPhotoRenditions(fetched, sizes[i].X, sizes[i].Y)) > 0 {
+					photo = fetched
+				}
 			}
 		}
 
@@ -229,11 +279,21 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		}
 
 		actual := c.photoFingerprints(ctx, renditions)
-		if !fingerprintsMatch(references[i], actual) {
+		exactSmall := small && len(exactSmallPhotoRenditions(photo, sizes[i].X, sizes[i].Y)) > 0 &&
+			fingerprintsMatch(smallRefs[i], actual)
+
+		for j := range references {
+			if j != i && (fingerprintsMatch(references[j], actual) || fingerprintsMatch(smallRefs[j], actual) ||
+				exactSmall && fingerprintsMatch(refs[j], actual)) {
+				return fmt.Errorf("%w: comment %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, item.ID, positions[i]+1)
+			}
+		}
+
+		if !exactSmall && !fingerprintsMatch(references[i], actual) {
 			id := commentAttachmentIdentity(expected[positions[i]])
 			if small && len(actual) > 0 && ctx.Err() == nil {
 				if !checkedWhite {
-					whiteRasters = commentPhotoWhiteRasters(ctx, receipts, expected, source)
+					whiteRasters = commentPhotoWhiteRasters(ctx, receipts, expected, sourceData)
 					checkedWhite = true
 				}
 
@@ -242,7 +302,7 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 				}
 
 				if !checkedJPEG {
-					jpegHashes = commentPhotoJPEGHashes(ctx, receipts, expected, source)
+					jpegHashes = commentPhotoJPEGHashes(ctx, receipts, expected, sourceData)
 					checkedJPEG = true
 				}
 
@@ -253,12 +313,6 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 
 			return fmt.Errorf("%w: comment %d has unexpected attachments or no exact photo evidence at position %d",
 				ErrCommentPhotoUnverified, item.ID, positions[i]+1)
-		}
-
-		for j := range references {
-			if j != i && fingerprintsMatch(references[j], actual) {
-				return fmt.Errorf("%w: comment %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, item.ID, positions[i]+1)
-			}
 		}
 	}
 

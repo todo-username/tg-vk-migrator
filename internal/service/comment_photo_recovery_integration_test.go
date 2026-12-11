@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,7 +26,7 @@ import (
 )
 
 func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
-	for _, tc := range []struct {
+	type scenario struct {
 		name          string
 		width         int
 		owner         int
@@ -31,13 +35,20 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 		badCopy       bool
 		jpegCopy      bool
 		otherJPEG     bool
+		available     bool
+		fresh         bool
+		opaque        bool
+		evidence      string
 		wantReads     int
 		wantDownloads int
 		want          error
-	}{
+	}
+	cases := []scenario{
+		{name: "first publication with opaque WEBP", width: 4, owner: -9, fresh: true, opaque: true, jpegCopy: true, otherJPEG: true, wantReads: 1, wantDownloads: 1},
 		{name: "exact composition", width: 4, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, wantReads: 1, wantDownloads: 1},
 		{name: "exact JPEG", width: 4, owner: -9, jpegCopy: true, wantReads: 1, wantDownloads: 1},
 		{name: "JPEG same pixels with different bytes", width: 4, owner: -9, jpegCopy: true, otherJPEG: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
+		{name: "legacy original VK copy", width: 4, owner: -9, jpegCopy: true, otherJPEG: true, available: true, wantReads: 1, wantDownloads: 1},
 		{name: "JPEG changed upload", width: 4, owner: -9, jpegCopy: true, badUpload: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "JPEG wrong dimensions", width: 5, owner: -9, jpegCopy: true, wantReads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "other image", width: 4, owner: -9, pixel: color.NRGBA{G: 255, A: 255}, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
@@ -45,7 +56,15 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 		{name: "changed upload", width: 4, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, badUpload: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "truncated rendition", width: 4, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, badCopy: true, wantReads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "wrong owner", width: 4, owner: -10, pixel: color.NRGBA{R: 255, A: 255}, wantReads: 2, want: vk.ErrCommentPublicationConflict},
-	} {
+	}
+	for _, id := range []string{"400", "412"} {
+		if dir := os.Getenv("TG_VK_EVIDENCE_" + id); dir != "" {
+			cases = append(cases, scenario{name: "real " + id, evidence: dir, width: 4, owner: -9,
+				available: id == "412", wantReads: 1, wantDownloads: 1})
+		}
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			openDB := openIsolatedAuditDB(t)
 			db := openDB()
@@ -54,9 +73,24 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 			}
 			ctx := t.Context()
 			// WEBP без потерь: один красный пиксель и семь прозрачных.
-			sticker, err := base64.StdEncoding.DecodeString("UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAEA8Q8x/zH4wJiOh/BAA=")
+			webpFixture := "UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAEA8Q8x/zH4wJiOh/BAA="
+			if tc.opaque {
+				webpFixture = "UklGRh4AAABXRUJQVlA4TBEAAAAvA0AAAAdQpVqUtP+BiOh/AAA="
+			}
+			sticker, err := base64.StdEncoding.DecodeString(webpFixture)
 			if err != nil {
 				t.Fatal(err)
+			}
+			readEvidence := func(name string) []byte {
+				t.Helper()
+				data, err := os.ReadFile(filepath.Join(tc.evidence, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			if tc.evidence != "" {
+				sticker = readEvidence("sticker.webp")
 			}
 			source := telegram.DownloadedFile{Type: domain.MediaTypePhoto, FileName: "sticker.webp", Data: sticker}
 			prepared, err := prepareUploadPhoto(ctx, &source)
@@ -64,10 +98,10 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 				t.Fatal(err)
 			}
 			pngImage, err := png.Decode(bytes.NewReader(prepared.Data))
-			if err != nil || pngImage.Bounds().Size() != image.Pt(4, 2) {
+			if err != nil || tc.evidence == "" && pngImage.Bounds().Size() != image.Pt(4, 2) {
 				t.Fatalf("prepared sticker: %v, error %v", pngImage, err)
 			}
-			if _, _, _, alpha := pngImage.At(1, 0).RGBA(); alpha != 0 {
+			if _, _, _, alpha := pngImage.At(1, 0).RGBA(); tc.evidence == "" && !tc.opaque && alpha != 0 {
 				t.Fatal("PNG prepared for upload lost its transparency")
 			}
 			copyImage := image.NewNRGBA(image.Rect(0, 0, tc.width, 2))
@@ -95,6 +129,17 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 			if tc.badCopy {
 				copyData.Truncate(30)
 			}
+			width, height := tc.width, 2
+			var originalData []byte
+			if tc.evidence != "" {
+				width, height = pngImage.Bounds().Dx(), pngImage.Bounds().Dy()
+				copyData = *bytes.NewBuffer(readEvidence("published-1.bin"))
+				if tc.available {
+					originalData = readEvidence("source-1.bin")
+				}
+			} else {
+				originalData = copyData.Bytes()
+			}
 			posts := repository.NewPostRepository(db)
 			post := &domain.Post{TelegramChannelID: 123, TelegramMessageID: 874, VKGroupID: 9,
 				VKPostID: 399, Status: domain.StatusFailed, CreatedAt: time.Unix(1, 0)}
@@ -109,6 +154,15 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 			if tc.badUpload {
 				receipt.Upload.FileSHA256 = fmt.Sprintf("%x", sha256.Sum256(sticker))
 			}
+			if tc.evidence != "" {
+				var saved struct {
+					Receipt domain.CommentPhotoReceipt `json:"receipt"`
+				}
+				if err := json.Unmarshal(readEvidence("receipt.json"), &saved); err != nil {
+					t.Fatal(err)
+				}
+				receipt = saved.Receipt
+			}
 			comments := repository.NewCommentRepository(db)
 			row := &domain.Comment{PostID: post.ID, TelegramMessageID: 231, TelegramMediaThreadID: 874,
 				Status: domain.StatusPending, CreatedAt: time.Unix(2, 0)}
@@ -119,14 +173,16 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 			if err := db.QueryRowContext(ctx, `SELECT id FROM comments WHERE post_id = $1 AND telegram_message_id = 231`, post.ID).Scan(&commentID); err != nil {
 				t.Fatal(err)
 			}
-			for _, save := range []func() error{
-				func() error { return comments.BeginCommentMediaUpload(ctx, commentID, "231:0") },
-				func() error { return comments.SaveCommentPhotoUpload(ctx, commentID, "231:0", sourcePhoto, receipt) },
-				func() error { return comments.SaveAttachment(ctx, commentID, sourcePhoto) },
-				func() error { return comments.SaveVKCommentIDs(ctx, commentID, []int64{400}) },
-			} {
-				if err := save(); err != nil {
-					t.Fatal(err)
+			if !tc.fresh {
+				for _, save := range []func() error{
+					func() error { return comments.BeginCommentMediaUpload(ctx, commentID, "231:0") },
+					func() error { return comments.SaveCommentPhotoUpload(ctx, commentID, "231:0", sourcePhoto, receipt) },
+					func() error { return comments.SaveAttachment(ctx, commentID, sourcePhoto) },
+					func() error { return comments.SaveVKCommentIDs(ctx, commentID, []int64{400}) },
+				} {
+					if err := save(); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if err := db.Close(); err != nil {
@@ -137,23 +193,48 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 			log := &audioUploadLog{}
 			original := http.DefaultTransport
 			t.Cleanup(func() { http.DefaultTransport = original })
-			reads := 0
+			reads, creates, uploads := 0, 0, 0
 			http.DefaultTransport = commentVKTransport(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Host != "photo.userapi.com" {
 					w.Header().Set("Content-Type", "application/json")
 				}
 
 				switch r.URL.Path {
+				case "/method/photos.getWallUploadServer":
+					if !tc.fresh {
+						t.Fatal("unexpected repeat upload")
+					}
+					fmt.Fprint(w, `{"response":{"upload_url":"https://photo.userapi.com/upload"}}`)
+				case "/upload":
+					uploads++
+					fmt.Fprint(w, `{"server":1,"photo":"[1]","hash":"fixture"}`)
+				case "/method/photos.saveWallPhoto":
+					fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"sizes":[{"url":"https://photo.userapi.com/original","width":%d,"height":%d}]}]}`, width, height)
+				case "/method/wall.createComment":
+					creates++
+					saved, err := commentRepo.CommentPhotoReceipts(ctx, commentID)
+					if !tc.fresh || err != nil || len(saved[sourcePhoto].SmallFullSize) != 1 {
+						t.Fatalf("publication without processed evidence: %v", err)
+					}
+					fmt.Fprint(w, `{"response":{"comment_id":400}}`)
 				case "/method/wall.getComment":
 					reads++
 					if r.FormValue("comment_id") != "400" || r.FormValue("owner_id") != "-9" {
 						t.Fatalf("read a different existing comment: %v", r.Form)
 					}
-					fmt.Fprintf(w, `{"response":{"items":[{"id":400,"post_id":399,"from_id":-9,"attachments":[{"type":"photo","photo":{"owner_id":%d,"id":27,"album_id":-8,"sizes":[{"url":"https://photo.userapi.com/copy","width":%d,"height":2}]}}]}]}}`, tc.owner, tc.width)
+					fmt.Fprintf(w, `{"response":{"items":[{"id":400,"post_id":399,"from_id":-9,"attachments":[{"type":"photo","photo":{"owner_id":%d,"id":27,"album_id":-8,"sizes":[{"url":"https://photo.userapi.com/copy","width":%d,"height":%d}]}}]}]}}`, tc.owner, width, height)
 				case "/method/photos.getById":
+					if tc.available && r.FormValue("photos") == "7_17" {
+						fmt.Fprintf(w, `{"response":[{"owner_id":7,"id":17,"sizes":[{"url":"https://photo.userapi.com/original","width":%d,"height":%d}]}]}`, width, height)
+
+						return
+					}
+
 					fmt.Fprint(w, `{"response":[]}`)
 				case "/copy":
 					w.Write(copyData.Bytes())
+				case "/original":
+					w.Write(originalData)
 				default:
 					t.Fatalf("unexpected VK request %s", r.URL.Path)
 				}
@@ -179,7 +260,11 @@ func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 				t.Fatalf("unexpected saved comment: %+v", item)
 			}
 			saved, err := commentRepo.CommentPhotoReceipts(ctx, commentID)
-			if err != nil || saved[sourcePhoto].Upload != receipt.Upload || len(saved[sourcePhoto].FullSize) != 0 || saved[sourcePhoto].WhiteRasterV1 != nil {
+			if tc.fresh {
+				if err != nil || uploads != 1 || creates != 1 || len(saved[sourcePhoto].SmallFullSize) != 1 {
+					t.Fatalf("upload count=%d, publication count=%d, receipt error=%v", uploads, creates, err)
+				}
+			} else if err != nil || !reflect.DeepEqual(saved[sourcePhoto], receipt) {
 				t.Fatalf("original fingerprints changed, error=%v", err)
 			}
 		})
