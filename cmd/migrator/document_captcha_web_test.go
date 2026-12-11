@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -56,5 +60,76 @@ func TestCaptchaBrowserCallback(t *testing.T) {
 		if got.Closed != closed || (!closed && got.Proof != "fixture") || (closed && got.Proof != "") {
 			t.Fatal("closure and successful completion were confused")
 		}
+	}
+}
+
+func TestCaptchaBrowserPageJavaScript(t *testing.T) {
+	chromium, err := exec.LookPath("chromium")
+	if err != nil {
+		t.Skip("Chromium is required to execute the CAPTCHA page")
+	}
+
+	const loader = `<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>`
+	for _, tc := range []struct {
+		name, captchaType, showBody, want string
+	}{
+		{"string proof", "type_1", `return "fixture-proof";`, "proof:fixture-proof"},
+		{"closed widget", "type_1", `throw "close";`, "closed:1"},
+		{"unknown type", "unknown", `return "fixture-proof";`, "closed:0"},
+		{"missing widget", "type_1", "", "closed:0"},
+		{"type 2", "type_2", `return "fixture-proof";`, "closed:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			host := "127.0.0.1:1234"
+			handler := captchaBrowserHandler(ctx, host, "local-key", vk.DocumentBrowserChallenge{
+				RedirectURI: "https://id.vk.ru/captcha?session_token=fixture", RemixID: "123",
+				ContentType: "application/json", Until: time.Now().Add(time.Minute),
+			}, make(chan captchaResult, 1))
+			page := httptest.NewRecorder()
+			handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+host+"/local-key", nil))
+			if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), loader) {
+				t.Fatal("expected rendered CAPTCHA page")
+			}
+
+			// Воспроизводим контракт SDK 1.0.11 в самой странице. Заглушка fetch
+			// фиксирует результат callback, а CSP запрещает сетевые запросы.
+			widget := ""
+			if tc.showBody != "" {
+				widget = `, captchaWidget: {show: async () => { shown++; ` + tc.showBody + ` }}`
+			}
+			fixture := `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<output id="callback"></output><script>
+let shown = 0;
+window.vkidCaptcha = Promise.resolve({checkCaptchaError: () => ({captchaType: "` + tc.captchaType + `"` + widget + `})});
+window.fetch = async (path, options) => {
+  const result = JSON.parse(options.body);
+  if (path === "/local-key/result" && options.method === "POST") {
+    document.getElementById("callback").textContent = result.closed ? "closed:" + shown : "proof:" + result.proof;
+  }
+  return {ok: true};
+};
+</script>`
+			dir := t.TempDir()
+			path := filepath.Join(dir, "page.html")
+			html := strings.Replace(page.Body.String(), loader, fixture, 1)
+			if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			output, err := exec.CommandContext(ctx, chromium, "--headless", "--disable-background-networking",
+				"--disable-component-update", "--disable-sync", "--no-first-run",
+				"--user-data-dir="+filepath.Join(dir, "profile"), "--dump-dom", "file://"+path).Output()
+			if err != nil {
+				t.Fatalf("run Chromium: %v", err)
+			}
+			start := `<output id="callback">`
+			_, tail, _ := strings.Cut(string(output), start)
+			got, _, _ := strings.Cut(tail, "</output>")
+			if got != tc.want {
+				t.Fatalf("callback = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

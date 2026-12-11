@@ -142,18 +142,19 @@ window.addEventListener("load", async () => {
   };
   try {
     const sdk = await window.vkidCaptcha;
-    const widget = await sdk.checkCaptchaError({
+    const {captchaType, captchaWidget} = sdk.checkCaptchaError({
       responseHeaders: new Headers({"Content-Type": {{.Challenge.ContentType}}}),
       url: "https://api.vk.com/method/docs.save",
       responseError: {error_code: 14, error_subcode: {{.Challenge.Subcode}},
         redirect_uri: {{.Challenge.RedirectURI}}, remixstlid: {{.Challenge.RemixID}}},
       withWidget: true
     });
-    const result = await (widget.captchaWidget ?? widget).show({
+    if (captchaType !== "type_1" || !captchaWidget) throw new Error();
+    const proof = await captchaWidget.show({
       container: document.getElementById("captcha"), view: "popup"
     });
-    if (typeof result?.success_token !== "string" || !result.success_token) throw new Error();
-    await report({proof: result.success_token});
+    if (typeof proof !== "string" || !proof.trim()) throw new Error();
+    await report({proof});
     status.textContent = "Проверка пройдена. Результат сохранения появится в терминале.";
     cancel.disabled = true;
   } catch {
