@@ -264,7 +264,7 @@ func TestConvertMessagesMedia(t *testing.T) {
 	}
 }
 
-func TestLargestPhotoSize(t *testing.T) {
+func TestPhotoDownloadSizes(t *testing.T) {
 	photo := &tg.Photo{Sizes: []tg.PhotoSizeClass{
 		&tg.PhotoStrippedSize{Type: "i"},
 		&tg.PhotoSize{Type: "m", W: 320, H: 240},
@@ -272,10 +272,10 @@ func TestLargestPhotoSize(t *testing.T) {
 		&tg.PhotoSize{Type: "x", W: 800, H: 600},
 	}}
 
-	got := largestPhotoSize(photo)
+	got := photoDownloadSizes(photo)[0].kind
 
 	if got != "y" {
-		t.Errorf("largestPhotoSize = %q, want y", got)
+		t.Errorf("photoDownloadSizes first = %q, want y", got)
 	}
 }
 

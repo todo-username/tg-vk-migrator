@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1231,20 +1232,7 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 			return nil, fmt.Errorf("message %d: photo is empty", messageID)
 		}
 
-		size := largestPhotoSize(photo)
-		if size == "" {
-			return nil, fmt.Errorf("message %d: photo has no downloadable sizes", messageID)
-		}
-
-		location = &tg.InputPhotoFileLocation{
-			ID:            photo.ID,
-			AccessHash:    photo.AccessHash,
-			FileReference: photo.FileReference,
-			ThumbSize:     size,
-		}
-		file.Type = "photo"
-		file.FileName = fmt.Sprintf("photo_%d.jpg", messageID)
-		file.MimeType = "image/jpeg"
+		return c.downloadPhoto(ctx, messageID, photo, maxSize, refresh)
 	case *tg.MessageMediaDocument:
 		doc, ok := media.Document.(*tg.Document)
 		if !ok {
@@ -1274,11 +1262,68 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 		return nil, fmt.Errorf("message %d: unsupported media %T", messageID, msg.Media)
 	}
 
-	buf := mediaDownloadBuffer{maxSize: maxSize}
-	err := c.call(ctx, func(api *tg.Client) error {
-		buf.Reset()
-		download := c.downloader.Download(api, location)
+	if err := c.downloadFile(ctx, messageID, file, location, maxSize, 20*time.Minute, refresh); err != nil {
+		return nil, fmt.Errorf("failed to download media of message %d: %w", messageID, err)
+	}
 
+	return file, nil
+}
+
+func (c *Client) downloadPhoto(ctx context.Context, messageID int, photo *tg.Photo, maxSize int64, refresh func(context.Context) (tg.MessageMediaClass, error)) (*DownloadedFile, error) {
+	sizes := photoDownloadSizes(photo)
+	if len(sizes) == 0 {
+		return nil, fmt.Errorf("message %d: photo has no downloadable sizes", messageID)
+	}
+
+	file := &DownloadedFile{Type: "photo", FileName: fmt.Sprintf("photo_%d.jpg", messageID), MimeType: "image/jpeg"}
+	var failure error
+	for i, size := range sizes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		location := &tg.InputPhotoFileLocation{ID: photo.ID, AccessHash: photo.AccessHash,
+			FileReference: photo.FileReference, ThumbSize: size.kind}
+		c.log.Info("Downloading Telegram photo size", "message_id", messageID, "size_type", size.kind,
+			"width", size.width, "height", size.height, "alternative", i > 0)
+
+		err := c.downloadFile(ctx, messageID, file, location, maxSize, 45*time.Second, refresh)
+		if i > 0 {
+			c.log.Info("Telegram photo alternative finished", "message_id", messageID, "size_type", size.kind, "error", err)
+		}
+
+		if err == nil {
+			return file, nil
+		}
+
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		failure = errors.Join(failure, fmt.Errorf("size %s: %w", size.kind, err))
+		if !errors.Is(err, errMediaDownloadTimeout) && !errors.Is(err, errEmptyMediaDownload) &&
+			!tgerr.Is(err, "LOCATION_INVALID", "FILE_ID_INVALID") {
+			break
+		}
+	}
+
+	return nil, fmt.Errorf("failed to download media of message %d: %w", messageID, failure)
+}
+
+var (
+	errMediaDownloadTimeout = errors.New("Telegram media download timed out")
+	errEmptyMediaDownload   = errors.New("Telegram returned empty media")
+)
+
+func (c *Client) downloadFile(ctx context.Context, messageID int, file *DownloadedFile, location tg.InputFileLocationClass,
+	maxSize int64, timeout time.Duration, refresh func(context.Context) (tg.MessageMediaClass, error)) error {
+	attempt, cancel := context.WithTimeoutCause(ctx, timeout, errMediaDownloadTimeout)
+	defer cancel()
+
+	c.log.Info("Downloading Telegram file", "message_id", messageID, "file_name", file.FileName, "timeout", timeout)
+	buf := mediaDownloadBuffer{maxSize: maxSize}
+	err := c.call(attempt, func(api *tg.Client) error {
+		download := c.downloader.Download(api, location)
 		if refresh != nil {
 			download.WithRefresh(func(ctx context.Context) (tg.InputFileLocationClass, error) {
 				media, err := refresh(ctx)
@@ -1290,22 +1335,32 @@ func (c *Client) downloadMedia(ctx context.Context, msg *tg.Message, maxSize int
 			})
 		}
 
-		_, err := download.Stream(ctx, &buf)
+		_, err := download.Stream(attempt, &buf)
 
 		return err
 	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if context.Cause(attempt) == errMediaDownloadTimeout {
+		c.log.Warn("Telegram file download timeout", "message_id", messageID, "file_name", file.FileName, "timeout", timeout)
+
+		return errors.Join(errMediaDownloadTimeout, context.DeadlineExceeded)
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("failed to download media of message %d: %w", messageID, err)
+		return err
+	}
+
+	if buf.Len() == 0 {
+		return errEmptyMediaDownload
 	}
 
 	file.Data = buf.Bytes()
+	c.log.Info("File downloaded", "message_id", messageID, "file_name", file.FileName, "size", len(file.Data))
 
-	c.log.Info("File downloaded",
-		"message_id", messageID,
-		"file_name", file.FileName,
-		"size", len(file.Data))
-
-	return file, nil
+	return nil
 }
 
 type mediaDownloadBuffer struct {
@@ -1321,22 +1376,46 @@ func (b *mediaDownloadBuffer) Write(data []byte) (int, error) {
 	return b.Buffer.Write(data)
 }
 
-func largestPhotoSize(photo *tg.Photo) string {
-	best, bestArea := "", -1
-	for _, s := range photo.Sizes {
-		switch v := s.(type) {
+type photoDownloadSize struct {
+	kind          string
+	width, height int
+}
+
+func photoDownloadSizes(photo *tg.Photo) []photoDownloadSize {
+	var sizes []photoDownloadSize
+	for _, raw := range photo.Sizes {
+		var size photoDownloadSize
+		switch v := raw.(type) {
 		case *tg.PhotoSize:
-			if a := v.W * v.H; a > bestArea {
-				best, bestArea = v.Type, a
-			}
+			size = photoDownloadSize{v.Type, v.W, v.H}
 		case *tg.PhotoSizeProgressive:
-			if a := v.W * v.H; a > bestArea {
-				best, bestArea = v.Type, a
+			size = photoDownloadSize{v.Type, v.W, v.H}
+		}
+
+		if size.kind != "" && size.width > 0 && size.height > 0 {
+			sizes = append(sizes, size)
+		}
+	}
+
+	slices.SortStableFunc(sizes, func(a, b photoDownloadSize) int {
+		return cmp.Compare(int64(b.width)*int64(b.height), int64(a.width)*int64(a.height))
+	})
+	if len(sizes) == 0 {
+		return nil
+	}
+
+	// Основной вариант выбирается как раньше. Для альтернатив разрешены только крупные варианты с сохранёнными пропорциями.
+	result := []photoDownloadSize{sizes[0]}
+	for _, size := range sizes[1:] {
+		switch size.kind {
+		case "x", "y", "w":
+			if max(size.width, size.height) >= 800 && !slices.ContainsFunc(result, func(saved photoDownloadSize) bool { return saved.kind == size.kind }) {
+				result = append(result, size)
 			}
 		}
 	}
 
-	return best
+	return result
 }
 
 func documentAudioMetadata(doc *tg.Document, source string) AudioMetadata {

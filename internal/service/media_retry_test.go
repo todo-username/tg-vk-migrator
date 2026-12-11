@@ -178,7 +178,7 @@ func (s *albumMediaState) MarkUploaded(ctx context.Context, id int64, kind, valu
 }
 
 func TestProcessMediaBatchesOnlyUnsavedAlbumMembersOnRestart(t *testing.T) {
-	interrupted := errors.New("interrupted Telegram download")
+	interrupted := context.DeadlineExceeded
 	var batches [][]int
 	var downloads []int
 	newService := func(state *albumMediaState, stopAt int) *MigrationService {
