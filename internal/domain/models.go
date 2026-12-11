@@ -46,6 +46,8 @@ type Media struct {
 	VKAttachmentID     string
 	VKUploadPending    bool
 	Status             string
+	ExclusionReason    string
+	Excluded           bool
 	RetryCount         int
 }
 

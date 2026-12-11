@@ -245,7 +245,8 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 		"pending", stats[domain.StatusPending],
 		"completed", stats[domain.StatusCompleted],
 		"failed", stats[domain.StatusFailed],
-		"skipped", stats[domain.StatusSkipped])
+		"skipped", stats[domain.StatusSkipped],
+		"excluded_media", stats["excluded_media"])
 
 	for i := 0; i < s.cfg.BatchSize; i++ {
 		post, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
@@ -1296,6 +1297,13 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 			return nil, false, fmt.Errorf("media %d has an %w", media.ID, repository.ErrVKUploadPending)
 		}
 
+		if media.Excluded {
+			s.log.Info("Manually excluded album photo", "post_id", post.ID, "media_id", media.ID,
+				"telegram_message_id", media.TelegramMessageID, "position", i+1, "reason", media.ExclusionReason)
+
+			continue
+		}
+
 		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" {
 			attachments = append(attachments, media.VKAttachmentType+media.VKAttachmentID)
 			continue
@@ -1307,7 +1315,7 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 				if item.VKUploadPending {
 					break
 				}
-				if item.Status != domain.StatusCompleted || item.VKAttachmentID == "" {
+				if !item.Excluded && (item.Status != domain.StatusCompleted || item.VKAttachmentID == "") {
 					messageIDs = append(messageIDs, item.TelegramMessageID)
 				}
 			}

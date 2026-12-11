@@ -393,6 +393,11 @@ func (r *PostRepository) GetStats(ctx context.Context, channelID, groupID int64)
 		FROM posts
 		WHERE telegram_channel_id = $1 AND vk_group_id = $2
 		GROUP BY status
+		UNION ALL
+		SELECT 'excluded_media', COUNT(*)
+		FROM media m JOIN posts p ON p.id = m.post_id
+		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2
+		  AND m.exclusion_reason <> '' AND m.restored_at IS NULL
 	`
 
 	rows, err := r.db.QueryContext(ctx, query, channelID, groupID)

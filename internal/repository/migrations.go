@@ -85,6 +85,7 @@ func RunMigrations(db *sql.DB) error {
 		)`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_message_id INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		mediaExclusionMigration,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS telegram_media_index INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE media ADD COLUMN IF NOT EXISTS id BIGSERIAL`,
 		`DO $$

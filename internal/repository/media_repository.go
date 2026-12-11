@@ -44,7 +44,8 @@ func createMedia(ctx context.Context, db commentQueries, media *domain.Media) er
 func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*domain.Media, error) {
 	query := `
 		SELECT id, post_id, telegram_file_id, telegram_message_id, telegram_media_index, telegram_file_type,
-			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending
+			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending, exclusion_reason,
+			   exclusion_reason <> '' AND restored_at IS NULL
 		FROM media
 		WHERE post_id = $1
 		ORDER BY telegram_message_id ASC, telegram_media_index ASC, id ASC
@@ -72,6 +73,8 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 			&media.Status,
 			&media.RetryCount,
 			&media.VKUploadPending,
+			&media.ExclusionReason,
+			&media.Excluded,
 		)
 		if err != nil {
 			return nil, err
