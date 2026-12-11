@@ -13,6 +13,7 @@ type CommentPhotoExclusion struct {
 	Position int    `json:"position"`
 	Restored bool   `json:"restored"`
 	VKState  string `json:"vk_state,omitempty"`
+	Parts    []int  `json:"parts,omitempty"`
 }
 
 func (r *CommentRepository) CommentPhotoExclusion(ctx context.Context, id int64) (CommentPhotoExclusion, error) {
@@ -49,12 +50,19 @@ func (r *CommentRepository) ExcludeCommentPhoto(ctx context.Context, id, postID 
 	return requirePublicationUpdate(result, err, fmt.Sprintf("comment %d not eligible for photo exclusion", id))
 }
 
-func (r *CommentRepository) SaveExcludedPhotoPosition(ctx context.Context, id int64, position int) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE comments SET vk_media_uploads =
-		jsonb_set(vk_media_uploads, '{excluded_photo,position}', to_jsonb($2::int))
-		WHERE id = $1 AND vk_media_uploads->'excluded_photo'->>'position' IN ('-1', $2::int::text)`, id, position)
+func (r *CommentRepository) SaveExcludedPhotoParts(ctx context.Context, id int64, position int, parts []int) error {
+	data, err := json.Marshal(parts)
+	if err != nil {
+		return err
+	}
 
-	return requirePublicationUpdate(result, err, "excluded photo position changed")
+	result, err := r.db.ExecContext(ctx, `UPDATE comments SET vk_media_uploads =
+		jsonb_set(jsonb_set(vk_media_uploads, '{excluded_photo,position}', to_jsonb($2::int)),
+		           '{excluded_photo,parts}', $3::jsonb)
+		WHERE id = $1 AND vk_media_uploads->'excluded_photo'->>'position' IN ('-1', $2::int::text)
+		  AND COALESCE(vk_media_uploads->'excluded_photo'->'parts', $3::jsonb) = $3::jsonb`, id, position, string(data))
+
+	return requirePublicationUpdate(result, err, "excluded photo position or part layout changed")
 }
 
 // SaveCommentPhotoRestoreState закрепляет текст и reply до попытки редактирования VK.

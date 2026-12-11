@@ -70,7 +70,10 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		return err
 	}
 
-	parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, existingAttachments, 0, guid)
+	parts, err := plannedCommentParts(ctx, repo, comment.ID, comment.TelegramHeader, text, existingAttachments, 0, guid)
+	if err != nil {
+		return err
+	}
 	if len(vkCommentIDs) > len(parts) {
 		return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d)", len(vkCommentIDs), len(parts))
 	}
@@ -111,11 +114,11 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	for i, vkID := range vkCommentIDs {
-		if position >= 0 && position/vkMaxAttachmentsPerComment != i {
+		part := parts[i]
+		if position >= 0 && (position < part.AttachmentStart || position >= part.AttachmentStart+len(part.Attachments)) {
 			continue
 		}
 
-		part := parts[i]
 		if err := s.vkClient.VerifyCommentTarget(ctx, post.VKGroupID, post.VKPostID, vkID); err != nil {
 			return fmt.Errorf("verify VK comment %d before round video repair: %w", vkID, err)
 		}

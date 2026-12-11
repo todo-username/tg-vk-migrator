@@ -51,6 +51,10 @@ func (v excludedPhotoVK) PrepareCommentVideos(_ context.Context, attachments []s
 	return attachments, nil
 }
 
+func (v excludedPhotoVK) CheckCommentVideos(_ context.Context, attachments, _ []string) ([]string, error) {
+	return attachments, nil
+}
+
 func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 	for _, mode := range []string{"text", "mixed", "empty", "dependent", "partial", "upload pending", "publication pending", "full part"} {
 		t.Run(mode, func(t *testing.T) {
@@ -210,6 +214,17 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if mode == "full part" {
+				// Квитанция прежней версии хранит уплотнённый список без границ частей.
+				if err := repo.SaveAttachment(ctx, id, "video-9_7,photo-9_19"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, `UPDATE comments SET vk_media_uploads =
+					jsonb_set(vk_media_uploads, '{excluded_photo,position}', '0') WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			if err := migrate(); err != nil || tg.calls != 0 {
 				t.Fatalf("approved photo must not download: %v, downloads=%d", err, tg.calls)
 			}

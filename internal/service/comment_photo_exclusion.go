@@ -164,13 +164,30 @@ func (s *MigrationService) restoreCommentPhoto(ctx context.Context, repo *reposi
 		previous = strings.Split(comment.VKAttachment, ",")
 	}
 
-	lastStart := (len(ids) - 1) * vkMaxAttachmentsPerComment
-	if exclusion.Position < lastStart || exclusion.Position > len(previous) || len(previous) < lastStart ||
-		len(previous)-lastStart >= vkMaxAttachmentsPerComment {
+	partIndex := len(ids) - 1
+	start := partIndex * vkMaxAttachmentsPerComment
+	end := len(previous)
+	if len(exclusion.Parts) > 0 {
+		parts, err := plannedCommentParts(ctx, repo, comment.ID, "", "", previous, 0, "")
+		if err != nil {
+			return err
+		}
+
+		partIndex = exclusion.Position / vkMaxAttachmentsPerComment
+		if len(ids) != len(parts) || partIndex >= len(parts) {
+			return errors.New("restoration requires an existing VK part for the excluded photo")
+		}
+
+		start = parts[partIndex].AttachmentStart
+		end = start + len(parts[partIndex].Attachments)
+	}
+
+	if exclusion.Position < start || exclusion.Position > end || start > end ||
+		end-start >= vkMaxAttachmentsPerComment {
 		return errors.New("restoration would repartition published VK comments")
 	}
 
-	vkID := ids[len(ids)-1]
+	vkID := ids[partIndex]
 	if id, _, err := s.postRepo.LinkRepairRecord(ctx, mapping, post.VKPostID, vkID); err != nil || id != post.ID {
 		return errors.Join(errors.New("comment changed or has pending edits"), err)
 	}
@@ -202,12 +219,12 @@ func (s *MigrationService) restoreCommentPhoto(ctx context.Context, repo *reposi
 			return s.savedCommentPhoto(ctx, repo, post, comment, attachment)
 		}), nil
 	}
-	checkCtx, err := photoCtx(previous[lastStart:])
+	checkCtx, err := photoCtx(previous[start:end])
 	if err != nil {
 		return err
 	}
 
-	oldErr := s.vkClient.VerifyComment(checkCtx, post.VKGroupID, post.VKPostID, vkID, previous[lastStart:]...)
+	oldErr := s.vkClient.VerifyComment(checkCtx, post.VKGroupID, post.VKPostID, vkID, previous[start:end]...)
 	attachment, err := repo.CommentMediaUpload(ctx, comment.ID, slot)
 	if err != nil {
 		return err
@@ -231,7 +248,7 @@ func (s *MigrationService) restoreCommentPhoto(ctx context.Context, repo *reposi
 	}
 
 	desired := slices.Insert(slices.Clone(previous), exclusion.Position, attachment)
-	editCtx, err := photoCtx(desired[lastStart:])
+	editCtx, err := photoCtx(desired[start : end+1])
 	if err != nil {
 		return err
 	}
@@ -241,10 +258,10 @@ func (s *MigrationService) restoreCommentPhoto(ctx context.Context, repo *reposi
 	}
 
 	if oldErr != nil {
-		if err := s.vkClient.VerifyComment(editCtx, post.VKGroupID, post.VKPostID, vkID, desired[lastStart:]...); err != nil {
+		if err := s.vkClient.VerifyComment(editCtx, post.VKGroupID, post.VKPostID, vkID, desired[start:end+1]...); err != nil {
 			return errors.Join(oldErr, err)
 		}
-	} else if err := s.vkClient.RestoreCommentAttachments(editCtx, post.VKGroupID, post.VKPostID, vkID, text, text, desired[lastStart:]...); err != nil {
+	} else if err := s.vkClient.RestoreCommentAttachments(editCtx, post.VKGroupID, post.VKPostID, vkID, text, text, desired[start:end+1]...); err != nil {
 		return err
 	}
 

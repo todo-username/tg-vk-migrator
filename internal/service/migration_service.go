@@ -28,33 +28,38 @@ const (
 )
 
 type CommentAttachmentPartInfo struct {
-	PartIndex   int
-	Attachments []string
-	GUID        string
-	ReplyToID   int64
-	Text        string // Подпись и, в первой части, исходный текст
+	PartIndex       int
+	AttachmentStart int
+	Attachments     []string
+	GUID            string
+	ReplyToID       int64
+	Text            string // Подпись и, в первой части, исходный текст
 }
 
 // PlanCommentAttachmentBatches делит вложения на части, сохраняя связь ответа у каждой части.
 func PlanCommentAttachmentBatches(header, text string, attachments []string, replyToID int64, baseGUID string) []CommentAttachmentPartInfo {
-	if len(attachments) == 0 {
-		return []CommentAttachmentPartInfo{{
-			GUID: baseGUID + "_0", ReplyToID: replyToID, Text: commentTextWithHeader(header, text),
-		}}
+	batches := slices.Collect(slices.Chunk(attachments, vkMaxAttachmentsPerComment))
+	if len(batches) == 0 {
+		batches = [][]string{nil}
 	}
 
+	return planCommentParts(header, text, batches, replyToID, baseGUID)
+}
+
+func planCommentParts(header, text string, batches [][]string, replyToID int64, baseGUID string) []CommentAttachmentPartInfo {
 	var parts []CommentAttachmentPartInfo
-	for batch := range slices.Chunk(attachments, vkMaxAttachmentsPerComment) {
-		index := len(parts)
+	start := 0
+	for index, batch := range batches {
 		partText := header
 		if index == 0 {
 			partText = commentTextWithHeader(header, text)
 		}
 
 		parts = append(parts, CommentAttachmentPartInfo{
-			PartIndex: index, GUID: fmt.Sprintf("%s_%d", baseGUID, index), ReplyToID: replyToID,
+			PartIndex: index, AttachmentStart: start, GUID: fmt.Sprintf("%s_%d", baseGUID, index), ReplyToID: replyToID,
 			Text: partText, Attachments: batch,
 		})
+		start += len(batch)
 	}
 
 	return parts
@@ -736,7 +741,11 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			replyTo = parentVKID
 		}
 
-		parts := PlanCommentAttachmentBatches(comment.TelegramHeader, text, attachments, replyTo, baseGUID)
+		parts, err := plannedCommentParts(ctx, repo, comment.ID, comment.TelegramHeader, text, attachments, replyTo, baseGUID)
+		if err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
 
 		photoCtx, err := commentPhotoContext(ctx, repo, comment.ID, attachments)
 		if err != nil {
@@ -818,7 +827,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 
 			if (len(comment.TelegramAlbumIDs) > 0 || len(reply.Media) > 1) && i < savedCount {
-				start := i * vkMaxAttachmentsPerComment
+				start := part.AttachmentStart
 				if start+len(batch) <= len(original) && slices.Equal(original[start:start+len(batch)], batch) {
 					continue
 				}
@@ -1569,7 +1578,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			header = withoutLegacyTelegramHeader(header)
 		}
 
-		parts := PlanCommentAttachmentBatches(header, text, attachments, replyToVKID, guid)
+		parts, err := plannedCommentParts(ctx, repo, comment.ID, header, text, attachments, replyToVKID, guid)
+		if err != nil {
+			return err
+		}
 		if len(vkCommentIDs) > len(parts) {
 			return fmt.Errorf("VK comment ID count (%d) exceeds parts count (%d) for comment %d", len(vkCommentIDs), len(parts), comment.TelegramMessageID)
 		}
@@ -1917,7 +1929,7 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 			return nil, errors.New("excluded photo slot or original attachment count changed")
 		}
 
-		if err := repo.(*repository.CommentRepository).SaveExcludedPhotoPosition(ctx, comment.ID, position); err != nil {
+		if err := repo.(*repository.CommentRepository).SaveExcludedPhotoParts(ctx, comment.ID, position, exclusionPartWidths(len(attachments), position)); err != nil {
 			return nil, err
 		}
 
