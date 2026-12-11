@@ -19,7 +19,8 @@ func main() {
 	defer log.Sync()
 
 	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story" || os.Args[1] == "repair-link" ||
-		os.Args[1] == "exclude-album-photo" || os.Args[1] == "restore-album-photo") {
+		os.Args[1] == "exclude-album-photo" || os.Args[1] == "restore-album-photo" ||
+		os.Args[1] == "exclude-comment-photo" || os.Args[1] == "restore-comment-photo") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
@@ -73,6 +74,10 @@ func main() {
 func runCommand(ctx context.Context, log logger.Logger, command string, args []string) error {
 	if command == "exclude-album-photo" || command == "restore-album-photo" {
 		return runAlbumPhoto(ctx, log, command, args)
+	}
+
+	if command == "exclude-comment-photo" || command == "restore-comment-photo" {
+		return runCommentPhoto(ctx, log, command, args)
 	}
 
 	if command == "repair-link" {

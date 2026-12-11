@@ -1147,6 +1147,16 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 	})
 }
 
+type commentPhotoPin struct {
+	messageID, position int
+	id                  int64
+}
+
+// WithCommentPhotoPin привязывает проверку к метаданным, из которых будет скачан файл.
+func WithCommentPhotoPin(ctx context.Context, messageID, position int, id int64) context.Context {
+	return context.WithValue(ctx, commentPhotoPin{}, commentPhotoPin{messageID, position, id})
+}
+
 // VisitCommentAttachments передаёт позиции по порядку.
 // Обработчик синхронно скачивает только нужные вложения.
 func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(download func() (*DownloadedFile, error)) error) error {
@@ -1158,6 +1168,21 @@ func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, t
 	items := convertMessage(msg).Media
 	if len(items) == 0 || len(items) > limit {
 		return fmt.Errorf("comment %d has %d downloadable attachments (limit %d)", commentID, len(items), limit)
+	}
+
+	if pin, ok := ctx.Value(commentPhotoPin{}).(commentPhotoPin); ok && pin.messageID == commentID {
+		if pin.position < 0 || pin.position >= len(items) {
+			return errors.New("approved comment photo slot is missing")
+		}
+
+		media, err := messageMediaAt(msg, items[pin.position].Index)
+		if err != nil {
+			return err
+		}
+
+		if commentMediaPhotoID(media) != pin.id {
+			return errors.New("approved comment photo identity changed")
+		}
 	}
 
 	for _, item := range items {
@@ -1470,4 +1495,38 @@ func (c *Client) ChannelUsername(channelID int64) string {
 	}
 
 	return ""
+}
+
+// CommentPhotoID проверяет тип и идентификатор конкретной позиции без скачивания файла.
+func (c *Client) CommentPhotoID(ctx context.Context, channelID int64, threadID, messageID, slot int) (int64, error) {
+	msg, err := c.getCommentMessage(ctx, channelID, threadID, messageID)
+	if err != nil {
+		return 0, err
+	}
+
+	items := convertMessage(msg).Media
+	if slot < 0 || slot >= len(items) {
+		return 0, errors.New("comment attachment slot does not exist")
+	}
+
+	media, err := messageMediaAt(msg, items[slot].Index)
+	if err != nil {
+		return 0, err
+	}
+
+	if id := commentMediaPhotoID(media); id > 0 {
+		return id, nil
+	}
+
+	return 0, errors.New("comment attachment is not a photo")
+}
+
+func commentMediaPhotoID(media tg.MessageMediaClass) int64 {
+	if item, ok := media.(*tg.MessageMediaPhoto); ok {
+		if photo, ok := item.Photo.(*tg.Photo); ok {
+			return photo.ID
+		}
+	}
+
+	return 0
 }

@@ -375,6 +375,8 @@ func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64,
 	err := r.db.QueryRowContext(ctx, `
 		SELECT COALESCE((vk_comment_ids->>-1)::bigint, vk_comment_id, 0),
 		       status = 'completed' AND NOT vk_publication_pending AND vk_repair_attachment = ''
+                   AND (NOT (c.vk_media_uploads ? 'excluded_photo') OR
+                        COALESCE((c.vk_comment_ids->>-1)::bigint, c.vk_comment_id, 0) > 0)
                    AND NOT EXISTS (
                        SELECT 1 FROM post_link_edits e
                        WHERE e.post_id = c.post_id AND e.vk_comment_id = c.vk_comment_id

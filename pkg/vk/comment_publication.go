@@ -81,7 +81,7 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 		return err
 	}
 
-	if edited.Text != text {
+	if edited.Text != text || edited.ReplyToComment != item.ReplyToComment || !slices.Equal(edited.ParentsStack, item.ParentsStack) {
 		return fmt.Errorf("VK did not confirm updated text for comment %d", commentID)
 	}
 

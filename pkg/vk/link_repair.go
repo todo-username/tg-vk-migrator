@@ -90,6 +90,18 @@ func (c *Client) ReadPublishedLinkText(ctx context.Context, groupID, postID, com
 	return item.Text, nil
 }
 
+// ReadCommentPhotoRestoreState привязывает операцию к тексту и reply, которые должны пережить правку вложений.
+func (c *Client) ReadCommentPhotoRestoreState(ctx context.Context, groupID, postID, commentID int64) (string, string, error) {
+	before, err := c.readLinkRepairSnapshot(ctx, groupID, postID, commentID)
+	if err != nil {
+		return "", "", err
+	}
+
+	before.attachments = nil
+
+	return before.text, before.state(groupID, postID, commentID, before.text, before.text, false), nil
+}
+
 func (snapshot linkRepairSnapshot) state(groupID, postID, commentID int64, previous, desired string, carousel bool) string {
 	data := fmt.Sprintf("%d/%d/%d/%t/%q/%q/%d/%d/%v/%q", groupID, postID, commentID, carousel, previous, desired,
 		snapshot.replyOwner, snapshot.reply, snapshot.parents, snapshot.attachments)

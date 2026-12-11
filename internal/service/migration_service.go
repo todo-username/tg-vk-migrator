@@ -1545,11 +1545,23 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				repo.MarkFailed(ctx, comment.ID, err.Error(), s.retryAfter(comment.RetryCount+1)))
 		}
 
-		if strings.TrimSpace(commentTextWithHeader(comment.TelegramHeader, text)) == "" && len(attachments) == 0 && len(vkCommentIDs) == 0 {
-			if err := repo.MarkCompleted(ctx, comment.ID, 0, nil, nil); err != nil {
+		if len(attachments) == 0 && len(vkCommentIDs) == 0 {
+			exclusion, err := commentPhotoExclusion(ctx, repo, comment.ID)
+			if err != nil {
 				return err
 			}
-			continue
+
+			empty := strings.TrimSpace(commentTextWithHeader(comment.TelegramHeader, text)) == ""
+			if exclusion.Slot != "" && !exclusion.Restored {
+				empty = strings.TrimSpace(sourceText) == ""
+			}
+
+			if empty {
+				if err := repo.MarkCompleted(ctx, comment.ID, 0, nil, nil); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 
 		header := comment.TelegramHeader
@@ -1826,19 +1838,43 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 		return nil, err
 	}
 
+	exclusion, err := commentPhotoExclusion(ctx, repo, comment.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	skipping := exclusion.Slot != "" && !exclusion.Restored
+	if exclusion.Slot != "" {
+		var message, index int
+		_, _ = fmt.Sscanf(exclusion.Slot, "%d:%d", &message, &index)
+		ctx = telegram.WithCommentPhotoPin(ctx, message, index, exclusion.PhotoID)
+	}
+
 	ids := comment.TelegramAlbumIDs
 	if len(ids) == 0 {
 		ids = []int{comment.TelegramMessageID}
 	}
 
 	var attachments []string
+	position := -1
 	for _, id := range ids {
 		mediaIndex := 0
 
+		limit := vkMaxAttachments - len(attachments)
+		if position >= 0 {
+			limit--
+		}
+
 		err := s.tgClient.VisitCommentAttachments(ctx, post.TelegramChannelID, comment.TelegramMediaThreadID,
-			id, vkMaxAttachments-len(attachments), s.cfg.MaxFileSizeBytes(), func(download func() (*telegram.DownloadedFile, error)) error {
+			id, limit, s.cfg.MaxFileSizeBytes(), func(download func() (*telegram.DownloadedFile, error)) error {
 				slot := fmt.Sprintf("%d:%d", id, mediaIndex)
 				mediaIndex++
+				if skipping && slot == exclusion.Slot {
+					position = len(attachments)
+
+					return nil
+				}
+
 				attachment, err := repo.CommentMediaUpload(ctx, comment.ID, slot)
 				if err != nil {
 					return err
@@ -1874,6 +1910,19 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 		if err != nil {
 			return nil, fmt.Errorf("download attachment for comment member %d: %w", id, err)
 		}
+	}
+
+	if skipping {
+		if position < 0 || len(attachments) >= vkMaxAttachments {
+			return nil, errors.New("excluded photo slot or original attachment count changed")
+		}
+
+		if err := repo.(*repository.CommentRepository).SaveExcludedPhotoPosition(ctx, comment.ID, position); err != nil {
+			return nil, err
+		}
+
+		s.log.Info("Manually excluded comment photo", "comment_id", comment.ID, "slot", exclusion.Slot,
+			"position", position+1, "reason", exclusion.Reason)
 	}
 
 	value := strings.Join(attachments, ",")

@@ -35,3 +35,14 @@ func (a *App) RestoreAlbumPhoto(ctx context.Context, channelID int64, messageID 
 		TelegramChannelID: channelID, VKGroupID: groupID,
 	}, messageID, mediaID, vkPostID)
 }
+
+func (a *App) ManageCommentPhoto(ctx context.Context, channelID, postID, vkPostID, commentID int64, messageID int, slot, reason string, restore bool) error {
+	groupID, ok := a.cfg.ChannelMappings[channelID]
+	if !ok || groupID <= 0 {
+		return errors.New("requested Telegram → VK pair is not configured")
+	}
+
+	return a.migrationService.ManageCommentPhoto(ctx, domain.ChannelMapping{
+		TelegramChannelID: channelID, VKGroupID: groupID,
+	}, postID, vkPostID, commentID, messageID, slot, reason, restore)
+}
