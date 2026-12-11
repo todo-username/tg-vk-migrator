@@ -37,3 +37,17 @@ func (r *CommentRepository) RearmLegacyCommentDocument(ctx context.Context, id i
 
 	return requirePublicationUpdate(result, err, "legacy document reservation is not eligible or was already rearmed")
 }
+
+// HasPendingDocumentSave проверяет наличие защищённой операции с открытой резервацией у пары.
+func (r *PostRepository) HasPendingDocumentSave(ctx context.Context, channelID, groupID int64) (bool, error) {
+	var pending bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM posts p JOIN comments c ON c.post_id = p.id
+		CROSS JOIN LATERAL jsonb_object_keys(c.vk_media_uploads) AS entry(key)
+		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2
+		  AND starts_with(entry.key, 'docs_save:')
+		  AND c.vk_media_uploads -> substring(entry.key FROM 11) = 'null'::jsonb
+	)`, channelID, groupID).Scan(&pending)
+
+	return pending, err
+}

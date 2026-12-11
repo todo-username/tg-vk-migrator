@@ -28,6 +28,11 @@ func (s *MigrationService) SyncAvatars(ctx context.Context) error {
 			result = errors.Join(result, fmt.Errorf("VK group %d has multiple Telegram sources for its avatar", groupID))
 			continue
 		}
+		if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, channelID, groupID); err != nil || blocked {
+			result = errors.Join(result, err)
+			continue
+		}
+
 		result = errors.Join(result, s.syncAvatar(ctx, "group", channelID, groupID,
 			s.tgClient.ChannelAvatar, s.vkClient.SetGroupAvatar))
 	}

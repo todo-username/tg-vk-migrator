@@ -163,7 +163,7 @@ func ManageDocumentCaptcha(ctx context.Context, posts *repository.PostRepository
 	}
 
 	if action == "show" {
-		return vk.DocumentCaptchaImage(state)
+		return vk.DocumentCaptchaLink(state)
 	}
 
 	attachment, err := client.ResumeDocumentSave(ctx, target.Group, state, answer, journal.Writer(repo, target.Group, target.Comment, slot))

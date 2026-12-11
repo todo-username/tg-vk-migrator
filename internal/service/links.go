@@ -231,6 +231,10 @@ func (s *MigrationService) linkTarget(source domain.ChannelMapping, link telegra
 }
 
 func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.ChannelMapping) error {
+	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
+		return err
+	}
+
 	result := s.checkLegacyCommentVideos(ctx, mapping)
 	edits, err := s.postRepo.PendingLinkEdits(ctx, mapping)
 	if err != nil {

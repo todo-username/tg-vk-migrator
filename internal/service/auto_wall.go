@@ -29,6 +29,10 @@ func (s *MigrationService) SyncAutoWall(ctx context.Context, mapping domain.Chan
 		return nil
 	}
 
+	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
+		return err
+	}
+
 	group := mapping.VKGroupID
 	cleanup := s.cfg.VKAutoWallCleanup
 	if pair := s.cfg.VKAutoWallPair; pair != "" {

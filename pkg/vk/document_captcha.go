@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/SevereCloud/vksdk/v3/api"
@@ -17,9 +18,11 @@ var ErrCaptchaRequired = errors.New("VK requires manual CAPTCHA")
 var ErrDocumentSaveUnresolved = errors.New("VK document save is reserved for reconciliation")
 
 type CaptchaError struct {
-	Method string
-	SID    string `json:"-"`
-	Image  string `json:"-"`
+	Method      string
+	SID         string           `json:"-"`
+	Image       string           `json:"-"`
+	RedirectURI string           `json:"-"`
+	Subcode     api.ErrorSubtype `json:"-"`
 }
 
 func (*CaptchaError) Error() string     { return "VK API error 14: manual CAPTCHA required" }
@@ -33,6 +36,8 @@ type DocumentSaveState struct {
 	Size                         int
 	Stage, SID, Image            string
 	Owner, ID                    int
+	RedirectURI                  string           `json:",omitempty"`
+	Subcode                      api.ErrorSubtype `json:",omitempty"`
 }
 
 func (DocumentSaveState) String() string   { return "VK document checkpoint (private details omitted)" }
@@ -67,7 +72,7 @@ func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) er
 
 	req.state.TokenHash = hash
 	req.state.Stage = "sent"
-	req.state.SID, req.state.Image = "", ""
+	req.state.SID, req.state.Image, req.state.RedirectURI, req.state.Subcode = "", "", "", 0
 
 	return req.store(ctx, *req.state)
 }
@@ -80,6 +85,7 @@ func captureDocumentCaptcha(ctx context.Context, challenge *CaptchaError) error 
 
 	req.state.Stage = "captcha"
 	req.state.SID, req.state.Image = challenge.SID, challenge.Image
+	req.state.RedirectURI, req.state.Subcode = challenge.RedirectURI, challenge.Subcode
 
 	return errors.Join(challenge, req.store(context.WithoutCancel(ctx), *req.state))
 }
@@ -99,7 +105,10 @@ func (c *Client) ResumeDocumentSave(ctx context.Context, groupID int64, state Do
 	ctx = context.WithValue(ctx, documentRequestKey{}, request)
 
 	if state.Stage == "captcha" {
-		if state.File == "" || state.SID == "" || !safeVKChallenge(state.Image) || strings.TrimSpace(answer) == "" {
+		if state.RedirectURI != "" {
+			return "", errors.New("browser CAPTCHA resume is unsupported")
+		}
+		if state.File == "" || !hasImageCaptcha(state) || strings.TrimSpace(answer) == "" {
 			return "", errors.New("document CAPTCHA is incomplete or unsupported")
 		}
 
@@ -181,10 +190,35 @@ func safeVKChallenge(raw string) bool {
 		strings.HasSuffix(host, ".vk.ru") || strings.HasSuffix(host, ".userapi.com") || strings.HasSuffix(host, ".vkuserphoto.ru")
 }
 
-func DocumentCaptchaImage(state DocumentSaveState) (string, error) {
-	if state.Stage != "captcha" || state.SID == "" || !safeVKChallenge(state.Image) {
-		return "", errors.New("no supported image CAPTCHA to display")
+func hasImageCaptcha(state DocumentSaveState) bool {
+	if state.SID == "" || !safeVKChallenge(state.Image) {
+		return false
 	}
 
-	return state.Image, nil
+	u, _ := url.Parse(state.Image)
+
+	return !isCaptchaPlaceholder(u)
+}
+
+func isCaptchaPlaceholder(u *url.URL) bool {
+	return strings.EqualFold(path.Base(u.Path), "image_not_supported.png")
+}
+
+func DocumentCaptchaLink(state DocumentSaveState) (string, error) {
+	if state.Stage == "captcha" && state.ID == 0 && state.Owner == 0 {
+		if state.RedirectURI == "" {
+			if hasImageCaptcha(state) {
+				return state.Image, nil
+			}
+		} else if safeVKChallenge(state.RedirectURI) {
+			u, _ := url.Parse(state.RedirectURI)
+			host := u.Hostname()
+			if !isCaptchaPlaceholder(u) && (host == "vk.com" || host == "vk.ru" ||
+				strings.HasSuffix(host, ".vk.com") || strings.HasSuffix(host, ".vk.ru")) {
+				return state.RedirectURI, nil
+			}
+		}
+	}
+
+	return "", errors.New("no supported CAPTCHA link to display")
 }

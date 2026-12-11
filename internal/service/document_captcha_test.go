@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,7 +21,7 @@ import (
 )
 
 func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
-	for _, outcome := range []string{"success", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
+	for _, outcome := range []string{"success", "browser", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
 		t.Run(outcome, func(t *testing.T) {
 			testDocumentCaptcha(t, outcome)
 		})
@@ -114,6 +116,10 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 				stored.File != file || r.FormValue("file") != file || r.FormValue("title") != title {
 				t.Fatalf("docs.save crossed boundary without a protected checkpoint: %v %v", err, readErr)
 			}
+			if outcome == "browser" {
+				fmt.Fprint(w, `{"error":{"error_code":14,"error_subcode":123,"captcha_img":"https://vk.ru/images/image_not_supported.png","redirect_uri":"https://id.vk.ru/not_robot_captcha?secret=browser"}}`)
+				return
+			}
 			switch saves {
 			case 1, 2:
 				if saves == 2 && (r.FormValue("captcha_key") != "wrong" || r.FormValue("captcha_sid") != "sid-1") {
@@ -183,7 +189,7 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		return &telegram.DownloadedFile{Type: "animation", FileName: title, Data: []byte(body)}, nil
 	})
 	var challenge *vk.CaptchaError
-	if !errors.As(err, &challenge) || challenge.SID != "sid-1" || !errors.Is(err, repository.ErrVKUploadPending) ||
+	if !errors.As(err, &challenge) || (outcome != "browser" && challenge.SID != "sid-1") || !errors.Is(err, repository.ErrVKUploadPending) ||
 		strings.Contains(fmt.Sprintf("%+v %#v", err, challenge), file) || strings.Contains(err.Error(), "secret=") {
 		t.Fatalf("structured CAPTCHA missing or logs disclose private fields: %v", err)
 	}
@@ -194,6 +200,25 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		return ManageDocumentCaptcha(ctx, repository.NewPostRepository(pool), repository.NewCommentRepository(pool),
 			newClient(), NewDocumentJournal(keyPath), target, action, answer)
 	}
+	if outcome == "browser" {
+		link, err := manage("show", "")
+		sealed, readErr := repo.ReadDocumentSave(ctx, id, slot)
+		saved, stateErr := NewDocumentJournal(keyPath).read(ctx, repository.NewCommentRepository(open()), 9, id, slot)
+		if err != nil || readErr != nil || stateErr != nil || link != "https://id.vk.ru/not_robot_captcha?secret=browser" ||
+			saved.Subcode != 123 || strings.Contains(sealed, "secret=browser") ||
+			strings.Contains(fmt.Sprintf("%+v %#v", saved, challenge), "secret=browser") {
+			t.Fatal("browser challenge missing after restart or exposed outside the protected state")
+		}
+		if _, err := manage("resume", "unsupported-answer"); err == nil || saves != 1 || uploads != 1 {
+			t.Fatal("unsupported browser resume changed the external operation")
+		}
+		return
+	}
+
+	if outcome == "success" {
+		checkDocumentCaptchaPair(t, svc, open(), 0, 0)
+	}
+
 	if _, err := manage("rearm-legacy", ""); err == nil {
 		t.Fatal("tracked reservation was cleared")
 	}
@@ -255,10 +280,50 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	if outcome == "success" {
+		checkDocumentCaptchaPair(t, svc, open(), 1, 1)
+	}
 	if err := svc.migrateComments(ctx, post, 1469, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.migrateComments(ctx, post, 1469, false, false); err != nil || uploads != 1 || saves != 3 || creates != 1 {
 		t.Fatalf("replayed migration: uploads=%d saves=%d comments=%d err=%v", uploads, saves, creates, err)
+	}
+}
+
+type captchaPairSource struct {
+	MockTGClient
+	history, threads int
+	stop             error
+}
+
+func (s *captchaPairSource) GetChannelHistory(context.Context, int64, int) ([]telegram.Message, error) {
+	s.history++
+	return nil, s.stop
+}
+
+func (s *captchaPairSource) GetCommentThreads(context.Context, int64, []int) (map[int]telegram.CommentThread, error) {
+	s.threads++
+	return nil, s.stop
+}
+
+func checkDocumentCaptchaPair(t *testing.T, svc *MigrationService, pool *sql.DB, wantHistory, wantThreads int) {
+	t.Helper()
+	probe := &captchaPairSource{stop: errors.New("stop at Telegram boundary")}
+	restarted := &MigrationService{tgClient: probe, postRepo: repository.NewPostRepository(pool), cfg: svc.cfg, log: svc.log}
+	pair := domain.ChannelMapping{TelegramChannelID: 12, VKGroupID: 9}
+	other := domain.ChannelMapping{TelegramChannelID: 12, VKGroupID: 10}
+
+	migration := restarted.MigrateChannel(t.Context(), pair)
+	sync := restarted.SyncComments(t.Context(), pair)
+
+	if probe.history != wantHistory || probe.threads != wantThreads ||
+		(wantHistory == 0 && (migration != nil || sync != nil)) ||
+		(wantHistory > 0 && (!errors.Is(migration, probe.stop) || !errors.Is(sync, probe.stop))) {
+		t.Fatalf("unexpected pair processing: history=%d, threads=%d, errors=%v / %v", probe.history, probe.threads, migration, sync)
+	}
+
+	if err := restarted.MigrateChannel(t.Context(), other); !errors.Is(err, probe.stop) || probe.history != wantHistory+1 {
+		t.Fatal("independent VK group was blocked")
 	}
 }

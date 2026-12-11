@@ -154,7 +154,8 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		case errors.As(err, &requestErr):
 			err = uploadTransportError(requestErr)
 		case errors.As(err, &responseErr) && responseErr.Code == api.ErrCaptcha:
-			challenge := &CaptchaError{Method: method, SID: responseErr.CaptchaSID, Image: responseErr.CaptchaImg}
+			challenge := &CaptchaError{Method: method, SID: responseErr.CaptchaSID, Image: responseErr.CaptchaImg,
+				RedirectURI: responseErr.RedirectURI, Subcode: responseErr.Subcode}
 			return api.Response{}, captureDocumentCaptcha(ctx, challenge)
 		case errors.As(err, &responseErr):
 			// Текст ошибки и параметры запроса могут содержать данные доступа к загрузке.

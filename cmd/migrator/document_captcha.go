@@ -32,7 +32,7 @@ func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) e
 	flags.IntVar(&target.TGPost, "tg-post-id", 0, "Telegram post message ID")
 	flags.IntVar(&target.TGMedia, "tg-media-id", 0, "Telegram attachment message ID")
 	flags.IntVar(&target.Index, "index", -1, "zero-based attachment slot")
-	output := flags.String("challenge-file", "", "new private file for CAPTCHA image URL")
+	output := flags.String("challenge-file", "", "new private file for CAPTCHA URL")
 	confirmed := flags.Bool("accept-duplicate-risk", false, "confirm reviewed legacy reservation and accept residual duplicate risk")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -62,7 +62,7 @@ func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) e
 
 	runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	image, err := app.ManageDocumentCaptcha(runCtx, cfg, log, target, action, answer)
+	link, err := app.ManageDocumentCaptcha(runCtx, cfg, log, target, action, answer)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,7 @@ func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) e
 			return err
 		}
 
-		_, writeErr := fmt.Fprintln(f, image)
+		_, writeErr := fmt.Fprintln(f, link)
 
 		return errors.Join(writeErr, f.Close())
 	}

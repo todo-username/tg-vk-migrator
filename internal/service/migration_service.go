@@ -195,6 +195,14 @@ func (e *PostError) Error() string {
 func (e *PostError) Unwrap() error { return e.Err }
 
 func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.ChannelMapping) error {
+	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
+		if s.cfg.VKRepairHistoricalLinks {
+			s.historicalLinks.setIdle(mapping.TelegramChannelID, false)
+		}
+
+		return err
+	}
+
 	s.log.Info("Starting channel migration",
 		"telegram_channel_id", mapping.TelegramChannelID,
 		"vk_group_id", mapping.VKGroupID)
@@ -458,6 +466,10 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 }
 
 func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.ChannelMapping) error {
+	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
+		return err
+	}
+
 	channelID := mapping.TelegramChannelID
 	posts, err := s.postRepo.GetPostsForCommentCheck(ctx, channelID, mapping.VKGroupID, commentCheckBatchSize)
 	if err != nil || len(posts) == 0 {
@@ -486,7 +498,11 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 		if len(ids) == 0 {
 			continue
 		}
-		result = errors.Join(result, s.syncPostComments(ctx, &posts[i], ids, firstCommentThread(ids, threads)))
+		err := s.syncPostComments(ctx, &posts[i], ids, firstCommentThread(ids, threads))
+		result = errors.Join(result, err)
+		if errors.Is(err, vk.ErrCaptchaRequired) {
+			break
+		}
 	}
 
 	return result

@@ -23,6 +23,10 @@ type storyRepository interface {
 }
 
 func (s *MigrationService) SyncStories(ctx context.Context, mapping domain.ChannelMapping) error {
+	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
+		return err
+	}
+
 	stories, result := s.tgClient.StoryIDs(ctx, mapping.TelegramChannelID)
 	for _, storyID := range stories {
 		if ctx.Err() != nil {
