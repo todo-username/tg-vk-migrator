@@ -228,6 +228,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			switch post.id {
 			case 103:
 				wantCaption += pendingReply
+			case 1718:
+				wantCaption = "Опрос"
 			case 1719:
 				wantCaption += "\n\nОтвет на публикацию: https://vk.ru/wall-98765_10104\nОтвет на публикацию: https://t.me/c/1800123401/1718?single"
 			case 3056:
