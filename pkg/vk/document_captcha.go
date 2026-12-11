@@ -1,0 +1,186 @@
+package vk
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/SevereCloud/vksdk/v3/api"
+)
+
+var ErrCaptchaRequired = errors.New("VK requires manual CAPTCHA")
+var ErrDocumentSaveUnresolved = errors.New("VK document save is reserved for reconciliation")
+
+type CaptchaError struct {
+	Method string
+	SID    string `json:"-"`
+	Image  string `json:"-"`
+}
+
+func (*CaptchaError) Error() string     { return "VK API error 14: manual CAPTCHA required" }
+func (*CaptchaError) GoString() string  { return "VK CAPTCHA (private details omitted)" }
+func (*CaptchaError) Unwrap() error     { return ErrCaptchaRequired }
+func (*CaptchaError) Is(err error) bool { return err == api.ErrCaptcha }
+
+// DocumentSaveState предназначен только для зашифрованного хранилища операции.
+type DocumentSaveState struct {
+	File, Title, Hash, TokenHash string
+	Size                         int
+	Stage, SID, Image            string
+	Owner, ID                    int
+}
+
+func (DocumentSaveState) String() string   { return "VK document checkpoint (private details omitted)" }
+func (DocumentSaveState) GoString() string { return "VK document checkpoint (private details omitted)" }
+
+type documentCheckpointKey struct{}
+type documentCheckpoint func(context.Context, DocumentSaveState) error
+type documentRequestKey struct{}
+type documentRequest struct {
+	state *DocumentSaveState
+	store documentCheckpoint
+}
+
+func WithDocumentCheckpoint(ctx context.Context, store func(context.Context, DocumentSaveState) error) context.Context {
+	return context.WithValue(ctx, documentCheckpointKey{}, documentCheckpoint(store))
+}
+
+func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) error {
+	req, _ := ctx.Value(documentRequestKey{}).(*documentRequest)
+	if req == nil {
+		return nil
+	}
+
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+	if req.state.TokenHash != "" && hash != req.state.TokenHash {
+		return errors.New("VK credential changed since document upload")
+	}
+
+	req.state.TokenHash = hash
+	req.state.Stage = "sent"
+	req.state.SID, req.state.Image = "", ""
+
+	return req.store(ctx, *req.state)
+}
+
+func captureDocumentCaptcha(ctx context.Context, challenge *CaptchaError) error {
+	req, _ := ctx.Value(documentRequestKey{}).(*documentRequest)
+	if req == nil {
+		return challenge
+	}
+
+	req.state.Stage = "captcha"
+	req.state.SID, req.state.Image = challenge.SID, challenge.Image
+
+	return errors.Join(challenge, req.store(context.WithoutCancel(ctx), *req.state))
+}
+
+func (c *Client) ResumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string,
+	store func(context.Context, DocumentSaveState) error) (string, error) {
+	if state.Stage != "captcha" && state.Stage != "receipt" {
+		return "", ErrDocumentSaveUnresolved
+	}
+
+	token, err := c.tokens.AccessToken(ctx)
+	if err != nil || state.TokenHash == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != state.TokenHash {
+		return "", errors.New("VK credential changed or is unavailable")
+	}
+
+	request := &documentRequest{state: &state, store: store}
+	ctx = context.WithValue(ctx, documentRequestKey{}, request)
+
+	if state.Stage == "captcha" {
+		if state.File == "" || state.SID == "" || !safeVKChallenge(state.Image) || strings.TrimSpace(answer) == "" {
+			return "", errors.New("document CAPTCHA is incomplete or unsupported")
+		}
+
+		params := api.Params{"file": state.File, "title": state.Title}
+		docs, err := c.api.DocsSave(params.CaptchaSID(state.SID).CaptchaKey(answer).WithContext(ctx))
+		if err != nil {
+			return "", err
+		}
+
+		if err := checkpointDocumentReceipt(ctx, request, docs.Doc.OwnerID, docs.Doc.ID); err != nil {
+			return "", err
+		}
+	}
+
+	if state.Stage != "receipt" || state.ID <= 0 || state.Owner == 0 || state.Size <= 0 || state.Hash == "" {
+		return "", errors.New("document result is unresolved; reconcile before another upload")
+	}
+
+	ref := fmt.Sprintf("%d_%d", state.Owner, state.ID)
+	if int64(state.Owner) != -groupID {
+		users, err := c.api.UsersGet(api.Params{}.WithContext(ctx))
+		if err != nil || len(users) != 1 || users[0].ID != state.Owner {
+			return "", errors.New("VK document owner could not be verified")
+		}
+	}
+
+	docs, err := c.api.DocsGetByID(api.Params{"docs": ref}.WithContext(ctx))
+	if err != nil || len(docs) != 1 || docs[0].ID != state.ID || docs[0].OwnerID != state.Owner ||
+		docs[0].Title != state.Title || docs[0].Size != state.Size || !safeVKChallenge(docs[0].URL) {
+		return "", errors.New("VK document metadata could not be verified")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, docs[0].URL, nil)
+	if err != nil {
+		return "", errors.New("invalid VK document URL")
+	}
+
+	client := *c.httpClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 || !safeVKChallenge(req.URL.String()) {
+			return http.ErrUseLastResponse
+		}
+
+		return nil
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return "", uploadTransportError(err)
+	}
+	defer response.Body.Close()
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(response.Body, int64(state.Size)+1))
+	if err != nil || response.StatusCode != http.StatusOK || n != int64(state.Size) || fmt.Sprintf("%x", hash.Sum(nil)) != state.Hash {
+		return "", errors.New("VK document bytes do not match uploaded bytes")
+	}
+
+	return "doc" + ref, nil
+}
+
+func checkpointDocumentReceipt(ctx context.Context, req *documentRequest, owner, id int) error {
+	if id <= 0 || owner == 0 {
+		return errors.New("invalid VK document receipt")
+	}
+
+	req.state.Stage, req.state.Owner, req.state.ID = "receipt", owner, id
+
+	return req.store(context.WithoutCancel(ctx), *req.state)
+}
+
+func safeVKChallenge(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
+	}
+
+	host := u.Hostname()
+
+	return host == "vk.com" || host == "vk.ru" || strings.HasSuffix(host, ".vk.com") ||
+		strings.HasSuffix(host, ".vk.ru") || strings.HasSuffix(host, ".userapi.com") || strings.HasSuffix(host, ".vkuserphoto.ru")
+}
+
+func DocumentCaptchaImage(state DocumentSaveState) (string, error) {
+	if state.Stage != "captcha" || state.SID == "" || !safeVKChallenge(state.Image) {
+		return "", errors.New("no supported image CAPTCHA to display")
+	}
+
+	return state.Image, nil
+}

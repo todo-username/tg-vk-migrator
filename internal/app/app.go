@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +103,8 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 		cfg,
 		log,
 	)
+
+	migrationService.SetDocumentJournal(service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key")))
 
 	return &App{
 		cfg:              cfg,
@@ -235,9 +238,20 @@ func (a *App) startWorker(ctx context.Context, interval time.Duration, run func(
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
+		var blocked string
 		for ctx.Err() == nil {
 			if err := run(); err != nil && ctx.Err() == nil {
-				report(err)
+				if errors.Is(err, vk.ErrCaptchaRequired) || errors.Is(err, repository.ErrVKUploadPending) {
+					if blocked != err.Error() {
+						blocked = err.Error()
+						a.log.Info("VK operation awaiting reconciliation or CAPTCHA", "reason", blocked)
+					}
+				} else {
+					blocked = ""
+					report(err)
+				}
+			} else {
+				blocked = ""
 			}
 
 			select {

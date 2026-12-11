@@ -127,6 +127,7 @@ type mediaRepository interface {
 }
 
 type MigrationService struct {
+	documentJournal *DocumentJournal
 	historicalLinks historicalLinkGate
 	tgClient        TelegramDownloader
 	vkClient        VKClient
@@ -1228,7 +1229,7 @@ func (s *MigrationService) newRetryOperation(ctx context.Context, stop func(erro
 			}
 
 			err := operation()
-			if err == nil || errors.Is(err, errMediaUploadIDNotSaved) || errors.Is(err, repository.ErrVKUploadPending) {
+			if err == nil || errors.Is(err, errMediaUploadIDNotSaved) || errors.Is(err, repository.ErrVKUploadPending) || errors.Is(err, vk.ErrCaptchaRequired) {
 				return err
 			}
 

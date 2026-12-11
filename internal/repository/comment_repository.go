@@ -295,7 +295,7 @@ func (r *CommentRepository) SaveCommentRoundVideoReservation(ctx context.Context
 
 func (r *CommentRepository) SaveCommentMediaUpload(ctx context.Context, commentID int64, slot, attachment string) error {
 	result, err := r.db.ExecContext(ctx, `
-		UPDATE comments SET vk_media_uploads = vk_media_uploads || jsonb_build_object($2::text, $3::text)
+		UPDATE comments SET vk_media_uploads = (vk_media_uploads - ('docs_save:' || $2::text)) || jsonb_build_object($2::text, $3::text)
 		WHERE id = $1 AND (vk_media_uploads->$2::text = 'null'::jsonb OR vk_media_uploads->>$2::text = $3
 		   OR 'video' || (vk_media_uploads->$2::text->>'video') = $3)`,
 		commentID, slot, attachment)

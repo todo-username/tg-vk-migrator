@@ -60,7 +60,7 @@ func (s *MigrationService) recordUpload(ctx context.Context, upload func(func() 
 
 	if err != nil {
 		if started {
-			if uploadRejected(err) {
+			if !errors.Is(err, vk.ErrCaptchaRequired) && !errors.Is(err, vk.ErrDocumentSaveUnresolved) && uploadRejected(err) {
 				if releaseErr := cancelUpload(saveCtx); releaseErr != nil {
 					err = errors.Join(err, releaseErr, repository.ErrVKUploadPending)
 				}
@@ -118,6 +118,10 @@ func (s *MigrationService) commentMediaAttachment(ctx context.Context, repo comm
 
 		return repo.SaveCommentVideoReservation(ctx, commentID, slot, video)
 	})
+
+	if stored, ok := repo.(*repository.CommentRepository); ok && s.documentJournal != nil {
+		ctx = vk.WithDocumentCheckpoint(ctx, s.documentJournal.Writer(stored, groupID, commentID, slot))
+	}
 
 	var receipt domain.CommentPhotoReceipt
 	kind, id, err := s.recordUpload(ctx, func(start func() error) (string, string, error) {

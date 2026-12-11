@@ -20,7 +20,7 @@ func main() {
 
 	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story" || os.Args[1] == "repair-link" ||
 		os.Args[1] == "exclude-album-photo" || os.Args[1] == "restore-album-photo" ||
-		os.Args[1] == "exclude-comment-photo" || os.Args[1] == "restore-comment-photo") {
+		os.Args[1] == "exclude-comment-photo" || os.Args[1] == "restore-comment-photo" || os.Args[1] == "vk-document-captcha") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
@@ -72,6 +72,10 @@ func main() {
 }
 
 func runCommand(ctx context.Context, log logger.Logger, command string, args []string) error {
+	if command == "vk-document-captcha" {
+		return runDocumentCaptcha(ctx, log, args)
+	}
+
 	if command == "exclude-album-photo" || command == "restore-album-photo" {
 		return runAlbumPhoto(ctx, log, command, args)
 	}

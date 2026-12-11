@@ -3,6 +3,7 @@ package vk
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -104,6 +105,11 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		return api.Response{}, publicationPreflightError(method, fmt.Errorf("get VK token: %w", uploadTransportError(err)))
 	}
 
+	if req, _ := ctx.Value(documentRequestKey{}).(*documentRequest); req != nil && req.state.TokenHash != "" &&
+		fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != req.state.TokenHash {
+		return api.Response{}, errors.New("VK credential changed since document upload")
+	}
+
 	last := params[len(params)-1]
 	var resp api.Response
 	refreshed := false
@@ -129,6 +135,12 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		retryingReply = false
 		last["access_token"] = token
 
+		if method == "docs.save" {
+			if err := c.checkpointDocumentRequest(ctx, token); err != nil {
+				return resp, err
+			}
+		}
+
 		resp, err = c.api.DefaultHandler(method, params...)
 
 		var httpLimit *httpRateLimitError
@@ -141,6 +153,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			err = httpLimit
 		case errors.As(err, &requestErr):
 			err = uploadTransportError(requestErr)
+		case errors.As(err, &responseErr) && responseErr.Code == api.ErrCaptcha:
+			challenge := &CaptchaError{Method: method, SID: responseErr.CaptchaSID, Image: responseErr.CaptchaImg}
+			return api.Response{}, captureDocumentCaptcha(ctx, challenge)
 		case errors.As(err, &responseErr):
 			// Текст ошибки и параметры запроса могут содержать данные доступа к загрузке.
 			if rejected := gifAPIRejection(method, responseErr, params); rejected != nil {
@@ -171,7 +186,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			return resp, err
 		}
 
-		if errors.Is(err, api.ErrAuth) && !refreshed {
+		if errors.Is(err, api.ErrAuth) && !refreshed && ctx.Value(documentRequestKey{}) == nil {
 			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
 			if refreshErr != nil {
 				return resp, fmt.Errorf("%w (VK token refresh failed)", err)
@@ -217,7 +232,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		c.rateLimiter.Pause(delay)
 		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
 
-		if attempt >= maxRateLimitRetries {
+		if attempt >= maxRateLimitRetries || ctx.Value(documentRequestKey{}) != nil {
 			return resp, err
 		}
 	}
@@ -652,13 +667,31 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 	saveBuilder.File(uploadResp.File)
 	saveBuilder.Title(fileName)
 
+	var checkpoint *documentRequest
+	if store, ok := ctx.Value(documentCheckpointKey{}).(documentCheckpoint); ok {
+		checkpoint = &documentRequest{store: store, state: &DocumentSaveState{
+			File: uploadResp.File, Title: fileName, Hash: fmt.Sprintf("%x", sha256.Sum256(fileBytes)), Size: len(fileBytes),
+		}}
+		ctx = context.WithValue(ctx, documentRequestKey{}, checkpoint)
+	}
+
 	docs, err := c.api.DocsSave(saveBuilder.Params.WithContext(ctx))
 	if err != nil {
+		if checkpoint != nil && checkpoint.state.Stage != "" {
+			err = errors.Join(err, ErrDocumentSaveUnresolved)
+		}
+
 		return "", "", fmt.Errorf("failed to save document: %w", err)
 	}
 
 	if docs.Doc.ID == 0 {
 		return "", "", errors.New("no document saved")
+	}
+
+	if checkpoint != nil {
+		if err := checkpointDocumentReceipt(ctx, checkpoint, docs.Doc.OwnerID, docs.Doc.ID); err != nil {
+			return "", "", err
+		}
 	}
 
 	attachmentType := "doc"

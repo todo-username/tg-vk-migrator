@@ -1,0 +1,35 @@
+package vk
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/SevereCloud/vksdk/v3/api"
+)
+
+func TestRequestPreservesOnlyStructuredCaptcha(t *testing.T) {
+	for _, code := range []int{14, 17, 24} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			calls := 0
+			client := newTestClient(t, StaticToken("fixture-token"), func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				writeJSON(w, fmt.Sprintf(`{"error":{"error_code":%d,"error_msg":"private-message","captcha_sid":"private-sid","captcha_img":"https://vk.com/captcha.php?secret=1","redirect_uri":"https://vk.com/private","confirmation_text":"private-confirm","request_params":[{"key":"file","value":"private-file"}]}}`, code))
+			})
+
+			_, err := client.request("users.get", api.Params{}.WithContext(t.Context()))
+
+			var challenge *CaptchaError
+			got := errors.As(err, &challenge)
+			if got != (code == 14) || calls != 1 || strings.Contains(fmt.Sprintf("%+v %#v", err, challenge), "private-") {
+				t.Fatalf("unsafe challenge classification: %v, calls=%d", err, calls)
+			}
+			if got && (!errors.Is(err, api.ErrCaptcha) || challenge.SID != "private-sid" ||
+				challenge.Image != "https://vk.com/captcha.php?secret=1" || challenge.Method != "users.get") {
+				t.Fatalf("structured challenge lost: %v", err)
+			}
+		})
+	}
+}
