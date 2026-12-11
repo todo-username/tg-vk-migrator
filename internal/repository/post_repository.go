@@ -96,11 +96,19 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 		SELECT p.id, p.telegram_channel_id, p.telegram_message_id, p.grouped_id, p.vk_group_id, p.vk_post_id,
 		       p.comments_reply_count, p.comments_last_reply_id, p.comments_replies_checked,
 		       (p.comments_read_at IS NULL OR p.comments_read_at <= NOW() - INTERVAL '5 minutes'),
-		       EXISTS (SELECT 1 FROM comments c WHERE c.post_id = p.id
-		               AND c.status <> 'completed' AND (c.retry_after IS NULL OR c.retry_after <= NOW()))
+		       retry.has_pending
 		FROM posts p
+		CROSS JOIN LATERAL (
+			SELECT EXISTS (SELECT 1 FROM comments c WHERE c.post_id = p.id
+			               AND c.status <> 'completed' AND (c.retry_after IS NULL OR c.retry_after <= NOW())) AS has_pending
+		) retry
 		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed' AND p.vk_post_id > 0
 		  AND (p.comments_checked_at IS NULL OR p.comments_checked_at <= NOW() - INTERVAL '15 seconds')
+		  AND (retry.has_pending OR NOT EXISTS (
+		       SELECT 1 FROM posts queued
+		       WHERE queued.telegram_channel_id = $1 AND queued.vk_group_id = $2
+		         AND queued.status NOT IN ('completed', 'skipped')
+		  ))
 		ORDER BY p.comments_checked_at ASC NULLS FIRST, p.id DESC
 		LIMIT $3`, channelID, groupID, limit)
 	if err != nil {
