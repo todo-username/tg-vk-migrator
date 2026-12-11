@@ -51,3 +51,23 @@ func (r *PostRepository) HasPendingDocumentSave(ctx context.Context, channelID, 
 
 	return pending, err
 }
+
+// ReadDocumentSaveForExport сверяет принадлежность открытого слота одним запросом.
+func (r *CommentRepository) ReadDocumentSaveForExport(ctx context.Context, channel, group, post, vkPost, comment int64,
+	tgPost, tgMedia int, slot string) (string, error) {
+	var sealed string
+	err := r.db.QueryRowContext(ctx, `SELECT c.vk_media_uploads ->> ('docs_save:' || $8::text)
+		FROM comments c JOIN posts p ON p.id = c.post_id
+		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.id = $3
+		  AND p.vk_post_id = $4 AND c.id = $5 AND p.telegram_message_id = $6
+		  AND (c.telegram_message_id = $7 OR c.telegram_album_ids @> jsonb_build_array($7::integer))
+		  AND c.vk_media_uploads -> $8::text = 'null'::jsonb
+		  AND c.vk_media_uploads ? ('docs_save:' || $8::text)
+		  AND NOT c.vk_publication_pending AND c.status <> 'completed'`,
+		channel, group, post, vkPost, comment, tgPost, tgMedia, slot).Scan(&sealed)
+	if err == sql.ErrNoRows {
+		return "", ErrVKUploadPending
+	}
+
+	return sealed, err
+}

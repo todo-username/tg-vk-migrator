@@ -85,12 +85,16 @@ func (j *DocumentJournal) Writer(repo *repository.CommentRepository, group, id i
 }
 
 func (j *DocumentJournal) read(ctx context.Context, repo *repository.CommentRepository, group, id int64, slot string) (vk.DocumentSaveState, error) {
-	var state vk.DocumentSaveState
 	sealed, err := repo.ReadDocumentSave(ctx, id, slot)
 	if err != nil {
-		return state, err
+		return vk.DocumentSaveState{}, err
 	}
 
+	return j.open(sealed, group, id, slot)
+}
+
+func (j *DocumentJournal) open(sealed string, group, id int64, slot string) (vk.DocumentSaveState, error) {
+	var state vk.DocumentSaveState
 	if sealed == "" {
 		return state, errors.New("legacy reservation has no saved docs.save request")
 	}
