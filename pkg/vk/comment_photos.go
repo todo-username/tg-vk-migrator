@@ -106,9 +106,8 @@ func (c *Client) lookupCommentPhoto(ctx context.Context, id, key string) (object
 	return photos[0], true
 }
 
-// Для подтверждения подлинности используется заявленная версия с наибольшей площадью. Минимум
-// длинной стороны исключает превью, сохраняя поддержку панорам и узких изображений с короткой
-// стороной менее 512 пикселей.
+// Для подтверждения подлинности используется заявленная версия с наибольшей площадью.
+// Минимум длинной стороны исключает превью, сохраняя поддержку панорам и узких изображений с короткой стороной менее 512 пикселей.
 func fullSizeRenditions(photo object.PhotosPhoto) []object.BaseImage {
 	return largestPhotoRenditions(photo, 1024)
 }
@@ -171,8 +170,8 @@ func fingerprintsMatch(a, b []domain.PhotoFingerprint) bool {
 	return false
 }
 
-// verifyCommentPhotoCopies сверяет только позиции, в которых сменился ID вложения. Остальные
-// позиции подтверждаются по точным ID.
+// verifyCommentPhotoCopies сверяет только позиции, в которых сменился ID вложения.
+// Остальные позиции подтверждаются по точным ID.
 func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallWallComment, expected []string, positions []int, photos []object.PhotosPhoto) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

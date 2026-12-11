@@ -6,8 +6,7 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// DiscussionAlbum сопоставляет автопересланные элементы обсуждения с сообщениями канала, кроме
-// корневого.
+// DiscussionAlbum сопоставляет автопересланные элементы обсуждения с сообщениями канала, кроме корневого.
 type DiscussionAlbum struct {
 	DiscussionID int64
 	Members      map[int]int

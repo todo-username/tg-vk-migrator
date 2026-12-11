@@ -1,9 +1,7 @@
-// Package vkid реализует авторизацию VK ID (OAuth 2.1, Authorization Code Flow + PKCE)
-// и автоматическое обновление пользовательского токена.
+// Package vkid реализует авторизацию VK ID (OAuth 2.1, Authorization Code Flow + PKCE) и автоматическое обновление пользовательского токена.
 //
-// Access token VK ID живёт около часа, refresh token — около 180 дней и
-// одноразовый: при каждом обновлении выдаётся новый, поэтому файл токена
-// перезаписывается после каждого refresh.
+// Access token VK ID живёт около часа, refresh token — около 180 дней и одноразовый:
+// при каждом обновлении выдаётся новый, поэтому файл токена перезаписывается после каждого refresh.
 package vkid
 
 import (
@@ -31,8 +29,8 @@ var (
 )
 
 const (
-	// DefaultScope — права, нужные мигратору. Их же нужно включить в настройках
-	// приложения VK ID (раздел «Доступы»).
+	// DefaultScope — права, нужные мигратору.
+	// Их же нужно включить в настройках приложения VK ID (раздел «Доступы»).
 	DefaultScope = "wall photos video docs groups"
 
 	refreshBefore = 5 * time.Minute
@@ -309,9 +307,8 @@ func (s *TokenSource) AccessToken(ctx context.Context) (string, error) {
 	return s.token.AccessToken, nil
 }
 
-// ForceRefresh обновляет токен, даже если срок его действия не истёк
-// (например, VK ответил «user authorization failed»). Токен, отличный от
-// failedToken, считается уже обновлённым другим запросом.
+// ForceRefresh обновляет токен, даже если срок его действия не истёк (например, VK ответил «user authorization failed»).
+// Токен, отличный от failedToken, считается уже обновлённым другим запросом.
 func (s *TokenSource) ForceRefresh(ctx context.Context, failedToken string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -328,8 +325,7 @@ func (s *TokenSource) ForceRefresh(ctx context.Context, failedToken string) (str
 }
 
 func (s *TokenSource) refreshLocked(ctx context.Context) error {
-	// Файл мог обновить другой процесс (например, повторный запуск vk_auth):
-	// refresh token одноразовый, поэтому берём самый свежий.
+	// Файл мог обновить другой процесс (например, повторный запуск vk_auth): refresh token одноразовый, поэтому берём самый свежий.
 	if fileToken, err := LoadToken(s.path); err == nil && fileToken.RefreshToken != s.token.RefreshToken {
 		s.token = fileToken
 

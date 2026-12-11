@@ -67,9 +67,8 @@ type Message struct {
 	Replies      []Message
 }
 
-// Media описывает медиа сообщения. Сам файл скачивается позже через
-// DownloadMedia по (channelID, MessageID): file_reference в Telegram протухает,
-// поэтому хранить его в БД бессмысленно.
+// Media описывает медиа сообщения.
+// Сам файл скачивается позже через DownloadMedia по (channelID, MessageID): file_reference в Telegram протухает, поэтому хранить его в БД бессмысленно.
 type Media struct {
 	MessageID int
 	Index     int // Для обычного медиа — 0, для блоков форматированного сообщения — позиция с единицы.
@@ -378,8 +377,7 @@ func (c *Client) ResolveChannel(ctx context.Context, channelID int64) (*tg.Input
 		return ch.input, nil
 	}
 
-	// Основной список (без folder_id) и архив (folder_id = 1): архивные чаты
-	// messages.getDialogs без folder_id не возвращает.
+	// Основной список (без folder_id) и архив (folder_id = 1): архивные чаты messages.getDialogs без folder_id не возвращает.
 	for _, folder := range []int{-1, 1} {
 		if err := c.loadDialogs(ctx, folder); err != nil {
 			return nil, err
@@ -1043,8 +1041,8 @@ func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64
 	})
 }
 
-// VisitCommentAttachments передаёт позиции по порядку. Обработчик синхронно скачивает только
-// нужные вложения.
+// VisitCommentAttachments передаёт позиции по порядку.
+// Обработчик синхронно скачивает только нужные вложения.
 func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, visit func(download func() (*DownloadedFile, error)) error) error {
 	msg, err := c.getCommentMessage(ctx, channelID, threadID, commentID)
 	if err != nil {

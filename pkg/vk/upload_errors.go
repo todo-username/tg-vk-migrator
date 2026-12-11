@@ -13,16 +13,14 @@ var (
 	ErrDocumentTooLarge = errors.New("VK rejected document size (HTTP 413)")
 	// ErrUploadBeforeSave означает, что запрос на создание постоянного объекта ещё не отправлялся.
 	ErrUploadBeforeSave = errors.New("VK upload stopped before saving media")
-	// ErrDocumentTransfer обозначает сбой предварительной передачи документа, допускающий запасной
-	// способ загрузки.
+	// ErrDocumentTransfer обозначает сбой предварительной передачи документа, допускающий запасной способ загрузки.
 	ErrDocumentTransfer = errors.New("VK preliminary document transfer failed")
-	// ErrDocumentTransferTimeout обозначает превышение времени ожидания при предварительной
-	// HTTP-передаче.
+	// ErrDocumentTransferTimeout обозначает превышение времени ожидания при предварительной HTTP-передаче.
 	ErrDocumentTransferTimeout = errors.New("VK preliminary document transfer timed out")
 )
 
-// URL загрузки содержат секреты. Сохраняем признаки отмены и превышения времени ожидания без
-// вывода URL и произвольного текста транспортной ошибки.
+// URL загрузки содержат секреты.
+// Сохраняем признаки отмены и превышения времени ожидания без вывода URL и произвольного текста транспортной ошибки.
 func uploadTransportError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):

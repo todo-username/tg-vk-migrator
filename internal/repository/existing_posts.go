@@ -8,8 +8,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 )
 
-// LinkExistingPost сохраняет ручную привязку и текущие комментарии Telegram до того, как пост
-// станет виден фоновой проверке.
+// LinkExistingPost сохраняет ручную привязку и текущие комментарии Telegram до того, как пост станет виден фоновой проверке.
 func (r *PostRepository) LinkExistingPost(ctx context.Context, post *domain.Post, vkPostID int64, comments []domain.Comment) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

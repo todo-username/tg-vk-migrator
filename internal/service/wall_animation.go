@@ -193,8 +193,8 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 	return true, nil
 }
 
-// refreshSavedGIFKeys восстанавливает ключи старых квитанций после явного отказа стены. При
-// проверке одного вложения документ сверяется даже при наличии ключа.
+// refreshSavedGIFKeys восстанавливает ключи старых квитанций после явного отказа стены.
+// При проверке одного вложения документ сверяется даже при наличии ключа.
 func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain.Post, attachments []string, checkKeyed bool) (updated, confirmed bool, err error) {
 	mediaList, err := s.mediaRepo.GetByPostID(ctx, post.ID)
 	if err != nil {
@@ -225,8 +225,7 @@ func (s *MigrationService) refreshSavedGIFKeys(ctx context.Context, post *domain
 			return false, false, err
 		}
 
-		// Если VK не вернул ключ для ранее сохранённой квитанции с ключом, отправленный ключ подтвердить
-		// нельзя.
+		// Если VK не вернул ключ для ранее сохранённой квитанции с ключом, отправленный ключ подтвердить нельзя.
 		confirmed = len(attachments) == 1 && (id == bareID || key != "")
 		keyedID := bareID + "_" + key
 		changed := key != "" && keyedID != id

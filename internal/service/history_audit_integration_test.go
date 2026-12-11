@@ -394,8 +394,8 @@ func openIsolatedAuditDB(t *testing.T) func() *sql.DB {
 		database != "tg_vk_audit" || addresses != "" {
 		t.Fatalf("expected isolated Unix-only database, got %q with listen_addresses=%q: %v", database, addresses, err)
 	}
-	// У каждого запуска теста своя схема. Каждый имитируемый перезапуск подключается к ней через
-	// новый пул.
+	// У каждого запуска теста своя схема.
+	// Каждый имитируемый перезапуск подключается к ней через новый пул.
 	schema := "history_audit_" + strings.ToLower(rand.Text())
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)

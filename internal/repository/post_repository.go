@@ -132,8 +132,7 @@ func (r *PostRepository) RecordCommentCheck(ctx context.Context, postID int64, r
 	return err
 }
 
-// CreateWithMedia сохраняет пост и все его вложения перед продвижением контрольной точки
-// истории.
+// CreateWithMedia сохраняет пост и все его вложения перед продвижением контрольной точки истории.
 func (r *PostRepository) CreateWithMedia(ctx context.Context, post *domain.Post, media []*domain.Media) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

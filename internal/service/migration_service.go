@@ -192,8 +192,7 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 		"telegram_channel_id", mapping.TelegramChannelID,
 		"vk_group_id", mapping.VKGroupID)
 
-	// Пока первый пост заблокирован, откладываем чтение истории до окончания паузы или устранения
-	// подтверждённого отказа.
+	// Пока первый пост заблокирован, откладываем чтение истории до окончания паузы или устранения подтверждённого отказа.
 	head, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
 	if err != nil {
 		return err
@@ -647,8 +646,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				}
 
 				if reply.MessageID == comment.TelegramMessageID && media.Index == 0 {
-					// В старых версиях восстановления могло резервироваться только первое вложение основного
-					// сообщения.
+					// В старых версиях восстановления могло резервироваться только первое вложение основного сообщения.
 					replacement, err = repo.CommentMediaUpload(ctx, comment.ID, "repair")
 					if err != nil || replacement != "" {
 						return err
@@ -746,8 +744,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// Отдельно фиксируем ошибки создания частей: после частичного сохранения число ID может
-		// создавать ложное впечатление, что все операции прошли.
+		// Отдельно фиксируем ошибки создания частей: после частичного сохранения число ID может создавать ложное впечатление, что все операции прошли.
 		var partCreateErr error
 
 		if savedCount < len(parts) {
@@ -779,8 +776,8 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 		skipSaveAttachment := partCreateErr != nil || len(vkCommentIDs) < len(parts)
 
-		// При частичном сбое редактируем только изначально сохранённые ID. Новые комментарии без
-		// подтверждённых ID ждут завершения восстановления.
+		// При частичном сбое редактируем только изначально сохранённые ID.
+		// Новые комментарии без подтверждённых ID ждут завершения восстановления.
 		editLimit := len(vkCommentIDs)
 		if partCreateErr != nil {
 			editLimit = savedCount
@@ -824,8 +821,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
-		// При ошибке правки или незавершённом создании частей сохранение вложений пропускается, чтобы не
-		// записать неполное состояние.
+		// При ошибке правки или незавершённом создании частей сохранение вложений пропускается, чтобы не записать неполное состояние.
 		if partCreateErr != nil {
 			return result
 		}
@@ -1089,8 +1085,8 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
 	if explicitPreview && rejected && ctx.Err() == nil &&
 		(vk.WallPostAttachmentRejected(err) || errors.Is(err, api.ErrWallLinksForbidden)) {
-		// Первая попытка получила явный отказ, и её резервирование снято. Оставляем URL в тексте и
-		// повторяем с тем же идентификатором публикации.
+		// Первая попытка получила явный отказ, и её резервирование снято.
+		// Оставляем URL в тексте и повторяем с тем же идентификатором публикации.
 		attachments = nil
 		vkPostID, rejected, err = s.submitWallPost(ctx, post, text, attachments)
 	}
@@ -1140,8 +1136,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	return vkPostID, edit, nil
 }
 
-// submitWallPost разрешает менять вложения после явного отказа и успешного снятия исходного
-// резервирования.
+// submitWallPost разрешает менять вложения после явного отказа и успешного снятия исходного резервирования.
 func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post, text string, attachments []string) (int64, bool, error) {
 	var guid string
 	if err := reserveVKOperation(ctx,
@@ -1177,8 +1172,8 @@ func (s *MigrationService) retryOperation(ctx context.Context, operation func() 
 	return s.newRetryOperation(ctx, nil)(operation)
 }
 
-// newRetryOperation задаёт общий лимит попыток для подготовки медиа и загрузки. Повтор загрузки
-// может использовать исходные данные в памяти.
+// newRetryOperation задаёт общий лимит попыток для подготовки медиа и загрузки.
+// Повтор загрузки может использовать исходные данные в памяти.
 func (s *MigrationService) newRetryOperation(ctx context.Context, stop func(error) bool) func(func() error) error {
 	maxAttempts := max(1, s.cfg.RetryMaxAttempts)
 	delay := time.Duration(s.cfg.RetryInitialDelay) * time.Second
@@ -1325,8 +1320,8 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 	}
 
 	kind := vkUploadMediaType(file.Type, file.Data)
-	// Telegram может отправить MP4 как файл, указав только имя. Явная классификация аудио, анимации
-	// и стикеров имеет приоритет.
+	// Telegram может отправить MP4 как файл, указав только имя.
+	// Явная классификация аудио, анимации и стикеров имеет приоритет.
 	if kind == domain.MediaTypeDocument && file.MimeType == "video/mp4" && http.DetectContentType(file.Data) == "video/mp4" {
 		kind = domain.MediaTypeVideo
 	}
@@ -1671,8 +1666,8 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 		return ids, fmt.Errorf("VK returned invalid or repeated ID %d for comment %d part %d", id, comment.ID, part.PartIndex)
 	}
 
-	// Сохраняем квитанцию записи до любых проверочных чтений. Следующий цикл проверит именно этот ID
-	// перед переносом следующей части или ответов.
+	// Сохраняем квитанцию записи до любых проверочных чтений.
+	// Следующий цикл проверит именно этот ID перед переносом следующей части или ответов.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	updated := append(slices.Clone(ids), id)
 	saveErr := s.retryOperation(saveCtx, func() error { return repo.SaveVKCommentIDs(saveCtx, comment.ID, updated) })

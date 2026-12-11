@@ -29,9 +29,8 @@ func (c *Client) PrepareCommentVideos(ctx context.Context, attachments []string)
 	return c.resolveCommentVideos(ctx, attachments, nil, commentVideoWait)
 }
 
-// CheckCommentVideos однократно проверяет ожидающие загрузки и сохраняет уже показанные VK
-// вложения. Пока идёт обработка, возвращается весь упорядоченный список, чтобы сохранить ключи
-// для следующей проверки.
+// CheckCommentVideos однократно проверяет ожидающие загрузки и сохраняет уже показанные VK вложения.
+// Пока идёт обработка, возвращается весь упорядоченный список, чтобы сохранить ключи для следующей проверки.
 func (c *Client) CheckCommentVideos(ctx context.Context, attachments, published []string) ([]string, error) {
 	return c.resolveCommentVideos(ctx, attachments, published, 0)
 }
@@ -111,8 +110,8 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 			identity := fmt.Sprintf("%d_%d", video.OwnerID, video.ID)
 			observed[identity] = video
 			lastSeen[identity] = video
-			// Поле Player необязательно. Сверяем ID и ждём, только если VK сообщает об обработке или не
-			// возвращает объект.
+			// Поле Player необязательно.
+			// Сверяем ID и ждём, только если VK сообщает об обработке или не возвращает объект.
 			for requested, id := range pending {
 				if identity != id {
 					continue
@@ -195,8 +194,8 @@ func (c *Client) resolveCommentVideos(ctx context.Context, attachments, publishe
 	return updated, nil
 }
 
-// CommentWithOnlyVideoLink распознаёт комментарий с временной ссылкой на видео. Вложения или
-// другая ссылка исключают совпадение.
+// CommentWithOnlyVideoLink распознаёт комментарий с временной ссылкой на видео.
+// Вложения или другая ссылка исключают совпадение.
 func (c *Client) CommentWithOnlyVideoLink(ctx context.Context, groupID, commentID int64, videoID string) (string, string, error) {
 	response, err := c.api.WallGetComment(api.Params{
 		"owner_id": -groupID, "comment_id": commentID,

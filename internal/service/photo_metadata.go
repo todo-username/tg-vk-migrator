@@ -89,8 +89,8 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 	return metadata, errors.New("missing JPEG image scan")
 }
 
-// jpegSampleCount ограничивает память под коэффициенты прогрессивного JPEG. Размеры кадра и
-// факторы выборки уже проверены в DecodeConfig.
+// jpegSampleCount ограничивает память под коэффициенты прогрессивного JPEG.
+// Размеры кадра и факторы выборки уже проверены в DecodeConfig.
 func jpegSampleCount(frame []byte) int64 {
 	width := int(binary.BigEndian.Uint16(frame[3:5]))
 	height := int(binary.BigEndian.Uint16(frame[1:3]))

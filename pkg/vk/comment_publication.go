@@ -13,12 +13,10 @@ import (
 	"github.com/SevereCloud/vksdk/v3/object"
 )
 
-// ErrCommentPublicationConflict означает, что назначение или текущее содержимое несовместимо с
-// запрошенной операцией.
+// ErrCommentPublicationConflict означает, что назначение или текущее содержимое несовместимо с запрошенной операцией.
 var ErrCommentPublicationConflict = errors.New("VK comment publication conflicts with the requested target")
 
-// ErrCommentAttachmentsMissing означает, что в найденном комментарии недостаёт ожидаемых
-// вложений.
+// ErrCommentAttachmentsMissing означает, что в найденном комментарии недостаёт ожидаемых вложений.
 var ErrCommentAttachmentsMissing = errors.New("VK comment is missing expected attachments")
 
 // ErrCommentPhotoUnverified означает, что опубликованное фото не удалось связать с загрузкой.
@@ -41,8 +39,8 @@ func (c *Client) VerifyComment(ctx context.Context, groupID, postID, commentID i
 	return c.verifyCommentAttachments(ctx, groupID, item, expected)
 }
 
-// RestoreCommentAttachments редактирует только известную версию комментария. Предыдущая попытка
-// могла пройти при потере ответа.
+// RestoreCommentAttachments редактирует только известную версию комментария.
+// Предыдущая попытка могла пройти при потере ответа.
 func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID, commentID int64, previousText, text string, attachments ...string) error {
 	item, err := c.readComment(ctx, groupID, postID, commentID)
 	if err != nil {
@@ -111,8 +109,8 @@ func (c *Client) verifyRestorableCommentSubset(ctx context.Context, groupID int6
 		return nil
 	}
 
-	// В части не более двух вложений. Если осталось одно, перед восстановлением всей части нужно
-	// подтвердить его однозначное соответствие.
+	// В части не более двух вложений.
+	// Если осталось одно, перед восстановлением всей части нужно подтвердить его однозначное соответствие.
 	if len(actual) == 1 && len(expected) == 2 {
 		for _, attachment := range expected {
 			if visibleCommentAttachment(actual[0]) == commentAttachmentIdentity(attachment) {
@@ -243,8 +241,8 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 			return item, nil
 		}
 
-		// Поле post_id необязательно в wall.getComment. Ищем точный ID в нужном посте и, если VK указал
-		// её, в ветке.
+		// Поле post_id необязательно в wall.getComment.
+		// Ищем точный ID в нужном посте и, если VK указал её, в ветке.
 		params := api.Params{"owner_id": -groupID, "post_id": postID, "start_comment_id": commentID, "count": 1}
 		if len(item.ParentsStack) > 0 {
 			params["comment_id"] = item.ParentsStack[0]
@@ -268,8 +266,8 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 				return object.WallWallComment{}, fmt.Errorf("%w: scoped result disagrees for comment %d", ErrCommentPublicationConflict, commentID)
 			}
 
-			// Поиск в пределах поста подтверждает назначение. Текст и вложения берём из одного ответа
-			// wall.getComment.
+			// Поиск в пределах поста подтверждает назначение.
+			// Текст и вложения берём из одного ответа wall.getComment.
 			return item, nil
 		}
 
@@ -286,8 +284,7 @@ type verifiedReplyParent struct {
 	at time.Time
 }
 
-// WithVerifiedReplyParent допускает короткое окно повторов ответа к родителю, опубликованному и
-// проверенному в текущем проходе.
+// WithVerifiedReplyParent допускает короткое окно повторов ответа к родителю, опубликованному и проверенному в текущем проходе.
 func WithVerifiedReplyParent(ctx context.Context, id int64, verifiedAt time.Time) context.Context {
 	return context.WithValue(ctx, verifiedReplyParentKey{}, verifiedReplyParent{id: id, at: verifiedAt})
 }
@@ -298,8 +295,8 @@ func (p verifiedReplyParent) recent() bool {
 	return p.id > 0 && age >= 0 && age < 15*time.Second
 }
 
-// Ошибка должна относиться только к полю ответа. Проверяем error_msg, поскольку возвращённые VK
-// request_params могут включать и корректные поля.
+// Ошибка должна относиться только к полю ответа.
+// Проверяем error_msg, поскольку возвращённые VK request_params могут включать и корректные поля.
 func replyParentParameterError(err *api.Error) bool {
 	if err.Code != api.ErrParam {
 		return false
@@ -321,8 +318,8 @@ func replyParentParameterError(err *api.Error) bool {
 	return true
 }
 
-// commentAPIError использует только доверенные описания и известные имена полей. VK может
-// вернуть значения запроса, включая секреты, в error_msg и request_params.
+// commentAPIError использует только доверенные описания и известные имена полей.
+// VK может вернуть значения запроса, включая секреты, в error_msg и request_params.
 func commentAPIError(err *api.Error) error {
 	if err.Code != api.ErrParam {
 		return fmt.Errorf("VK API error %d: %w", err.Code, err.Code)

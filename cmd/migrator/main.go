@@ -48,8 +48,7 @@ func main() {
 		log.Error("Failed to start application", "error", err)
 		application.Close()
 
-		// Пауза между запусками защищает от FLOOD_WAIT при частых переподключениях
-		// и повторном переборе диалогов после автоматического перезапуска Docker.
+		// Пауза между запусками защищает от FLOOD_WAIT при частых переподключениях и повторном переборе диалогов после автоматического перезапуска Docker.
 		time.Sleep(time.Minute)
 
 		os.Exit(1)

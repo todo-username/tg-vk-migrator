@@ -14,8 +14,8 @@ import (
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 )
 
-// NewPollProbeClient переиспользует построение запросов мигратора без редиректов и повторов при
-// ограничении частоты. При подтверждённом отказе авторизации возможно обновление токена.
+// NewPollProbeClient переиспользует построение запросов мигратора без редиректов и повторов при ограничении частоты.
+// При подтверждённом отказе авторизации возможно обновление токена.
 func NewPollProbeClient(tokens TokenProvider, limiter *ratelimiter.RateLimiter, log logger.Logger) *Client {
 	client := NewClient(tokens, limiter, log)
 	client.pollProbe = true
@@ -51,8 +51,8 @@ func hasPollAttachment(parameters []api.Params) bool {
 	return false
 }
 
-// В вывод допускаются только известные сообщения. Значения, ID, цитаты, URL и неизвестные
-// фрагменты error_msg могут содержать секреты или пользовательский текст.
+// В вывод допускаются только известные сообщения.
+// Значения, ID, цитаты, URL и неизвестные фрагменты error_msg могут содержать секреты или пользовательский текст.
 var (
 	pollErrorContractions = strings.NewReplacer("can't", "cannot", "can’t", "cannot")
 	pollErrorWords        = regexp.MustCompile(`[\pL\pN_-]+`)
@@ -95,8 +95,7 @@ func pollAPIError(method string, response *api.Error, cause error, token string)
 	return &pollRequestError{cause: cause, detail: detail, accessFailure: pollErrorAccess.MatchString(message)}
 }
 
-// PollProbeFailure отличает явный отказ от неизвестного результата при сетевой ошибке,
-// превышении времени ожидания или повреждённом ответе.
+// PollProbeFailure отличает явный отказ от неизвестного результата при сетевой ошибке, превышении времени ожидания или повреждённом ответе.
 func PollProbeFailure(err error, write bool) string {
 	var response *pollRequestError
 	hasResponse := errors.As(err, &response)

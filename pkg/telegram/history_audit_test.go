@@ -128,8 +128,8 @@ func TestAuditCommentThreadsPerMessage(t *testing.T) {
 
 func TestAuditGetCommentsPagination(t *testing.T) {
 	pageErr := errors.New("getReplies failed")
-	// В снимке нет ветки с двумя непустыми страницами. Моделируем альтернативную разбивку ответов
-	// существующей ветки на страницы.
+	// В снимке нет ветки с двумя непустыми страницами.
+	// Моделируем альтернативную разбивку ответов существующей ветки на страницы.
 	messages := func(ids ...int) []tg.MessageClass {
 		var rows []tg.MessageClass
 		for _, id := range ids {

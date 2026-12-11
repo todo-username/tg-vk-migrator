@@ -222,8 +222,8 @@ func photoResizeTarget(img image.Image, orientation, w, h, bytesPerPixel int) ph
 	}
 }
 
-// photoSourcePoint сопоставляет отображаемый пиксель с исходным растром, включая четыре
-// зеркальные ориентации EXIF. Кодировщик записывает пиксели в порядке отображения.
+// photoSourcePoint сопоставляет отображаемый пиксель с исходным растром, включая четыре зеркальные ориентации EXIF.
+// Кодировщик записывает пиксели в порядке отображения.
 func photoSourcePoint(x, y, w, h, orientation int) (int, int) {
 	switch orientation {
 	case 2:
@@ -288,8 +288,7 @@ func resizePhoto(ctx context.Context, src image.RGBA64Image, dst photoRaster, or
 
 				return uint16(top*(1-sy.frac) + bottom*sy.frac + 0.5)
 			}
-			// RGBA64At возвращает значения с учётом альфа-канала и предотвращает цветные ореолы у прозрачных
-			// границ.
+			// RGBA64At возвращает значения с учётом альфа-канала и предотвращает цветные ореолы у прозрачных границ.
 			dst.SetRGBA64(x, y, color.RGBA64{R: blend(a.R, b.R, c.R, d.R), G: blend(a.G, b.G, c.G, d.G),
 				B: blend(a.B, b.B, c.B, d.B), A: blend(a.A, b.A, c.A, d.A)})
 		}

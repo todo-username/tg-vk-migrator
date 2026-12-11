@@ -204,8 +204,7 @@ func (r *CommentRepository) getCommentsByPostID(ctx context.Context, postID int6
 	return comments, rows.Err()
 }
 
-// SaveAudioOnly сохраняет тип исходного медиа перед публикацией ранее импортированного
-// комментария.
+// SaveAudioOnly сохраняет тип исходного медиа перед публикацией ранее импортированного комментария.
 func (r *CommentRepository) SaveAudioOnly(ctx context.Context, commentID int64, audioOnly bool) error {
 	result, err := r.db.ExecContext(ctx, `
         UPDATE comments SET telegram_audio_only = $1 WHERE id = $2`, audioOnly, commentID)
@@ -232,8 +231,7 @@ func (r *CommentRepository) CheckCommentMediaUploads(ctx context.Context, commen
 	return fmt.Errorf("comment %d media %s has an %w", commentID, slot, ErrVKUploadPending)
 }
 
-// Отсутствие позиции означает, что загрузка ещё не началась, null в JSON — что результат
-// неизвестен, объект хранит незавершённое видео, строка — подтверждённое вложение.
+// Отсутствие позиции означает, что загрузка ещё не началась, null в JSON — что результат неизвестен, объект хранит незавершённое видео, строка — подтверждённое вложение.
 func (r *CommentRepository) CommentMediaUpload(ctx context.Context, commentID int64, slot string) (string, error) {
 	var exists bool
 	var attachment sql.NullString
@@ -367,9 +365,9 @@ func (r *CommentRepository) SaveAttachment(ctx context.Context, commentID int64,
 	return err
 }
 
-// FindCommentParent распознаёт намеренно пропущенные комментарии без ID VK. Для родителя из
-// нескольких частей возвращается последний ID в порядке сохранения. Для старой записи без
-// массива используется vk_comment_id.
+// FindCommentParent распознаёт намеренно пропущенные комментарии без ID VK.
+// Для родителя из нескольких частей возвращается последний ID в порядке сохранения.
+// Для старой записи без массива используется vk_comment_id.
 func (r *CommentRepository) FindCommentParent(ctx context.Context, postID int64, messageID int) (int64, bool, bool, error) {
 	var vkID int64
 	var complete bool
@@ -441,8 +439,7 @@ func (r *CommentRepository) GetPublishedCommentWithAttachment(ctx context.Contex
 	return &comment, nil
 }
 
-// LockPost обеспечивает последовательную публикацию комментариев к посту, включая публикацию из
-// команд восстановления.
+// LockPost обеспечивает последовательную публикацию комментариев к посту, включая публикацию из команд восстановления.
 func (r *CommentRepository) LockPost(ctx context.Context, postID int64) (CommentRepositoryInterface, func(), error) {
 	conn, err := r.pool.Conn(ctx)
 	if err != nil {
@@ -569,8 +566,7 @@ func (r *CommentRepository) MarkFailed(ctx context.Context, commentID int64, err
 	return err
 }
 
-// SaveRoundVideoRepair также обновляет очередь правок ссылок, чтобы межпостовая правка не
-// вернула временную ссылку на видео.
+// SaveRoundVideoRepair также обновляет очередь правок ссылок, чтобы межпостовая правка не вернула временную ссылку на видео.
 func (r *CommentRepository) SaveRoundVideoRepair(ctx context.Context, comment *domain.Comment, attachment, text, oldLink string) error {
 	_, err := r.db.ExecContext(ctx, `
 		WITH repaired AS (

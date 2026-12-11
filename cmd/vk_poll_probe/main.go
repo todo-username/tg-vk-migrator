@@ -143,9 +143,9 @@ func tokenProvider() (vk.TokenProvider, error) {
 	return nil, errors.New("existing VK authorization is unavailable")
 }
 
-// Перед каждым запросом записи в VK сохраняется исключительная отметка о попытке. Подтверждённый
-// ID позволяет продолжить при следующем запуске. Попытка без квитанции блокирует повторную
-// запись.
+// Перед каждым запросом записи в VK сохраняется исключительная отметка о попытке.
+// Подтверждённый ID позволяет продолжить при следующем запуске.
+// Попытка без квитанции блокирует повторную запись.
 func runOperation(path, method, attempt string, out io.Writer, operation func() (int64, error)) (int64, error) {
 	receipt := path + ".id"
 	saved, err := os.ReadFile(receipt)

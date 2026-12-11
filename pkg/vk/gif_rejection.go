@@ -8,8 +8,7 @@ import (
 	"github.com/SevereCloud/vksdk/v3/api"
 )
 
-// GIFRejection описывает явный отказ формата и содержит этап, необязательный ID документа и
-// безопасный код API.
+// GIFRejection описывает явный отказ формата и содержит этап, необязательный ID документа и безопасный код API.
 type GIFRejection struct {
 	Stage      string
 	Attachment string

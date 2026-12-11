@@ -186,8 +186,8 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			return resp, err
 		}
 
-		// Используем общий лимит попыток с повторами при ограничении частоты. Запрос с неизвестным
-		// результатом больше не повторяется.
+		// Используем общий лимит попыток с повторами при ограничении частоты.
+		// Запрос с неизвестным результатом больше не повторяется.
 		retryingReply = canRetryReply && replyRetries < 3 && attempt < maxRateLimitRetries &&
 			parent.recent() && responseErr != nil && replyParentParameterError(responseErr)
 		if retryingReply {
@@ -233,8 +233,7 @@ func PublicationRejected(err error) bool {
 		errors.Is(err, api.ErrWallAddPost) || errors.Is(err, api.ErrPollsAccess)
 }
 
-// CreatePost публикует пост на стене сообщества. guid защищает от повторной
-// публикации одной и той же записи (VK хранит его около часа).
+// CreatePost публикует пост на стене сообщества. guid защищает от повторной публикации одной и той же записи (VK хранит его около часа).
 func (c *Client) CreatePost(ctx context.Context, groupID int64, text string, attachments []string, guid string, carousel bool) (int64, error) {
 	builder := params.NewWallPostBuilder()
 	builder.OwnerID(int(-groupID)) // Отрицательный ID для групп
@@ -513,8 +512,7 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 	return "video", reservation, nil
 }
 
-// newMediaUploadRequest буферизует только служебные поля multipart и повторяет те же байты при
-// редиректе с сохранением метода.
+// newMediaUploadRequest буферизует только служебные поля multipart и повторяет те же байты при редиректе с сохранением метода.
 func newMediaUploadRequest(ctx context.Context, uploadURL, field, fileName, contentType string, data []byte) (*http.Request, error) {
 	var envelope bytes.Buffer
 	writer := multipart.NewWriter(&envelope)
@@ -586,8 +584,9 @@ func (c *Client) uploadDocument(ctx context.Context, groupID int64, fileBytes []
 		return "", "", beforeMediaSave(errors.New("VK returned an invalid document upload URL"))
 	}
 
-	// net/http меняет POST на GET при 301, 302 и 303. Передача multipart допускает редирект с
-	// сохранением метода. Другие редиректы считаются сбоями передачи.
+	// net/http меняет POST на GET при 301, 302 и 303.
+	// Передача multipart допускает редирект с сохранением метода.
+	// Другие редиректы считаются сбоями передачи.
 	client := *c.httpClient
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if next.Method != http.MethodPost || len(via) >= 10 {

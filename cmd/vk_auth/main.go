@@ -1,9 +1,7 @@
-// vk_auth выполняет вход через VK ID (OAuth 2.1 + PKCE) и сохраняет токены в файл,
-// откуда их берёт мигратор (и сам обновляет access token).
+// vk_auth выполняет вход через VK ID (OAuth 2.1 + PKCE) и сохраняет токены в файл, откуда их берёт мигратор (и сам обновляет access token).
 //
 // Перед запуском создайте веб-приложение на https://id.vk.com/about/business/go,
-// укажите в нём доверенный Redirect URL (по умолчанию http://localhost:8765/callback)
-// и включите доступы wall, photos, video, docs, groups.
+// укажите в нём доверенный Redirect URL (по умолчанию http://localhost:8765/callback) и включите доступы wall, photos, video, docs, groups.
 package main
 
 import (

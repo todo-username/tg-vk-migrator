@@ -39,8 +39,8 @@ func (s *MigrationService) checkLegacyCommentVideos(ctx context.Context, mapping
 		var edit *domain.PostLinkEdit
 		original := commentTextWithHeader(comment.TelegramHeader, comment.Text)
 
-		// Временная ссылка должна быть отдельной строкой после исходного текста. В самом тексте Telegram
-		// тоже может быть ссылка на загруженное видео.
+		// Временная ссылка должна быть отдельной строкой после исходного текста.
+		// В самом тексте Telegram тоже может быть ссылка на загруженное видео.
 		rendered, _, err := s.rewritePostLinks(ctx, mapping, original)
 		if err != nil {
 			result = errors.Join(result, err)

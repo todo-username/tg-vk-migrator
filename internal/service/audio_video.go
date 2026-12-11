@@ -232,8 +232,7 @@ func checkAudioVideoDuration(source float64, output audioVideoProbe) error {
 		}
 	}
 
-	// Оценка длительности контейнера, дополнение AAC и последний кадр видео могут давать разные
-	// значения.
+	// Оценка длительности контейнера, дополнение AAC и последний кадр видео могут давать разные значения.
 	const tolerance = 0.25
 	if audio == 0 || video == 0 || math.Abs(source-audio) > tolerance || math.Abs(source-video) > tolerance {
 		return fmt.Errorf("MP4 duration differs from source audio: source %.3fs, audio %.3fs, video %.3fs", source, audio, video)

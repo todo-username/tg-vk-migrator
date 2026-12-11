@@ -27,8 +27,8 @@ type storySource struct {
 	next  time.Time
 }
 
-// StoryIDs возвращает публичные истории от старых к новым. Ошибка одного источника
-// не мешает переносу доступных историй из остальных.
+// StoryIDs возвращает публичные истории от старых к новым.
+// Ошибка одного источника не мешает переносу доступных историй из остальных.
 func (c *Client) StoryIDs(ctx context.Context, channelID int64) ([]int, error) {
 	channel, err := c.ResolveChannel(ctx, channelID)
 	if err != nil {
