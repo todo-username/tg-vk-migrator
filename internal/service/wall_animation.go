@@ -18,8 +18,8 @@ func isTelegramAnimation(mediaType string) bool {
 	return mediaType == domain.MediaTypeAnimation || mediaType == domain.MediaTypeTGS
 }
 
-func (s *MigrationService) downloadPostMedia(ctx context.Context, post *domain.Post, media *domain.Media) (*telegram.DownloadedFile, error) {
-	file, err := s.tgClient.DownloadMedia(ctx, post.TelegramChannelID, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
+func (s *MigrationService) downloadPostMedia(ctx context.Context, media *domain.Media, download func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)) (*telegram.DownloadedFile, error) {
+	file, err := download(ctx, media.TelegramMessageID, media.TelegramMediaIndex, s.cfg.MaxFileSizeBytes())
 	if err != nil {
 		// Если повторное скачивание исходника не удалось, сохранённый GIF всё ещё можно использовать.
 		if media.Status != domain.StatusCompleted {
@@ -162,7 +162,8 @@ func (s *MigrationService) replaceRejectedWallGIF(ctx context.Context, post *dom
 		return false, fmt.Errorf("media %d has an %w", selected.ID, repository.ErrVKUploadPending)
 	}
 
-	file, err := s.downloadPostMedia(ctx, post, selected)
+	download := s.tgClient.PostMediaDownloader(post.TelegramChannelID, []int{selected.TelegramMessageID})
+	file, err := s.downloadPostMedia(ctx, selected, download)
 	if err != nil {
 		return false, err
 	}

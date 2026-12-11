@@ -594,6 +594,7 @@ func TestPlanCommentAttachmentBatches(t *testing.T) {
 }
 
 type MockTGClient struct {
+	PostMediaDownloaderFunc  func(int64, []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
 	DownloadCommentMediaFunc func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMediaFunc        func(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
 	GetDiscussionAlbumFunc   func(context.Context, int64, int) (telegram.DiscussionAlbum, error)
@@ -609,6 +610,15 @@ func (m *MockTGClient) DownloadCommentMedia(ctx context.Context, channelID int64
 		return m.DownloadCommentMediaFunc(ctx, channelID, threadID, commentID, maxSize)
 	}
 	return &telegram.DownloadedFile{}, nil
+}
+
+func (m *MockTGClient) PostMediaDownloader(channelID int64, messageIDs []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error) {
+	if m.PostMediaDownloaderFunc != nil {
+		return m.PostMediaDownloaderFunc(channelID, messageIDs)
+	}
+	return func(ctx context.Context, messageID, index int, maxSize int64) (*telegram.DownloadedFile, error) {
+		return m.DownloadMedia(ctx, channelID, messageID, index, maxSize)
+	}
 }
 
 func (m *MockTGClient) DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error) {

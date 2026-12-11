@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/SevereCloud/vksdk/v3/api"
@@ -145,4 +147,87 @@ func TestMigratePostLogsFailureCountAndCooldownThreshold(t *testing.T) {
 
 func (*retryPostMedia) UpdateStatus(context.Context, int64, string, string) error {
 	return nil
+}
+
+type albumMediaState struct {
+	mediaRepository
+	slots []postMediaState
+}
+
+func (s *albumMediaState) GetByPostID(context.Context, int64) ([]*domain.Media, error) {
+	var media []*domain.Media
+	for _, slot := range s.slots {
+		item := slot.media
+		item.VKUploadPending = slot.pending
+		media = append(media, &item)
+	}
+	return media, nil
+}
+
+func (s *albumMediaState) UpdateStatus(_ context.Context, id int64, status, _ string) error {
+	s.slots[id-1].media.Status = status
+	return nil
+}
+
+func (s *albumMediaState) BeginMediaUpload(ctx context.Context, id int64, kind, value string) error {
+	return s.slots[id-1].BeginMediaUpload(ctx, id, kind, value)
+}
+
+func (s *albumMediaState) MarkUploaded(ctx context.Context, id int64, kind, value string) error {
+	return s.slots[id-1].MarkUploaded(ctx, id, kind, value)
+}
+
+func TestProcessMediaBatchesOnlyUnsavedAlbumMembersOnRestart(t *testing.T) {
+	interrupted := errors.New("interrupted Telegram download")
+	var batches [][]int
+	var downloads []int
+	newService := func(state *albumMediaState, stopAt int) *MigrationService {
+		client := &MockTGClient{PostMediaDownloaderFunc: func(channel int64, ids []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error) {
+			if channel != -1000000000012 {
+				t.Fatalf("unexpected channel %d", channel)
+			}
+			batches = append(batches, slices.Clone(ids))
+			return func(_ context.Context, id, index int, _ int64) (*telegram.DownloadedFile, error) {
+				if !slices.Contains(ids, id) || index != id-10 {
+					t.Fatalf("download out of scope: id=%d index=%d batch=%v", id, index, ids)
+				}
+				downloads = append(downloads, id)
+				if id == stopAt {
+					return nil, interrupted
+				}
+				return &telegram.DownloadedFile{Type: domain.MediaTypeDocument, FileName: fmt.Sprint(id), Data: []byte("fixture")}, nil
+			}
+		}}
+		vkClient := &MockVKClient{UploadDocumentFunc: func(_ context.Context, _ int64, _ []byte, name string) (string, string, error) {
+			return "doc", "-9_" + name, nil
+		}}
+		return &MigrationService{tgClient: client, vkClient: vkClient, mediaRepo: state, cfg: &config.Config{}, log: nopLogger{}}
+	}
+	ctx := t.Context()
+	channel := int64(-1000000000012)
+	if result, _, err := newService(&albumMediaState{}, 0).processMedia(ctx, &domain.Post{TelegramChannelID: channel}); err != nil || len(result) != 0 || len(batches) != 0 {
+		t.Fatalf("empty post: result=%v, error=%v, batches=%v", result, err, batches)
+	}
+
+	state := &albumMediaState{}
+	for i := range 3 {
+		state.slots = append(state.slots, postMediaState{media: domain.Media{ID: int64(i + 1),
+			TelegramMessageID: i + 10, TelegramMediaIndex: i, TelegramFileType: domain.MediaTypeDocument}})
+	}
+	post := &domain.Post{TelegramChannelID: channel, MediaCount: 3}
+	if _, _, err := newService(state, 11).processMedia(ctx, post); !errors.Is(err, interrupted) {
+		t.Fatalf("interrupted attempt: %v", err)
+	}
+
+	restarted := &albumMediaState{slots: slices.Clone(state.slots)}
+	want := []string{"doc-9_10", "doc-9_11", "doc-9_12"}
+	for range 2 {
+		resumed, _, err := newService(restarted, 0).processMedia(ctx, post)
+		if err != nil || !slices.Equal(resumed, want) {
+			t.Fatalf("resumed album: %v, %v", resumed, err)
+		}
+	}
+	if !slices.EqualFunc(batches, [][]int{{10, 11, 12}, {11, 12}}, slices.Equal[[]int]) || !slices.Equal(downloads, []int{10, 11, 11, 12}) {
+		t.Fatalf("batches=%v, downloads=%v", batches, downloads)
+	}
 }

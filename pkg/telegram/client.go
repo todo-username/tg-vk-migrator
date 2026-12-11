@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"os"
 	"slices"
@@ -268,6 +269,33 @@ func (c *Client) call(ctx context.Context, fn func(api *tg.Client) error) error 
 	return fn(api)
 }
 
+type messageRequestSource string
+
+const (
+	mediaMetadataSource     messageRequestSource = "media_metadata"
+	fileReferenceSource     messageRequestSource = "file_reference_refresh"
+	postCommentSource       messageRequestSource = "post_comment_check"
+	backgroundCommentSource messageRequestSource = "background_comment_sync"
+	otherCommentSource      messageRequestSource = "other_comment_check"
+)
+
+type messageRequestSourceKey struct{}
+
+// WithCommentThreadSource отмечает, зачем запрашиваются данные ветки комментариев.
+func WithCommentThreadSource(ctx context.Context, background bool) context.Context {
+	source := postCommentSource
+	if background {
+		source = backgroundCommentSource
+	}
+	return context.WithValue(ctx, messageRequestSourceKey{}, source)
+}
+
+type messageRequestStats struct {
+	LogicalRequests int `json:"logical_requests"`
+	RPCAttempts     int `json:"rpc_attempts"`
+	FloodWaits      int `json:"flood_waits"`
+}
+
 func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) telegram.MiddlewareFunc {
 	return func(next tg.Invoker) telegram.InvokeFunc {
 		type rpcStats struct {
@@ -277,6 +305,7 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 		var mu sync.Mutex
 		stats := make(map[string]rpcStats)
 		total := rpcStats{}
+		messageStats := make(map[messageRequestSource]messageRequestStats)
 		multiplier, recentWaits, successes := 1, 0, 0
 		const recoverySuccesses = 32
 
@@ -288,7 +317,15 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 				method = fmt.Sprintf("%T", input)
 			}
 
-			for {
+			var source messageRequestSource
+			if _, ok := input.(*tg.ChannelsGetMessagesRequest); ok {
+				source, _ = ctx.Value(messageRequestSourceKey{}).(messageRequestSource)
+				if source == "" {
+					source = otherCommentSource
+				}
+			}
+
+			for attempt := 0; ; attempt++ {
 				if err := limiter.Wait(ctx); err != nil {
 					return err
 				}
@@ -298,6 +335,16 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 				current.requests++
 				stats[method] = current
 				total.requests++
+				reportMessages := false
+				if source != "" {
+					counts := messageStats[source]
+					if attempt == 0 {
+						counts.LogicalRequests++
+					}
+					counts.RPCAttempts++
+					messageStats[source] = counts
+					reportMessages = current.requests%100 == 0
+				}
 				mu.Unlock()
 
 				err := next.Invoke(ctx, input, output)
@@ -329,18 +376,34 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 					}
 				}
 
+				var messageSnapshot map[messageRequestSource]messageRequestStats
+				if source != "" && limited {
+					counts := messageStats[source]
+					counts.FloodWaits++
+					messageStats[source] = counts
+				}
+				if reportMessages || (limited && source != "") {
+					messageSnapshot = maps.Clone(messageStats)
+				}
 				session := total
 				rateFactor := multiplier
 				mu.Unlock()
 
 				if !limited {
+					if messageSnapshot != nil {
+						log.Info("Telegram channels.getMessages totals", "sources", messageSnapshot)
+					}
 					return err
 				}
 
-				log.Warn("Telegram FLOOD_WAIT", "method", method, "duration", delay,
+				fields := []any{"method", method, "duration", delay,
 					"requests", current.requests, "flood_waits", current.floodWaits, "wait_total", current.waitTotal.String(),
 					"session_requests", session.requests, "session_flood_waits", session.floodWaits,
-					"session_wait_total", session.waitTotal.String(), "interval_multiplier", rateFactor)
+					"session_wait_total", session.waitTotal.String(), "interval_multiplier", rateFactor}
+				if messageSnapshot != nil {
+					fields = append(fields, "source", source, "sources", messageSnapshot)
+				}
+				log.Warn("Telegram FLOOD_WAIT", fields...)
 			}
 		}
 	}
@@ -922,38 +985,70 @@ func documentType(doc *tg.Document) string {
 
 func (m Message) HasComments() bool { return m.Replies != nil }
 
-// DownloadMedia заново получает сообщение (чтобы file_reference был свежим) и скачивает его медиа.
-// Файлы больше maxSize байт (если maxSize > 0) не скачиваются, чтобы не исчерпать память.
+// DownloadMedia получает сообщение и скачивает одно вложение.
 func (c *Client) DownloadMedia(ctx context.Context, channelID int64, messageID, index int, maxSize int64) (*DownloadedFile, error) {
-	return c.downloadMessageMedia(ctx, channelID, messageID, index, maxSize, func(ctx context.Context) (*tg.Message, error) {
-		messages, err := c.getChannelMessages(ctx, channelID, []int{messageID})
-		if err != nil {
-			return nil, err
-		}
-
-		for _, raw := range messages {
-			if msg, ok := raw.(*tg.Message); ok && msg.ID == messageID {
-				return msg, nil
-			}
-		}
-
-		return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
-	})
+	return c.PostMediaDownloader(channelID, []int{messageID})(ctx, messageID, index, maxSize)
 }
 
-func (c *Client) downloadMessageMedia(ctx context.Context, channelID int64, messageID, index int, maxSize int64, load func(context.Context) (*tg.Message, error)) (*DownloadedFile, error) {
-	msg, err := load(ctx)
-	if err != nil {
-		return nil, err
-	}
+// PostMediaDownloader лениво читает метаданные вложений одного поста.
+// Вызывать последовательно и хранить только на время обработки поста.
+func (c *Client) PostMediaDownloader(channelID int64, messageIDs []int) func(context.Context, int, int, int64) (*DownloadedFile, error) {
+	var messages map[int]*tg.Message
+	return func(ctx context.Context, messageID, index int, maxSize int64) (*DownloadedFile, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if messages == nil {
+			loaded := make(map[int]*tg.Message, len(messageIDs))
+			ids := make([]int, 0, len(messageIDs))
+			for _, id := range messageIDs {
+				if _, exists := loaded[id]; !exists {
+					ids = append(ids, id)
+					loaded[id] = nil
+				}
+			}
+			for batch := range slices.Chunk(ids, historyBatchSize) {
+				raw, err := c.getChannelMessages(ctx, channelID, batch, mediaMetadataSource)
+				if err != nil {
+					return nil, err
+				}
+				for _, item := range raw {
+					if msg, ok := item.(*tg.Message); ok && slices.Contains(batch, msg.ID) {
+						loaded[msg.ID] = msg
+					}
+				}
+			}
+			messages = loaded
+		}
 
+		msg := messages[messageID]
+		if msg == nil {
+			return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
+		}
+		return c.downloadMessageMedia(ctx, channelID, msg, index, maxSize, func(ctx context.Context) (*tg.Message, error) {
+			raw, err := c.getChannelMessages(ctx, channelID, []int{messageID}, fileReferenceSource)
+			if err != nil {
+				return nil, err
+			}
+			for _, item := range raw {
+				if fresh, ok := item.(*tg.Message); ok && fresh.ID == messageID {
+					return fresh, nil
+				}
+			}
+
+			return nil, fmt.Errorf("message %d not found (deleted?)", messageID)
+		})
+	}
+}
+
+func (c *Client) downloadMessageMedia(ctx context.Context, channelID int64, msg *tg.Message, index int, maxSize int64, reload func(context.Context) (*tg.Message, error)) (*DownloadedFile, error) {
 	media, err := messageMediaAt(msg, index)
 	if err != nil {
 		return nil, err
 	}
 
 	return c.downloadMedia(ctx, c.downloadMediaMessage(msg, media, channelID), maxSize, func(ctx context.Context) (tg.MessageMediaClass, error) {
-		fresh, err := load(ctx)
+		fresh, err := reload(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -968,9 +1063,13 @@ type CommentThread struct {
 }
 
 func (c *Client) GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]CommentThread, error) {
+	source, ok := ctx.Value(messageRequestSourceKey{}).(messageRequestSource)
+	if !ok {
+		source = otherCommentSource
+	}
 	threads := make(map[int]CommentThread)
 	for batch := range slices.Chunk(messageIDs, historyBatchSize) {
-		messages, err := c.getChannelMessages(ctx, channelID, batch)
+		messages, err := c.getChannelMessages(ctx, channelID, batch, source)
 		if err != nil {
 			return nil, err
 		}
@@ -995,7 +1094,7 @@ func (c *Client) GetCommentThreads(ctx context.Context, channelID int64, message
 	return threads, nil
 }
 
-func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messageIDs []int) ([]tg.MessageClass, error) {
+func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messageIDs []int, source messageRequestSource) ([]tg.MessageClass, error) {
 	ch, err := c.ResolveChannel(ctx, channelID)
 	if err != nil {
 		return nil, err
@@ -1009,7 +1108,7 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 	var resp tg.MessagesMessagesClass
 	err = c.call(ctx, func(api *tg.Client) error {
 		var err error
-		resp, err = api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+		resp, err = api.ChannelsGetMessages(context.WithValue(ctx, messageRequestSourceKey{}, source), &tg.ChannelsGetMessagesRequest{
 			Channel: ch,
 			ID:      ids,
 		})
@@ -1025,9 +1124,15 @@ func (c *Client) getChannelMessages(ctx context.Context, channelID int64, messag
 
 // DownloadCommentMedia получает свежую ссылку на файл из ветки канала.
 func (c *Client) DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*DownloadedFile, error) {
-	return c.downloadMessageMedia(ctx, channelID, commentID, 0, maxSize, func(ctx context.Context) (*tg.Message, error) {
+	load := func(ctx context.Context) (*tg.Message, error) {
 		return c.getCommentMessage(ctx, channelID, threadID, commentID)
-	})
+	}
+	msg, err := load(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return c.downloadMessageMedia(ctx, channelID, msg, 0, maxSize, load)
 }
 
 func (c *Client) DownloadCommentAttachments(ctx context.Context, channelID int64, threadID, commentID, limit int, maxSize int64, upload func(*DownloadedFile) error) error {

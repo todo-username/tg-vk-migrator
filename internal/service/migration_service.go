@@ -135,7 +135,7 @@ type MigrationService struct {
 
 type TelegramDownloader interface {
 	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
-	DownloadMedia(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
+	PostMediaDownloader(channelID int64, messageIDs []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
 	GetComments(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
 	GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error)
 	GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
@@ -449,7 +449,7 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 		allMessageIDs = append(allMessageIDs, ids...)
 	}
 
-	threads, err := s.tgClient.GetCommentThreads(ctx, channelID, allMessageIDs)
+	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, true), channelID, allMessageIDs)
 	if err != nil {
 		return errors.Join(result, err)
 	}
@@ -984,7 +984,7 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		return fail(err)
 	}
 
-	threads, err := s.tgClient.GetCommentThreads(ctx, post.TelegramChannelID, ids)
+	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, false), post.TelegramChannelID, ids)
 	if err != nil {
 		return fail(fmt.Errorf("read discussion for post %d: %w", post.TelegramMessageID, err))
 	}
@@ -1257,7 +1257,8 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 		}
 	}
 
-	for _, media := range mediaList {
+	var download func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
+	for i, media := range mediaList {
 		audioOnly = audioOnly && media.TelegramFileType == domain.MediaTypeAudio
 		if media.VKUploadPending {
 			return nil, false, fmt.Errorf("media %d has an %w", media.ID, repository.ErrVKUploadPending)
@@ -1268,7 +1269,20 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 			continue
 		}
 
-		file, err := s.downloadPostMedia(ctx, post, media)
+		if download == nil {
+			var messageIDs []int
+			for _, item := range mediaList[i:] {
+				if item.VKUploadPending {
+					break
+				}
+				if item.Status != domain.StatusCompleted || item.VKAttachmentID == "" {
+					messageIDs = append(messageIDs, item.TelegramMessageID)
+				}
+			}
+			download = s.tgClient.PostMediaDownloader(post.TelegramChannelID, messageIDs)
+		}
+
+		file, err := s.downloadPostMedia(ctx, media, download)
 		if err != nil {
 			return nil, false, err
 		}

@@ -189,4 +189,14 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 		t.Fatalf("resumed post: err=%v completed=%t downloads=%d discussions=%d saves=%d transfers=%d wall posts=%d simulated automatic posts=%d",
 			err, database.completed, downloads, discussionReads, saves.Load(), transfers.Load(), wallPosts.Load(), automaticPosts.Load())
 	}
+
+	// Завершённый пост может снова попасть в очередь, если для него появились незавершённые комментарии.
+	post.Status = domain.StatusCompleted
+	if err := newService().migratePost(t.Context(), &post); err != nil {
+		t.Fatalf("completed post: %v", err)
+	}
+	if downloads != 1 || discussionReads != 3 || saves.Load() != 1 || transfers.Load() != 1 || wallPosts.Load() != 1 || automaticPosts.Load() != 0 {
+		t.Fatalf("completed post was processed again: downloads=%d discussions=%d saves=%d transfers=%d wall posts=%d automatic posts=%d",
+			downloads, discussionReads, saves.Load(), transfers.Load(), wallPosts.Load(), automaticPosts.Load())
+	}
 }
