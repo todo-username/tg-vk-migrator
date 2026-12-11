@@ -56,6 +56,10 @@ func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) er
 		return nil
 	}
 
+	if req.state.Stage == "receipt" || req.state.ID != 0 || req.state.Owner != 0 {
+		return ErrDocumentSaveUnresolved
+	}
+
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
 	if req.state.TokenHash != "" && hash != req.state.TokenHash {
 		return errors.New("VK credential changed since document upload")
@@ -70,7 +74,7 @@ func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) er
 
 func captureDocumentCaptcha(ctx context.Context, challenge *CaptchaError) error {
 	req, _ := ctx.Value(documentRequestKey{}).(*documentRequest)
-	if req == nil {
+	if req == nil || challenge.Method != "docs.save" || req.state.Stage != "sent" {
 		return challenge
 	}
 

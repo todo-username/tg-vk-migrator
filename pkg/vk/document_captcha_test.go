@@ -1,6 +1,8 @@
 package vk
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,5 +33,24 @@ func TestRequestPreservesOnlyStructuredCaptcha(t *testing.T) {
 				t.Fatalf("structured challenge lost: %v", err)
 			}
 		})
+	}
+}
+
+func TestResumeDocumentSaveDoesNotReplayReceiptWithStaleChallenge(t *testing.T) {
+	const token = "fixture-token"
+	client := newTestClient(t, StaticToken(token), func(_ http.ResponseWriter, _ *http.Request) {
+		t.Error("stored document receipt must not trigger docs.save")
+	})
+	state := DocumentSaveState{Stage: "captcha", Owner: -9, ID: 18, File: "fixture-file",
+		TokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte(token))), SID: "stale-sid",
+		Image: "https://api.vk.com/captcha.php"}
+
+	_, err := client.ResumeDocumentSave(t.Context(), 9, state, "unused", func(context.Context, DocumentSaveState) error {
+		t.Error("stored document receipt must not be overwritten")
+		return nil
+	})
+
+	if !errors.Is(err, ErrDocumentSaveUnresolved) {
+		t.Fatalf("resume error = %v", err)
 	}
 }

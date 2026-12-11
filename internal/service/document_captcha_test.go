@@ -19,7 +19,7 @@ import (
 )
 
 func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
-	for _, outcome := range []string{"success", "expired", "lost", "verify unavailable", "db failure", "legacy"} {
+	for _, outcome := range []string{"success", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
 		t.Run(outcome, func(t *testing.T) {
 			testDocumentCaptcha(t, outcome)
 		})
@@ -87,6 +87,15 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 
 	uploads, saves, creates := 0, 0, 0
 	available := outcome != "verify unavailable"
+	verificationCaptcha := outcome == "verify users.get CAPTCHA" || outcome == "verify docs.getById CAPTCHA"
+	owner := -9
+	if outcome == "verify users.get CAPTCHA" {
+		owner = 42
+	}
+	var verificationCalls int
+	captcha := func(w http.ResponseWriter) {
+		fmt.Fprint(w, `{"error":{"error_code":14,"captcha_sid":"read-sid","captcha_img":"https://api.vk.com/captcha.php?secret=read"}}`)
+	}
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = commentVKTransport(func(w http.ResponseWriter, r *http.Request) {
@@ -123,26 +132,40 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 					w.WriteHeader(http.StatusBadGateway)
 					return
 				}
-				fmt.Fprint(w, `{"response":{"type":"doc","doc":{"owner_id":-9,"id":18}}}`)
+				fmt.Fprintf(w, `{"response":{"type":"doc","doc":{"owner_id":%d,"id":18}}}`, owner)
 			default:
 				t.Fatal("docs.save was replayed")
 			}
+		case "/method/users.get":
+			verificationCalls++
+			if verificationCaptcha {
+				captcha(w)
+				return
+			}
+			fmt.Fprintf(w, `{"response":[{"id":%d}]}`, owner)
 		case "/method/docs.getById":
+			if outcome == "verify docs.getById CAPTCHA" {
+				verificationCalls++
+				if verificationCaptcha {
+					captcha(w)
+					return
+				}
+			}
 			if !available {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
-			fmt.Fprintf(w, `{"response":[{"owner_id":-9,"id":18,"title":%q,"size":%d,"url":"https://photo.userapi.com/doc"}]}`, title, len(body))
+			fmt.Fprintf(w, `{"response":[{"owner_id":%d,"id":18,"title":%q,"size":%d,"url":"https://photo.userapi.com/doc"}]}`, owner, title, len(body))
 		case "/doc":
 			fmt.Fprint(w, body)
 		case "/method/wall.createComment":
 			creates++
-			if r.FormValue("attachments") != "doc-9_18" {
+			if r.FormValue("attachments") != fmt.Sprintf("doc%d_18", owner) {
 				t.Fatal("wrong document published")
 			}
 			fmt.Fprint(w, `{"response":{"comment_id":99}}`)
 		case "/method/wall.getComment":
-			fmt.Fprint(w, `{"response":{"items":[{"id":99,"post_id":1469,"from_id":-9,"text":"caption","attachments":[{"type":"doc","doc":{"owner_id":-9,"id":18}}]}]}}`)
+			fmt.Fprintf(w, `{"response":{"items":[{"id":99,"post_id":1469,"from_id":-9,"text":"caption","attachments":[{"type":"doc","doc":{"owner_id":%d,"id":18}}]}]}}`, owner)
 		default:
 			t.Fatalf("unexpected mock method %s", r.URL.Path)
 		}
@@ -206,7 +229,20 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		}
 		return
 	}
-	if outcome == "verify unavailable" || outcome == "db failure" {
+	if verificationCaptcha {
+		reopened := repository.NewCommentRepository(open())
+		saved, err := NewDocumentJournal(keyPath).read(ctx, reopened, 9, id, slot)
+		if err != nil || saved.Stage != "receipt" || saved.ID != 18 || saved.Owner != owner ||
+			saved.SID != "" || saved.Image != "" || saves != 3 || verificationCalls != 1 {
+			t.Fatalf("verification CAPTCHA changed the saved receipt: stage=%q, owner=%d, id=%d, saves=%d, verification=%d, err=%v",
+				saved.Stage, saved.Owner, saved.ID, saves, verificationCalls, err)
+		}
+
+		verificationCaptcha = false
+		if _, err := manage("resume", "unused-answer"); err != nil || verificationCalls != 2 || saves != 3 {
+			t.Fatalf("resume did not only verify the saved document: saves=%d, verification=%d, err=%v", saves, verificationCalls, err)
+		}
+	} else if outcome == "verify unavailable" || outcome == "db failure" {
 		available = true
 		if outcome == "db failure" {
 			if _, err := db.ExecContext(ctx, "DROP TRIGGER refuse_final_receipt ON comments"); err != nil {
