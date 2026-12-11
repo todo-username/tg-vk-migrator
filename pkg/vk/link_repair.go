@@ -1,0 +1,144 @@
+package vk
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+)
+
+type linkRepairSnapshot struct {
+	text        string
+	attachments []string
+	reply       int
+	replyOwner  int
+	parents     []int
+}
+
+// RepairPublishedText проверяет исходный текст, сохраняет вложения и подтверждает правку чтением VK.
+func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, commentID int64, previous, desired, expectedState string, carousel, apply bool) (string, bool, error) {
+	before, err := c.readLinkRepairSnapshot(ctx, groupID, postID, commentID)
+	if err != nil {
+		return "", false, err
+	}
+	state := before.state(groupID, postID, commentID, previous, desired, carousel)
+	if (apply || expectedState != "") && expectedState != state {
+		return "", false, errors.New("VK attachments or reply differ from the approved dry-run")
+	}
+	if before.text == desired {
+		return state, false, nil
+	}
+	if before.text != previous {
+		return "", false, errors.New("current VK text differs from expected text")
+	}
+	if !apply {
+		return state, true, nil
+	}
+
+	if commentID == 0 {
+		err = c.EditPostText(ctx, groupID, postID, desired, before.attachments, carousel)
+	} else {
+		err = c.EditComment(ctx, groupID, commentID, desired, before.attachments...)
+	}
+	if err != nil {
+		return "", false, err
+	}
+
+	after, err := c.readLinkRepairSnapshot(ctx, groupID, postID, commentID)
+	if err != nil {
+		return "", false, err
+	}
+	if after.text != desired || before.reply != after.reply || before.replyOwner != after.replyOwner ||
+		!slices.Equal(before.parents, after.parents) || !slices.Equal(before.attachments, after.attachments) {
+		return "", false, errors.New("VK did not confirm the requested text with unchanged attachments and reply")
+	}
+	return state, true, nil
+}
+
+func (snapshot linkRepairSnapshot) state(groupID, postID, commentID int64, previous, desired string, carousel bool) string {
+	data := fmt.Sprintf("%d/%d/%d/%t/%q/%q/%d/%d/%v/%q", groupID, postID, commentID, carousel, previous, desired,
+		snapshot.replyOwner, snapshot.reply, snapshot.parents, snapshot.attachments)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+}
+
+func (c *Client) readLinkRepairSnapshot(ctx context.Context, groupID, postID, commentID int64) (linkRepairSnapshot, error) {
+	if commentID > 0 {
+		item, err := c.readComment(ctx, groupID, postID, commentID)
+		if err != nil {
+			return linkRepairSnapshot{}, err
+		}
+		snapshot := linkRepairSnapshot{text: item.Text, reply: item.ReplyToComment, parents: item.ParentsStack}
+		for _, attachment := range nativeCommentAttachments(item) {
+			var key string
+			switch attachment.Type {
+			case "photo":
+				key = attachment.Photo.AccessKey
+			case "video", "clip":
+				key = attachment.Video.AccessKey
+			case "doc":
+				key = attachment.Doc.AccessKey
+			case "audio":
+				key = attachment.Audio.AccessKey
+			}
+			ref, err := repairAttachmentRef(visibleCommentAttachment(attachment), key)
+			if err != nil {
+				return linkRepairSnapshot{}, fmt.Errorf("comment attachment %q: %w", attachment.Type, err)
+			}
+			snapshot.attachments = append(snapshot.attachments, ref)
+		}
+		return snapshot, nil
+	}
+
+	item, err := c.ReadAutoWallPost(ctx, groupID, postID)
+	if err != nil {
+		return linkRepairSnapshot{}, err
+	}
+	if item == nil {
+		return linkRepairSnapshot{}, errors.New("VK post is missing")
+	}
+	snapshot := linkRepairSnapshot{text: item.Text, reply: item.ReplyPostID, replyOwner: item.ReplyOwnerID, parents: item.ParentsStack}
+	for _, attachment := range item.Attachments {
+		var identity, key string
+		switch attachment.Type {
+		case "photo":
+			identity, key = attachment.Photo.ToAttachment(), attachment.Photo.AccessKey
+		case "video", "clip":
+			identity, key = attachment.Video.ToAttachment(), attachment.Video.AccessKey
+		case "doc":
+			identity, key = attachment.Doc.ToAttachment(), attachment.Doc.AccessKey
+		case "audio":
+			identity, key = attachment.Audio.ToAttachment(), attachment.Audio.AccessKey
+			if key == "" {
+				key = attachment.AccessKey
+			}
+		case "poll":
+			identity = attachment.Poll.ToAttachment()
+		case "link":
+			if attachment.Link.URL == "" {
+				return linkRepairSnapshot{}, errors.New("VK returned an empty link attachment")
+			}
+			snapshot.attachments = append(snapshot.attachments, attachment.Link.URL)
+			continue
+		}
+		ref, err := repairAttachmentRef(identity, key)
+		if err != nil {
+			return linkRepairSnapshot{}, fmt.Errorf("post attachment %q: %w", attachment.Type, err)
+		}
+		snapshot.attachments = append(snapshot.attachments, ref)
+	}
+	return snapshot, nil
+}
+
+var repairAttachmentID = regexp.MustCompile(`^(photo|video|doc|audio|poll)-?[1-9][0-9]*_[1-9][0-9]*$`)
+
+func repairAttachmentRef(identity, key string) (string, error) {
+	if !repairAttachmentID.MatchString(identity) {
+		return "", errors.New("unsupported or incomplete VK attachment")
+	}
+	if key != "" {
+		return identity + "_" + key, nil
+	}
+	return identity, nil
+}

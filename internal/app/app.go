@@ -66,24 +66,10 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 	mediaRepo := repository.NewMediaRepository(db)
 	commentRepo := repository.NewCommentRepository(db)
 
-	vkRateLimiter := ratelimiter.New(cfg.VKRateLimit)
-
-	var vkTokens vk.TokenProvider
-	if cfg.UseVKID() {
-		ts, err := vkid.NewTokenSource(cfg.VKTokenFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load VK ID token: %w", err)
-		}
-
-		log.Info("Using VK ID token", "file", cfg.VKTokenFile, "vk_user_id", ts.UserID())
-		vkTokens = ts
-	} else {
-		log.Info("Using static VK_ACCESS_TOKEN")
-
-		vkTokens = vk.StaticToken(cfg.VKAccessToken)
+	vkClient, err := newVKClient(cfg, log)
+	if err != nil {
+		return nil, err
 	}
-
-	vkClient := vk.NewClient(vkTokens, vkRateLimiter, log)
 
 	// Пользовательская сессия MTProto (создаётся утилитой create_session)
 	if err := telegram.CheckSessionFile(cfg.TelegramSessionFile); err != nil {
@@ -125,6 +111,27 @@ func New(cfg *config.Config, log logger.Logger) (_ *App, err error) {
 		tgClient:         tgClient,
 		vkClient:         vkClient,
 	}, nil
+}
+
+func newVKClient(cfg *config.Config, log logger.Logger) (*vk.Client, error) {
+	vkRateLimiter := ratelimiter.New(cfg.VKRateLimit)
+
+	var vkTokens vk.TokenProvider
+	if cfg.UseVKID() {
+		ts, err := vkid.NewTokenSource(cfg.VKTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load VK ID token: %w", err)
+		}
+
+		log.Info("Using VK ID token", "file", cfg.VKTokenFile, "vk_user_id", ts.UserID())
+		vkTokens = ts
+	} else {
+		log.Info("Using static VK_ACCESS_TOKEN")
+
+		vkTokens = vk.StaticToken(cfg.VKAccessToken)
+	}
+
+	return vk.NewClient(vkTokens, vkRateLimiter, log), nil
 }
 
 func (a *App) BackfillComments(ctx context.Context, channelID int64, messageID int, force bool) error {

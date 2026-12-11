@@ -689,13 +689,12 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 
-		text, _, err := s.rewritePostLinks(ctx, mapping, comment.Text)
+		replyContext := commentReplyContext(comment.ReplyContext)
+		text, unresolved, err := s.rewritePublicationText(ctx, mapping, comment.Text, replyContext)
 		if err != nil {
 			result = errors.Join(result, err)
 			continue
 		}
-
-		text = appendReplyContext(text, commentReplyContext(comment.ReplyContext))
 
 		baseGUID := commentPublicationGUID(post.VKGroupID, post.VKPostID, comment)
 
@@ -774,6 +773,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			}
 		}
 
+		firstPartWritten := savedCount == 0 && len(vkCommentIDs) > 0
 		skipSaveAttachment := partCreateErr != nil || len(vkCommentIDs) < len(parts)
 
 		// При частичном сбое редактируем только изначально сохранённые ID.
@@ -819,6 +819,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 				allEditsSucceeded = false
 				break
 			}
+			firstPartWritten = firstPartWritten || i == 0
 		}
 
 		// При ошибке правки или незавершённом создании частей сохранение вложений пропускается, чтобы не записать неполное состояние.
@@ -830,7 +831,16 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 			continue
 		}
 
-		result = errors.Join(result, repo.SaveAttachment(context.WithoutCancel(ctx), comment.ID, strings.Join(attachments, ",")))
+		saveCtx := context.WithoutCancel(ctx)
+		if err := repo.SaveAttachment(saveCtx, comment.ID, strings.Join(attachments, ",")); err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		if unresolved && firstPartWritten {
+			edit := domain.PostLinkEdit{OriginalText: commentTextWithHeader(comment.TelegramHeader, comment.Text),
+				ReplyContext: replyContext, SentText: parts[0].Text, Attachments: parts[0].Attachments}
+			result = errors.Join(result, s.postRepo.QueueRepairedCommentLinkEdit(saveCtx, post.ID, vkCommentIDs[0], edit))
+		}
 	}
 
 	return result
@@ -1069,14 +1079,13 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 	if post.Poll != nil && strings.TrimSpace(sourceText) == "" {
 		sourceText = "Опрос"
 	}
-	replyContext := s.postReplyContext(ctx, mapping, post)
+	replyContext := s.postReplyContext(post)
 
-	text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
+	text, unresolved, err := s.rewritePublicationText(ctx, mapping, sourceText, replyContext, post.ReplyTargets...)
 	if err != nil {
 		return 0, nil, err
 	}
 
-	text = appendReplyContext(text, replyContext)
 	explicitPreview := len(attachments) == 0 && validWallPreviewURL(post.PreviewURL)
 	if explicitPreview {
 		attachments = []string{post.PreviewURL}
@@ -1130,7 +1139,7 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 
 	var edit *domain.PostLinkEdit
 	if unresolved {
-		edit = &domain.PostLinkEdit{OriginalText: sourceText, ReplyContext: replyContext, SentText: text, Attachments: attachments, Carousel: post.Carousel}
+		edit = &domain.PostLinkEdit{OriginalText: sourceText, ReplyContext: replyContext, ReplyTargets: post.ReplyTargets, SentText: text, Attachments: attachments, Carousel: post.Carousel}
 	}
 
 	return vkPostID, edit, nil
@@ -1480,12 +1489,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		replyContext := commentReplyContext(comment.ReplyContext)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
-		text, unresolved, err := s.rewritePostLinks(ctx, mapping, sourceText)
+		text, unresolved, err := s.rewritePublicationText(ctx, mapping, sourceText, replyContext)
 		if err != nil {
 			return err
 		}
-
-		text = appendReplyContext(text, replyContext)
 
 		firstUpload := comment.VKAttachment == ""
 		attachments, err := s.commentAttachments(ctx, repo, post, comment)

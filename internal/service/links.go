@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -86,7 +87,47 @@ func privateTelegramPostLink(channel, message string) telegramPostLink {
 }
 
 func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.ChannelMapping, text string) (string, bool, error) {
+	return s.replacePostLinks(ctx, source, text, nil, 0)
+}
+
+func (s *MigrationService) rewritePublicationText(ctx context.Context, mapping domain.ChannelMapping, original, replyContext string, targets ...domain.TelegramMessageRef) (string, bool, error) {
+	text, unresolved, err := s.rewritePostLinks(ctx, mapping, original)
+	if err != nil || replyContext == "" {
+		return text, unresolved, err
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	checked := make(map[string]bool)
+	lines := strings.Split(replyContext, "\n")
+	seen := make(map[string]bool, len(lines))
+	reply := make([]string, 0, len(lines))
+	for i, line := range lines {
+		var channelID int64
+		if i < len(targets) {
+			channelID = targets[i].ChannelID
+		} else if strings.HasPrefix(line, "Ответ на элемент №") && strings.Contains(line, " альбома публикации: ") {
+			// Подпись альбома публикации формируется только для исходного канала поста.
+			channelID = telegram.RawChannelID(mapping.TelegramChannelID)
+		}
+		rendered, pending, err := s.replacePostLinks(lookupCtx, mapping, line, checked, channelID)
+		if err != nil {
+			return "", false, err
+		}
+		unresolved = unresolved || pending
+		if rendered != "" && !seen[rendered] {
+			reply = append(reply, rendered)
+			seen[rendered] = true
+		}
+	}
+	return appendReplyContext(text, strings.Join(reply, "\n")), unresolved, nil
+}
+
+func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.ChannelMapping, text string, checked map[string]bool, channelID int64) (string, bool, error) {
 	return replaceTelegramPostLinks(text, func(ref telegramPostLink) (string, bool, error) {
+		if channelID > 0 && ref.username != "" {
+			ref.channelID, ref.username = channelID, ""
+		}
 		target, ok := s.linkTarget(source, ref)
 		if !ok {
 			return "", false, nil
@@ -94,6 +135,9 @@ func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.C
 
 		id, err := s.postRepo.FindPublishedVKPost(ctx, target, ref.messageID)
 		if err != nil {
+			if checked != nil && ctx.Err() != nil {
+				return "", true, nil
+			}
 			return "", false, err
 		}
 
@@ -101,7 +145,18 @@ func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.C
 			return "", true, nil
 		}
 
-		return fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id), false, nil
+		link := fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id)
+		if checked != nil {
+			available, found := checked[link]
+			if !found {
+				available = s.vkClient.CheckWallPost(ctx, target.VKGroupID, id) == nil
+				checked[link] = available
+			}
+			if !available {
+				return "", true, nil
+			}
+		}
+		return link, false, nil
 	})
 }
 
@@ -211,8 +266,11 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 		}
 	}
 
-	text, unresolved, err := s.rewritePostLinks(ctx, mapping, edit.OriginalText)
-	text = appendReplyContext(text, edit.ReplyContext)
+	replyContext := edit.ReplyContext
+	if edit.VKCommentID > 0 {
+		replyContext = commentReplyContext(replyContext)
+	}
+	text, unresolved, err := s.rewritePublicationText(ctx, mapping, edit.OriginalText, replyContext, edit.ReplyTargets...)
 	attachments := edit.Attachments
 	if err == nil && len(edit.VideoAttachments) > 0 {
 		attachments, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)
@@ -229,15 +287,8 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
 		}
 	} else if err == nil && (text != edit.SentText || !slices.Equal(attachments, edit.Attachments)) {
-		if edit.VKCommentID > 0 && slices.ContainsFunc(attachments, func(attachment string) bool {
-			return strings.HasPrefix(attachment, "photo")
-		}) {
+		if edit.VKCommentID > 0 {
 			err = s.vkClient.RestoreCommentAttachments(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, edit.SentText, text, attachments...)
-		} else if edit.VKCommentID > 0 {
-			err = s.vkClient.EditComment(ctx, edit.VKGroupID, edit.VKCommentID, text, attachments...)
-			if err == nil {
-				err = s.vkClient.VerifyComment(ctx, edit.VKGroupID, edit.VKPostID, edit.VKCommentID, attachments...)
-			}
 		} else {
 			err = s.vkClient.EditPostText(ctx, edit.VKGroupID, edit.VKPostID, text, attachments, edit.Carousel)
 		}

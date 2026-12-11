@@ -1,10 +1,8 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/pkg/telegram"
@@ -33,43 +31,14 @@ func postReplyTargets(channelID int64, group []telegram.Message) []domain.Telegr
 	return targets
 }
 
-func (s *MigrationService) postReplyContext(ctx context.Context, mapping domain.ChannelMapping, post *domain.Post) string {
-	if len(post.ReplyTargets) == 0 {
-		return ""
-	}
-
-	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
+func (s *MigrationService) postReplyContext(post *domain.Post) string {
 	var lines []string
-	seen := make(map[string]bool)
-	checked := make(map[string]bool)
-
 	for _, ref := range post.ReplyTargets {
-		link := s.telegramMessageLink(ref)
-		if target, ok := s.linkTarget(mapping, telegramPostLink{channelID: ref.ChannelID}); ok {
-			id, err := s.postRepo.FindPublishedVKPost(lookupCtx, target, ref.MessageID)
-			if err != nil {
-				s.log.Warn("Could not resolve VK reply target", "post_id", post.ID, "telegram_message_id", ref.MessageID, "error", err)
-			} else if id > 0 {
-				vkURL := fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id)
-				found, verified := checked[vkURL]
-
-				if !verified {
-					found = s.vkClient.CheckWallPost(lookupCtx, target.VKGroupID, id) == nil
-					checked[vkURL] = found
-				}
-
-				if found {
-					link = vkURL
-				}
-			}
+		line := ""
+		if link := s.telegramMessageLink(ref); link != "" {
+			line = "Ответ на публикацию: " + link
 		}
-
-		if link != "" && !seen[link] {
-			lines = append(lines, "Ответ на публикацию: "+link)
-			seen[link] = true
-		}
+		lines = append(lines, line)
 	}
 
 	return strings.Join(lines, "\n")

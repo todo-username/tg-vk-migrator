@@ -203,7 +203,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	}
 	vkClient := &MockVKClient{
 		CheckWallPostFunc: func(_ context.Context, groupID, postID int64) error {
-			if groupID != mapping.VKGroupID || postID != 10104 && postID != 11718 {
+			if groupID != mapping.VKGroupID || postID != 10104 && postID != 11718 && postID != 11719 {
 				t.Fatalf("unexpected reply target check %d/%d", groupID, postID)
 			}
 			if postID == 11718 {
@@ -275,7 +275,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			var wantParent int64
 			switch id {
 			case 131:
-				wantBody += "\n\nОтвет на элемент №10 альбома публикации: https://t.me/c/1800123401/1728?single"
+				wantBody += "\n\nОтвет на элемент №10 альбома публикации: https://vk.ru/wall-98765_11719"
 			case 132:
 				wantBody = "→ Канал Telegram\n132"
 				wantParent = 20131

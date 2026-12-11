@@ -104,7 +104,8 @@ const (
 // PostLinkEdit содержит исходный текст публикации и неизменяемые ID вложений.
 type PostLinkEdit struct {
 	OriginalText     string
-	ReplyContext     string `json:",omitempty"`
+	ReplyContext     string               `json:",omitempty"`
+	ReplyTargets     []TelegramMessageRef `json:",omitempty"`
 	SentText         string
 	Attachments      []string
 	VideoAttachments []string // вложения в исходном порядке, пока идёт обработка

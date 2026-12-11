@@ -18,7 +18,7 @@ func main() {
 	log := logger.NewLogger()
 	defer log.Sync()
 
-	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story") {
+	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story" || os.Args[1] == "repair-link") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
@@ -70,6 +70,10 @@ func main() {
 }
 
 func runCommand(ctx context.Context, log logger.Logger, command string, args []string) error {
+	if command == "repair-link" {
+		return runLinkRepair(ctx, log, args)
+	}
+
 	var channelID int64
 	var messageID int
 	var force bool

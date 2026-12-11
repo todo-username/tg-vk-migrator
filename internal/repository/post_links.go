@@ -106,3 +106,38 @@ func (r *PostRepository) RecordLinkEdit(ctx context.Context, edit PendingPostLin
 
 	return err
 }
+
+// QueueRepairedCommentLinkEdit сохраняет отложенную правку после восстановления первой части комментария.
+func (r *PostRepository) QueueRepairedCommentLinkEdit(ctx context.Context, postID, commentID int64, edit domain.PostLinkEdit) error {
+	data, err := linkEditJSON(&edit)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `
+		INSERT INTO post_link_edits (post_id, vk_comment_id, payload)
+		VALUES ($1, $2, $3::jsonb)
+		ON CONFLICT (post_id, vk_comment_id) DO UPDATE SET payload = EXCLUDED.payload
+		WHERE COALESCE(jsonb_array_length(NULLIF(post_link_edits.payload->'VideoAttachments', 'null'::jsonb)), 0) = 0`,
+		postID, commentID, data)
+	return err
+}
+
+// LinkRepairRecord допускает только завершённую запись без конфликтующей отложенной правки.
+func (r *PostRepository) LinkRepairRecord(ctx context.Context, mapping domain.ChannelMapping, vkPostID, vkCommentID int64) (int64, bool, error) {
+	var id int64
+	var carousel bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT p.id, p.carousel
+		FROM posts p
+		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.vk_post_id = $3
+		  AND p.status = 'completed' AND NOT p.vk_publication_pending
+		  AND NOT EXISTS (SELECT 1 FROM posts other WHERE other.telegram_channel_id = $1
+		                  AND other.vk_group_id = $2 AND other.vk_post_id = $3 AND other.id <> p.id)
+		  AND NOT EXISTS (SELECT 1 FROM post_link_edits e WHERE e.post_id = p.id AND e.vk_comment_id = $4)
+		  AND ($4 = 0 OR EXISTS (
+			SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status = 'completed'
+			  AND NOT c.vk_publication_pending AND c.vk_repair_attachment = ''
+			  AND (c.vk_comment_id = $4 OR c.vk_comment_ids @> jsonb_build_array($4::bigint))
+		  ))`, mapping.TelegramChannelID, mapping.VKGroupID, vkPostID, vkCommentID).Scan(&id, &carousel)
+	return id, carousel, err
+}
