@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -252,10 +253,29 @@ func commentHeader(author, parent telegram.Comment) string {
 	return name + " → " + target
 }
 
-// withoutLegacyTelegramHeader изменяет только зарезервированные значения в служебной подписи.
+var legacyCommentNumericID = regexp.MustCompile(` \(@id[0-9]+\)?$`)
+var legacyCommentDoubleID = regexp.MustCompile(` \(@id[0-9]+(\) \(@([A-Za-z0-9_]+)\)| \(@([A-Za-z0-9_]+)\)\))$`)
+
+func withoutLegacyCommentDoubleID(name string) string {
+	return legacyCommentDoubleID.ReplaceAllString(name, " (@${2}${3})")
+}
+
 func withoutLegacyTelegramHeader(header string) string {
+	return repairCommentHeader(header, true)
+}
+
+// repairCommentHeader изменяет только зарезервированные значения в служебной подписи.
+func repairCommentHeader(header string, fixIDs bool) string {
 	if strings.ContainsAny(header, "\r\n") || strings.Count(header, " → ") > 1 {
 		return header
+	}
+
+	clean := func(name string) string {
+		if fixIDs {
+			return withoutLegacyCommentDoubleID(name)
+		}
+
+		return name
 	}
 
 	author, target, reply := strings.Cut(header, " → ")
@@ -265,17 +285,17 @@ func withoutLegacyTelegramHeader(header string) string {
 		}
 
 		if strings.HasPrefix(header, "→ ") {
-			return "→ " + withoutLegacyTelegramTarget(strings.TrimPrefix(header, "→ "))
+			return "→ " + withoutLegacyTelegramTarget(clean(strings.TrimPrefix(header, "→ ")))
 		}
 
-		return header
+		return clean(header)
 	}
 
 	if author == "Пользователь Telegram" {
 		author = "Пользователь"
 	}
 
-	return author + " → " + withoutLegacyTelegramTarget(target)
+	return clean(author) + " → " + withoutLegacyTelegramTarget(clean(target))
 }
 
 func withoutLegacyTelegramTarget(target string) string {

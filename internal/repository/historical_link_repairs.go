@@ -12,6 +12,7 @@ import (
 const (
 	historicalLinkRepairVersion   = 1
 	historicalHeaderRepairVersion = 2
+	historicalAuthorRepairVersion = 3
 )
 
 type HistoricalLinkCandidate struct {
@@ -56,19 +57,20 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 			WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed' AND p.vk_post_id > 0
 		), candidates AS (
 			SELECT p.vk_post_id, 0::bigint AS vk_comment_id, COALESCE(p.text, '') AS body,
-			       '' AS header, '' AS reply_context, p.telegram_reply_targets AS reply_targets, false AS legacy_header
+			       '' AS header, '' AS reply_context, p.telegram_reply_targets AS reply_targets, false AS legacy_header, false AS double_id
 			FROM published p
 			WHERE p.id <= p.historical_link_post_cutoff
 			  AND (p.text ~* '(t\.me/|telegram\.me/|tg://)' OR p.telegram_reply_targets <> '[]'::jsonb)
 			UNION ALL
 			SELECT p.vk_post_id, part.id,
 			       CASE WHEN part.num = 1 THEN c.text ELSE '' END,
-			       CASE WHEN legacy.header THEN c.telegram_header ELSE '' END,
+			       CASE WHEN legacy.header OR legacy.double_id THEN c.telegram_header ELSE '' END,
 			       CASE WHEN part.num = 1 THEN c.telegram_reply_context ELSE '' END,
-			       '[]'::jsonb, legacy.header
+			       '[]'::jsonb, legacy.header, legacy.double_id
 			FROM published p JOIN comments c ON c.post_id = p.id
 			CROSS JOIN LATERAL (
-			    SELECT c.telegram_header ~ '(^Пользователь Telegram( → |$)|→ (Пользователь|Канал) Telegram$)' AS header
+			    SELECT c.telegram_header ~ '(^Пользователь Telegram( → |$)|→ (Пользователь|Канал) Telegram$)' AS header,
+			           c.telegram_header ~ ' \(@id[0-9]+(\) \(@[A-Za-z0-9_]+\)| \(@[A-Za-z0-9_]+\)\))( → |$)' AS double_id
 			) legacy
 			CROSS JOIN LATERAL jsonb_array_elements_text(
 			    CASE WHEN c.vk_comment_ids <> '[]'::jsonb THEN c.vk_comment_ids
@@ -76,16 +78,20 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 			) WITH ORDINALITY AS ids(value, num)
 			CROSS JOIN LATERAL (SELECT ids.value::bigint AS id, ids.num) part
 			WHERE c.status = 'completed' AND part.id > 0
-			  AND (legacy.header OR (part.num = 1 AND p.id <= p.historical_link_post_cutoff
+			  AND (legacy.header OR legacy.double_id OR (part.num = 1 AND p.id <= p.historical_link_post_cutoff
 			       AND c.id <= p.historical_link_comment_cutoff
 			       AND (c.text ~* '(t\.me/|telegram\.me/|tg://)' OR c.telegram_reply_context ~* '(t\.me/|telegram\.me/|tg://)')))
 		), versioned AS (
-			SELECT c.*, CASE WHEN c.legacy_header AND
-			       NOT COALESCE(old.state = 'conflict' OR (old.plan IS NOT NULL AND old.state = 'waiting'), false)
-			       THEN $5::integer ELSE $3::integer END AS version
-			FROM candidates c LEFT JOIN historical_link_repairs old ON old.version = $3
-			     AND old.telegram_channel_id = $1 AND old.vk_group_id = $2
-			     AND old.vk_post_id = c.vk_post_id AND old.vk_comment_id = c.vk_comment_id
+			SELECT c.*, COALESCE(old.version, CASE WHEN c.double_id THEN $6::integer
+			       WHEN c.legacy_header THEN $5::integer ELSE $3::integer END) AS version
+			FROM candidates c LEFT JOIN LATERAL (
+			    SELECT r.version FROM historical_link_repairs r
+			    WHERE r.version IN ($3, $5) AND (r.version = $3 OR c.double_id)
+			      AND r.telegram_channel_id = $1 AND r.vk_group_id = $2
+			      AND r.vk_post_id = c.vk_post_id AND r.vk_comment_id = c.vk_comment_id
+			      AND (r.state = 'conflict' OR (r.plan IS NOT NULL AND r.state = 'waiting'))
+			    ORDER BY r.version LIMIT 1
+			) old ON true
 		)
 		SELECT c.version, c.vk_post_id, c.vk_comment_id, c.body, c.header, c.reply_context, c.reply_targets, r.plan
 		FROM versioned c LEFT JOIN historical_link_repairs r ON r.version = c.version
@@ -94,7 +100,7 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 		WHERE r.state IS NULL OR (r.state = 'waiting' AND r.next_attempt_at <= NOW())
 		    OR (r.state = 'previewed' AND NOT $4)
 		ORDER BY r.next_attempt_at NULLS FIRST, c.vk_post_id, c.vk_comment_id
-		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion).
+		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion, historicalAuthorRepairVersion).
 		Scan(&candidate.Version, &candidate.PostID, &candidate.CommentID, &candidate.Text, &candidate.Header, &candidate.ReplyContext, &candidate.ReplyTargets, &plan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

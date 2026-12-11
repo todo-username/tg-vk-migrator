@@ -77,8 +77,8 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	const tgURL = "https://t.me/todo_channelname/757?single"
 	const vkURL = "https://vk.ru/wall-9_279"
 	const label = "Ответ на элемент №10 альбома публикации: "
-	const oldHeader = "Пользователь Telegram → Канал Telegram"
-	const newHeader = "Пользователь → Канал"
+	const oldHeader = "Timur Tukaev (@id4115286 (@tym83)) → Канал Telegram"
+	const newHeader = "Timur Tukaev (@tym83) → Канал"
 	const body = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram."
 	posts := repository.NewPostRepository(db)
 	post := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 1, GroupedID: 1,
@@ -118,14 +118,14 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO historical_link_repairs
 		(version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id, state)
-		VALUES (1, 123, 9, 279, 280, 'done')`); err != nil {
+		VALUES (1, 123, 9, 279, 280, 'done'), (2, 123, 9, 279, 280, 'done')`); err != nil {
 		t.Fatal(err)
 	}
 	postKey, commentKey := [3]int64{9, 279, 0}, [3]int64{9, 279, 280}
 	client := &historicalLinkFixtureVK{text: map[[3]int64]string{
 		postKey:       "После ручной правки " + tgURL + ". Внешняя https://t.me/elsewhere/5",
 		commentKey:    oldHeader + "\n" + body + "\n\n" + label + tgURL,
-		{9, 279, 281}: oldHeader,
+		{9, 279, 281}: "Timur Tukaev (@id4115286 (@tym83)) → Канал",
 		{9, 300, 0}:   vkURL,
 	}}
 	aliasChannel := int64(123)

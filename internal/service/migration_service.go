@@ -935,7 +935,9 @@ func commentAuthorName(author telegram.CommentAuthor) string {
 		return author.Name
 	}
 
-	return author.Name + " (@" + author.Username + ")"
+	name := legacyCommentNumericID.ReplaceAllString(author.Name, "")
+
+	return withoutLegacyCommentDoubleID(name + " (@" + author.Username + ")")
 }
 
 func commentPollText(text string, poll *telegram.Poll) string {

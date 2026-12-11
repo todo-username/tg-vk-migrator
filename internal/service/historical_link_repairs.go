@@ -230,10 +230,17 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 	seenTargets := make(map[linkRepairTarget]bool)
 	lines := strings.Split(previous, "\n")
 	headerChanged := false
-	if candidate.Header != "" && repeatedLeadingHeader(lines, candidate.Header) >
-		repeatedLeadingHeader(strings.Split(candidate.Text, "\n"), candidate.Header) {
-		lines[0] = withoutLegacyTelegramHeader(candidate.Header)
-		headerChanged = lines[0] != candidate.Header
+	if candidate.Header != "" {
+		original := strings.Split(candidate.Text, "\n")
+		// В предыдущем проходе упоминания Telegram могли быть уже удалены.
+		for _, header := range []string{candidate.Header, repairCommentHeader(candidate.Header, false)} {
+			if repeatedLeadingHeader(lines, header) > repeatedLeadingHeader(original, header) {
+				lines[0] = withoutLegacyTelegramHeader(header)
+				headerChanged = lines[0] != header
+
+				break
+			}
+		}
 	}
 
 	for i, line := range lines {

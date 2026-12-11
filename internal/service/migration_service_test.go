@@ -64,6 +64,8 @@ func TestCommentAuthorName(t *testing.T) {
 		want   string
 	}{
 		{telegram.CommentAuthor{Name: "Иван Петров", Username: "ivan"}, "Иван Петров (@ivan)"},
+		{telegram.CommentAuthor{Name: "Timur Tukaev (@id4115286)", Username: "tym83"}, "Timur Tukaev (@tym83)"},
+		{telegram.CommentAuthor{Name: "Timur Tukaev (@id4115286)"}, "Timur Tukaev (@id4115286)"},
 		{telegram.CommentAuthor{Name: "Иван Петров"}, "Иван Петров"},
 		{telegram.CommentAuthor{}, ""},
 	}
@@ -2174,6 +2176,9 @@ func (m *MockCommentRepository) MarkUploadTooLarge(context.Context, int64, strin
 
 func TestWithoutLegacyTelegramHeader(t *testing.T) {
 	for _, tc := range []struct{ header, want string }{
+		{"Timur Tukaev (@id4115286 (@tym83))", "Timur Tukaev (@tym83)"},
+		{"Timur Tukaev (@id4115286) (@tym83) → Max (@id123 (@max))", "Timur Tukaev (@tym83) → Max (@max)"},
+		{"→ Max (@id123)", "→ Max (@id123)"},
 		{"Пользователь Telegram", "Пользователь"},
 		{"Пользователь Telegram → Пользователь Telegram", "Пользователь → Пользователь"},
 		{"→ Канал Telegram", "→ Канал"},
@@ -2188,5 +2193,16 @@ func TestWithoutLegacyTelegramHeader(t *testing.T) {
 				t.Fatalf("header = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCommentHeaderPrefersUsernamesForAuthorAndReply(t *testing.T) {
+	author := telegram.Comment{Author: telegram.CommentAuthor{Name: "Timur Tukaev (@id4115286)", Username: "tym83"}}
+	parent := telegram.Comment{Message: telegram.Message{MessageID: 1}, Author: telegram.CommentAuthor{Name: "Max (@id123)", Username: "max"}}
+
+	got := commentHeader(author, parent)
+
+	if got != "Timur Tukaev (@tym83) → Max (@max)" {
+		t.Fatalf("header = %q", got)
 	}
 }
