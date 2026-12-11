@@ -44,7 +44,7 @@ func (r *MediaRepository) ExcludeAlbumPhoto(ctx context.Context, postID, mediaID
 		  AND COALESCE(m.vk_attachment_id, '') = '' AND m.restored_at IS NULL
 		  AND m.status IN ('pending', 'failed') AND m.exclusion_reason IN ('', $4)
 		  AND NOT EXISTS (SELECT 1 FROM media other WHERE other.post_id = m.post_id
-		      AND (other.telegram_file_type <> 'photo' OR other.vk_upload_pending
+		      AND (other.telegram_file_type NOT IN ('photo', 'video') OR other.vk_upload_pending
 		           OR (other.id <> m.id AND other.exclusion_reason <> '' AND other.restored_at IS NULL)))`,
 		mediaID, postID, mediaMessage, reason)
 	if err := requirePublicationUpdate(result, err, "album photo is not eligible for exclusion"); err != nil {

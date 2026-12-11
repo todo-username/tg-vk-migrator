@@ -32,7 +32,7 @@ func (s *MigrationService) RestoreAlbumPhoto(ctx context.Context, mapping domain
 	}
 
 	if post.VKPostID != vkPostID || post.GroupedID == 0 || post.HasPoll || post.Poll != nil || post.VKPollAttachment != "" {
-		return errors.New("expected an existing VK photo album without a poll")
+		return errors.New("expected an existing VK album without a poll")
 	}
 
 	_, unlock, err := s.commentRepo.LockPost(ctx, post.ID)
@@ -59,18 +59,18 @@ func (s *MigrationService) RestoreAlbumPhoto(ctx context.Context, mapping domain
 	var previous []string
 	var position int
 	for i, item := range list {
-		if item.VKUploadPending || item.TelegramFileType != domain.MediaTypePhoto {
-			return fmt.Errorf("media %d is not a photo or has an unresolved VK upload", item.ID)
+		if item.VKUploadPending || (item.TelegramFileType != domain.MediaTypePhoto && item.TelegramFileType != domain.MediaTypeVideo) {
+			return fmt.Errorf("media %d is not photo or video or has an unresolved VK upload", item.ID)
 		}
 
-		if item.ID == mediaID && item.ExclusionReason != "" {
+		if item.ID == mediaID && item.TelegramFileType == domain.MediaTypePhoto && item.ExclusionReason != "" {
 			target, position = item, i
 
 			continue
 		}
 
-		if item.Excluded || item.Status != domain.StatusCompleted || item.VKAttachmentType != domain.MediaTypePhoto || item.VKAttachmentID == "" {
-			return fmt.Errorf("album media %d has no confirmed VK photo", item.ID)
+		if item.Excluded || item.Status != domain.StatusCompleted || item.VKAttachmentType != item.TelegramFileType || item.VKAttachmentID == "" {
+			return fmt.Errorf("album media %d has no confirmed VK attachment", item.ID)
 		}
 
 		previous = append(previous, item.VKAttachmentType+item.VKAttachmentID)
