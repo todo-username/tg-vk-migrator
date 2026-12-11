@@ -2,8 +2,11 @@ package vk
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -28,5 +31,41 @@ func TestRepeatedCaptchaDoesNotRenewSameSession(t *testing.T) {
 
 	if !errors.Is(err, ErrCaptchaRequired) || !state.ChallengeUntil.Equal(deadline) {
 		t.Fatal("the same VK session got a new deadline")
+	}
+}
+
+func TestRefreshDocumentChallengeRejectsUnsafeState(t *testing.T) {
+	const token = "fixture"
+	client := newTestClient(t, StaticToken(token), func(http.ResponseWriter, *http.Request) {
+		t.Error("unsafe checkpoint reached VK")
+	})
+	for _, name := range []string{"sent", "receipt", "document ID", "used", "different token", "failed checkpoint"} {
+		t.Run(name, func(t *testing.T) {
+			state := DocumentSaveState{Stage: "captcha", File: "fixture-file", Size: 1, Hash: "fixture-hash",
+				TokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte(token)))}
+			switch name {
+			case "sent", "receipt":
+				state.Stage = name
+			case "document ID":
+				state.ID = 42
+			case "used":
+				state.RefreshUsed = true
+			case "different token":
+				state.TokenHash = "different"
+			}
+
+			writes := 0
+			_, err := client.RefreshDocumentChallenge(t.Context(), 9, state, func(_ context.Context, saved DocumentSaveState) error {
+				writes++
+				if saved.Stage != "sent" || !saved.RefreshUsed {
+					t.Error("checkpoint does not consume the attempt atomically")
+				}
+
+				return errors.New("fixture checkpoint failure")
+			})
+			if err == nil || name == "failed checkpoint" && writes != 1 || name != "failed checkpoint" && writes != 0 {
+				t.Fatalf("unexpected refresh result: writes=%d, err=%v", writes, err)
+			}
+		})
 	}
 }

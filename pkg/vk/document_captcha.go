@@ -41,6 +41,7 @@ type DocumentSaveState struct {
 	Subcode                      api.ErrorSubtype `json:",omitempty"`
 	RemixID, ContentType         string
 	ChallengeUntil               time.Time
+	RefreshUsed                  bool `json:",omitempty"`
 }
 
 func (DocumentSaveState) String() string   { return "VK document checkpoint (private details omitted)" }
@@ -52,7 +53,8 @@ type documentRequestKey struct{}
 type documentRequest struct {
 	state                              *DocumentSaveState
 	store                              documentCheckpoint
-	sentAt, proofUntil                 time.Time
+	sentAt, proofUntil, priorUntil     time.Time
+	refresh                            bool
 	remixID, contentType, priorSession string
 }
 
@@ -79,8 +81,16 @@ func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) er
 		return errors.New("VK browser CAPTCHA has expired")
 	}
 
+	if req.refresh && (req.state.Stage != "captcha" || req.state.RefreshUsed) {
+		return ErrDocumentSaveUnresolved
+	}
+
 	req.sentAt = time.Now()
 	req.priorSession = captchaSession(req.state.RedirectURI)
+	req.priorUntil = req.state.ChallengeUntil
+	if req.refresh {
+		req.state.RefreshUsed = true
+	}
 	req.state.TokenHash = hash
 	req.state.Stage = "sent"
 	req.state.SID, req.state.Image, req.state.RedirectURI, req.state.Subcode = "", "", "", 0
@@ -102,23 +112,44 @@ func captureDocumentCaptcha(ctx context.Context, challenge *CaptchaError) error 
 	req.state.ChallengeUntil = req.sentAt.Add(5 * time.Minute)
 	if req.priorSession != "" && req.priorSession == captchaSession(challenge.RedirectURI) {
 		req.state.ChallengeUntil = req.proofUntil
+		if req.refresh {
+			req.state.ChallengeUntil = req.priorUntil
+		}
 	}
 
 	return errors.Join(challenge, req.store(context.WithoutCancel(ctx), *req.state))
 }
 
+type documentResumeMode uint8
+
+const (
+	documentResumeClassic documentResumeMode = iota
+	documentResumeBrowser
+	documentRefreshChallenge
+)
+
+func (c *Client) RefreshDocumentChallenge(ctx context.Context, groupID int64, state DocumentSaveState,
+	store func(context.Context, DocumentSaveState) error) (string, error) {
+	return c.resumeDocumentSave(ctx, groupID, state, "", documentRefreshChallenge, store)
+}
+
 func (c *Client) ResumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string,
 	store func(context.Context, DocumentSaveState) error) (string, error) {
-	return c.resumeDocumentSave(ctx, groupID, state, answer, false, store)
+	return c.resumeDocumentSave(ctx, groupID, state, answer, documentResumeClassic, store)
 }
 
 func (c *Client) ResumeBrowserDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, proof string,
 	store func(context.Context, DocumentSaveState) error) (string, error) {
-	return c.resumeDocumentSave(ctx, groupID, state, proof, true, store)
+	return c.resumeDocumentSave(ctx, groupID, state, proof, documentResumeBrowser, store)
 }
 
-func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string, browser bool,
+func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string, mode documentResumeMode,
 	store func(context.Context, DocumentSaveState) error) (string, error) {
+	if mode == documentRefreshChallenge && (state.Stage != "captcha" || state.RefreshUsed ||
+		state.File == "" || state.Size <= 0 || state.Hash == "") {
+		return "", ErrDocumentSaveUnresolved
+	}
+
 	if state.Stage != "captcha" && state.Stage != "receipt" {
 		return "", ErrDocumentSaveUnresolved
 	}
@@ -128,26 +159,27 @@ func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state Do
 		return "", errors.New("VK credential changed or is unavailable")
 	}
 
-	request := &documentRequest{state: &state, store: store}
+	request := &documentRequest{state: &state, store: store, refresh: mode == documentRefreshChallenge}
 	ctx = context.WithValue(ctx, documentRequestKey{}, request)
 
 	if state.Stage == "captcha" {
 		if state.ID != 0 || state.Owner != 0 {
 			return "", ErrDocumentSaveUnresolved
 		}
-		if state.File == "" || strings.TrimSpace(answer) == "" {
+		if state.File == "" || (mode != documentRefreshChallenge && strings.TrimSpace(answer) == "") {
 			return "", errors.New("document CAPTCHA is incomplete")
 		}
 
 		params := api.Params{"file": state.File, "title": state.Title}
-		if browser {
+		switch mode {
+		case documentResumeBrowser:
 			if _, err := state.BrowserChallenge(); err != nil {
 				return "", err
 			}
 
 			request.proofUntil = state.ChallengeUntil
 			params["success_token"], params["remixstlid"] = answer, state.RemixID
-		} else {
+		case documentResumeClassic:
 			if state.RedirectURI != "" || !hasImageCaptcha(state) {
 				return "", errors.New("document CAPTCHA requires a supported browser challenge")
 			}

@@ -16,7 +16,7 @@ import (
 
 func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) error {
 	if len(args) == 0 {
-		return errors.New("vk-document-captcha requires show, resume, resume-web or rearm-legacy")
+		return errors.New("vk-document-captcha requires status, show, resume, resume-web, refresh-challenge or rearm-legacy")
 	}
 
 	action := args[0]
@@ -31,14 +31,26 @@ func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) e
 	flags.IntVar(&target.TGMedia, "tg-media-id", 0, "Telegram attachment message ID")
 	flags.IntVar(&target.Index, "index", -1, "zero-based attachment slot")
 	output := flags.String("challenge-file", "", "new private file for CAPTCHA URL")
-	confirmed := flags.Bool("accept-duplicate-risk", false, "confirm reviewed legacy reservation and accept residual duplicate risk")
+	confirmed := flags.Bool("accept-duplicate-risk", false, "confirm reviewed reservation and accept residual duplicate risk")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 
-	if flags.NArg() != 0 || (action != "show" && action != "resume" && action != "resume-web" && action != "rearm-legacy") ||
-		(action == "show" && *output == "") || (action == "rearm-legacy" && !*confirmed) {
-		return errors.New("show requires --challenge-file; rearm-legacy requires --accept-duplicate-risk")
+	if flags.NArg() != 0 {
+		return errors.New("unexpected document CAPTCHA arguments")
+	}
+	switch action {
+	case "status", "resume", "resume-web":
+	case "show":
+		if *output == "" {
+			return errors.New("show requires --challenge-file")
+		}
+	case "refresh-challenge", "rearm-legacy":
+		if !*confirmed {
+			return fmt.Errorf("%s requires --accept-duplicate-risk", action)
+		}
+	default:
+		return errors.New("unknown document CAPTCHA action")
 	}
 
 	cfg, err := config.Load()
@@ -51,6 +63,12 @@ func runDocumentCaptcha(ctx context.Context, log logger.Logger, args []string) e
 	link, err := app.ManageDocumentCaptcha(runCtx, cfg, log, target, action, "", runBrowserCaptcha)
 	if err != nil {
 		return err
+	}
+
+	if action == "status" {
+		fmt.Println(link)
+
+		return nil
 	}
 
 	if action == "show" {

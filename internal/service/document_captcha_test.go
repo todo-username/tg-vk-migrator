@@ -21,7 +21,7 @@ import (
 )
 
 func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
-	for _, outcome := range []string{"success", "browser", "browser repeat", "browser lost", "browser expired", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
+	for _, outcome := range []string{"success", "refresh success", "refresh challenge", "refresh lost", "refresh rejected", "browser", "browser repeat", "browser lost", "browser expired", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
 		t.Run(outcome, func(t *testing.T) {
 			testDocumentCaptcha(t, outcome)
 		})
@@ -32,7 +32,8 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 	t.Helper()
 	const slot = "2917:0"
 	const remixID = "18446744073709551615"
-	browser := strings.HasPrefix(outcome, "browser")
+	refresh := strings.HasPrefix(outcome, "refresh")
+	browser := refresh || strings.HasPrefix(outcome, "browser")
 	const file = "private-upload-receipt"
 	const title = "clip.gif"
 	const body = "GIF89a-fixture"
@@ -67,7 +68,7 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		t.Fatal(err)
 	}
 	journal := NewDocumentJournal(keyPath)
-	if outcome == "legacy" {
+	if outcome == "legacy" || refresh {
 		if err := repo.BeginCommentMediaUpload(ctx, id, slot); err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +87,12 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 			t.Fatal("legacy override rearmed the same slot twice")
 		}
 
-		return
+		if !refresh {
+			return
+		}
+		if err := repo.CancelCommentMediaUpload(ctx, id, slot); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	uploads, saves, creates := 0, 0, 0
@@ -118,8 +124,30 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 				stored.File != file || r.FormValue("file") != file || r.FormValue("title") != title {
 				t.Fatalf("docs.save crossed boundary without a protected checkpoint: %v %v", err, readErr)
 			}
+			if refresh && saves == 2 {
+				if !stored.RefreshUsed {
+					t.Fatal("refresh attempt was not recorded before docs.save")
+				}
+				for _, field := range []string{"captcha_key", "captcha_sid", "success_token", "remixstlid"} {
+					if _, present := r.Form[field]; present {
+						t.Fatal("refresh sent stale CAPTCHA parameters")
+					}
+				}
+				switch outcome {
+				case "refresh lost":
+					w.WriteHeader(http.StatusBadGateway)
+				case "refresh rejected":
+					fmt.Fprint(w, `{"error":{"error_code":105,"error_msg":"private-file-expired"}}`)
+				case "refresh challenge":
+					fmt.Fprintf(w, `{"error":{"error_code":14,"redirect_uri":"https://id.vk.ru/not_robot_captcha?session_token=fresh","remixstlid":%s}}`, remixID)
+				default:
+					fmt.Fprintf(w, `{"response":{"type":"doc","doc":{"owner_id":%d,"id":18}}}`, owner)
+				}
+				return
+			}
 			if browser {
-				if saves > 1 && (saves != 2 || r.FormValue("success_token") != "fixture-confirmation" ||
+				if saves > 1 && !(refresh && saves == 3 && r.FormValue("success_token") == "fixture-confirmation" &&
+					r.FormValue("remixstlid") == remixID) && (saves != 2 || r.FormValue("success_token") != "fixture-confirmation" ||
 					r.FormValue("remixstlid") != remixID || r.FormValue("captcha_key") != "") {
 					t.Fatal("browser resume changed the original operation or used the wrong proof")
 				}
@@ -215,6 +243,52 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 
 		return ManageDocumentCaptcha(ctx, repository.NewPostRepository(pool), repository.NewCommentRepository(pool),
 			newClient(), NewDocumentJournal(keyPath), target, action, answer)
+	}
+	if refresh {
+		result, err := manage("status", "")
+		if err != nil || result != "stage=captcha refresh_used=false browser_ready=true" || saves != 1 {
+			t.Fatalf("unexpected status before refresh: %q, err=%v, saves=%d", result, err, saves)
+		}
+		_, attemptErr := manage("refresh-challenge", "")
+		if saves != 2 || uploads != 1 {
+			t.Fatal("refresh did not repeat exactly one saved request")
+		}
+		if _, err := manage("refresh-challenge", ""); err == nil || saves != 2 {
+			t.Fatal("restart allowed another refresh")
+		}
+		var rearmed bool
+		if err := db.QueryRowContext(ctx, `SELECT vk_media_uploads ? 'docs_rearmed:2917:0' FROM comments WHERE id = $1`, id).
+			Scan(&rearmed); err != nil || !rearmed {
+			t.Fatal("legacy rearm marker was lost")
+		}
+
+		switch outcome {
+		case "refresh challenge":
+			if result, err := manage("status", ""); !errors.Is(attemptErr, vk.ErrCaptchaRequired) || err != nil ||
+				result != "stage=captcha refresh_used=true browser_ready=true" {
+				t.Fatalf("fresh challenge was not saved: %q, %v", result, err)
+			}
+			_, err := ManageDocumentCaptcha(ctx, posts, repo, newClient(), journal, target, "resume-web", "",
+				func(_ context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
+					if !strings.HasSuffix(challenge.RedirectURI, "=fresh") {
+						t.Fatal("browser received obsolete challenge")
+					}
+					return "fixture-confirmation", nil
+				})
+			if err != nil || saves != 3 || uploads != 1 {
+				t.Fatalf("resume-web after refresh: %v", err)
+			}
+		case "refresh success":
+			if attachment, err := repo.CommentMediaUpload(ctx, id, slot); attemptErr != nil || err != nil || attachment != "doc-9_18" {
+				t.Fatalf("verified document was not recorded: %v / %v", attemptErr, err)
+			}
+		default:
+			if result, err := manage("status", ""); attemptErr == nil || err != nil || result != "stage=sent refresh_used=true browser_ready=false" {
+				t.Fatalf("unresolved operation was released: %q, %v", result, err)
+			}
+		}
+
+		return
 	}
 	if browser {
 		link, err := manage("show", "")

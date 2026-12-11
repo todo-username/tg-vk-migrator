@@ -30,12 +30,12 @@ func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.L
 	defer db.Close()
 
 	var client *vk.Client
-	if action == "resume" || action == "resume-web" {
+	if action == "resume" || action == "resume-web" || action == "refresh-challenge" {
 		token := cfg.VKAccessToken
 		if cfg.UseVKID() {
 			saved, err := vkid.LoadToken(cfg.VKTokenFile)
 			if err != nil || !time.Now().Before(saved.ExpiresAt) {
-				return "", errors.New("saved VK ID token is unavailable or expired; resume does not refresh it")
+				return "", errors.New("saved VK ID token is unavailable or expired; document recovery does not refresh it")
 			}
 
 			token = saved.AccessToken

@@ -133,3 +133,11 @@ window.fetch = async (path, options) => {
 		})
 	}
 }
+
+func TestRefreshDocumentChallengeRequiresExplicitRiskAcceptance(t *testing.T) {
+	err := runDocumentCaptcha(t.Context(), nil, []string{"refresh-challenge"})
+
+	if err == nil || !strings.Contains(err.Error(), "requires --accept-duplicate-risk") {
+		t.Fatalf("missing opt-in was not rejected: %v", err)
+	}
+}

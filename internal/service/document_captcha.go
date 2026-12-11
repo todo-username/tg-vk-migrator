@@ -167,9 +167,25 @@ func ManageDocumentCaptcha(ctx context.Context, posts *repository.PostRepository
 	if action == "show" {
 		return vk.DocumentCaptchaLink(state)
 	}
+	if action == "status" {
+		stage := state.Stage
+		switch stage {
+		case "captcha", "sent", "receipt":
+		default:
+			stage = "unknown"
+		}
 
-	resume := client.ResumeDocumentSave
-	if action == "resume-web" {
+		_, challengeErr := state.BrowserChallenge()
+
+		return fmt.Sprintf("stage=%s refresh_used=%t browser_ready=%t", stage, state.RefreshUsed, challengeErr == nil), nil
+	}
+
+	store := journal.Writer(repo, target.Group, target.Comment, slot)
+	var attachment string
+	switch action {
+	case "refresh-challenge":
+		attachment, err = client.RefreshDocumentChallenge(ctx, target.Group, state, store)
+	case "resume-web":
 		if len(complete) != 1 || complete[0] == nil {
 			return "", errors.New("browser CAPTCHA handler is unavailable")
 		}
@@ -178,14 +194,20 @@ func ManageDocumentCaptcha(ctx context.Context, posts *repository.PostRepository
 			return "", err
 		}
 
-		answer, err = complete[0](ctx, challenge)
+		proof, err := complete[0](ctx, challenge)
 		if err != nil {
 			return "", err
 		}
-		resume = client.ResumeBrowserDocumentSave
-	}
 
-	attachment, err := resume(ctx, target.Group, state, answer, journal.Writer(repo, target.Group, target.Comment, slot))
+		attachment, err = client.ResumeBrowserDocumentSave(ctx, target.Group, state, proof, store)
+		if err != nil {
+			return "", err
+		}
+	case "resume":
+		attachment, err = client.ResumeDocumentSave(ctx, target.Group, state, answer, store)
+	default:
+		return "", errors.New("unknown document CAPTCHA action")
+	}
 	if err != nil {
 		return "", err
 	}
