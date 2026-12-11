@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/SevereCloud/vksdk/v3/api"
 )
@@ -38,6 +39,8 @@ type DocumentSaveState struct {
 	Owner, ID                    int
 	RedirectURI                  string           `json:",omitempty"`
 	Subcode                      api.ErrorSubtype `json:",omitempty"`
+	RemixID, ContentType         string
+	ChallengeUntil               time.Time
 }
 
 func (DocumentSaveState) String() string   { return "VK document checkpoint (private details omitted)" }
@@ -47,8 +50,10 @@ type documentCheckpointKey struct{}
 type documentCheckpoint func(context.Context, DocumentSaveState) error
 type documentRequestKey struct{}
 type documentRequest struct {
-	state *DocumentSaveState
-	store documentCheckpoint
+	state                              *DocumentSaveState
+	store                              documentCheckpoint
+	sentAt, proofUntil                 time.Time
+	remixID, contentType, priorSession string
 }
 
 func WithDocumentCheckpoint(ctx context.Context, store func(context.Context, DocumentSaveState) error) context.Context {
@@ -70,9 +75,16 @@ func (c *Client) checkpointDocumentRequest(ctx context.Context, token string) er
 		return errors.New("VK credential changed since document upload")
 	}
 
+	if !req.proofUntil.IsZero() && !time.Now().Before(req.proofUntil) {
+		return errors.New("VK browser CAPTCHA has expired")
+	}
+
+	req.sentAt = time.Now()
+	req.priorSession = captchaSession(req.state.RedirectURI)
 	req.state.TokenHash = hash
 	req.state.Stage = "sent"
 	req.state.SID, req.state.Image, req.state.RedirectURI, req.state.Subcode = "", "", "", 0
+	req.state.RemixID, req.state.ContentType, req.state.ChallengeUntil = "", "", time.Time{}
 
 	return req.store(ctx, *req.state)
 }
@@ -86,11 +98,26 @@ func captureDocumentCaptcha(ctx context.Context, challenge *CaptchaError) error 
 	req.state.Stage = "captcha"
 	req.state.SID, req.state.Image = challenge.SID, challenge.Image
 	req.state.RedirectURI, req.state.Subcode = challenge.RedirectURI, challenge.Subcode
+	req.state.RemixID, req.state.ContentType = req.remixID, req.contentType
+	req.state.ChallengeUntil = req.sentAt.Add(5 * time.Minute)
+	if req.priorSession != "" && req.priorSession == captchaSession(challenge.RedirectURI) {
+		req.state.ChallengeUntil = req.proofUntil
+	}
 
 	return errors.Join(challenge, req.store(context.WithoutCancel(ctx), *req.state))
 }
 
 func (c *Client) ResumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string,
+	store func(context.Context, DocumentSaveState) error) (string, error) {
+	return c.resumeDocumentSave(ctx, groupID, state, answer, false, store)
+}
+
+func (c *Client) ResumeBrowserDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, proof string,
+	store func(context.Context, DocumentSaveState) error) (string, error) {
+	return c.resumeDocumentSave(ctx, groupID, state, proof, true, store)
+}
+
+func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state DocumentSaveState, answer string, browser bool,
 	store func(context.Context, DocumentSaveState) error) (string, error) {
 	if state.Stage != "captcha" && state.Stage != "receipt" {
 		return "", ErrDocumentSaveUnresolved
@@ -105,15 +132,29 @@ func (c *Client) ResumeDocumentSave(ctx context.Context, groupID int64, state Do
 	ctx = context.WithValue(ctx, documentRequestKey{}, request)
 
 	if state.Stage == "captcha" {
-		if state.RedirectURI != "" {
-			return "", errors.New("browser CAPTCHA resume is unsupported")
+		if state.ID != 0 || state.Owner != 0 {
+			return "", ErrDocumentSaveUnresolved
 		}
-		if state.File == "" || !hasImageCaptcha(state) || strings.TrimSpace(answer) == "" {
-			return "", errors.New("document CAPTCHA is incomplete or unsupported")
+		if state.File == "" || strings.TrimSpace(answer) == "" {
+			return "", errors.New("document CAPTCHA is incomplete")
 		}
 
 		params := api.Params{"file": state.File, "title": state.Title}
-		docs, err := c.api.DocsSave(params.CaptchaSID(state.SID).CaptchaKey(answer).WithContext(ctx))
+		if browser {
+			if _, err := state.BrowserChallenge(); err != nil {
+				return "", err
+			}
+
+			request.proofUntil = state.ChallengeUntil
+			params["success_token"], params["remixstlid"] = answer, state.RemixID
+		} else {
+			if state.RedirectURI != "" || !hasImageCaptcha(state) {
+				return "", errors.New("document CAPTCHA requires a supported browser challenge")
+			}
+
+			params = params.CaptchaSID(state.SID).CaptchaKey(answer)
+		}
+		docs, err := c.api.DocsSave(params.WithContext(ctx))
 		if err != nil {
 			return "", err
 		}
@@ -221,4 +262,41 @@ func DocumentCaptchaLink(state DocumentSaveState) (string, error) {
 	}
 
 	return "", errors.New("no supported CAPTCHA link to display")
+}
+
+// DocumentBrowserChallenge содержит только данные, необходимые виджету VK.
+type DocumentBrowserChallenge struct {
+	RedirectURI, RemixID, ContentType string
+	Subcode                           api.ErrorSubtype
+	Until                             time.Time
+}
+
+func (DocumentBrowserChallenge) String() string {
+	return "VK browser challenge (private details omitted)"
+}
+func (DocumentBrowserChallenge) GoString() string {
+	return "VK browser challenge (private details omitted)"
+}
+
+func (state DocumentSaveState) BrowserChallenge() (DocumentBrowserChallenge, error) {
+	link, err := DocumentCaptchaLink(state)
+	if err != nil || state.RedirectURI == "" || link != state.RedirectURI || !validCaptchaRemixID(state.RemixID) ||
+		state.ContentType != "application/json" || captchaSession(link) == "" {
+		return DocumentBrowserChallenge{}, errors.New("no supported VK browser CAPTCHA in saved operation")
+	}
+	if !time.Now().Before(state.ChallengeUntil) {
+		return DocumentBrowserChallenge{}, errors.New("VK browser CAPTCHA has expired")
+	}
+
+	return DocumentBrowserChallenge{RedirectURI: link, RemixID: state.RemixID, ContentType: state.ContentType,
+		Subcode: state.Subcode, Until: state.ChallengeUntil}, nil
+}
+
+func captchaSession(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+
+	return u.Query().Get("session_token")
 }

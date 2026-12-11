@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"mime"
+	"net"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/telegram-vk-migrator/pkg/vk"
+)
+
+var errBrowserCaptchaClosed = errors.New("VK browser CAPTCHA closed without confirmation")
+
+type captchaResult struct {
+	Proof  string `json:"proof"`
+	Closed bool   `json:"closed"`
+}
+
+func runBrowserCaptcha(ctx context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
+	ctx, cancel := context.WithDeadline(ctx, challenge.Until)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", errors.New("could not start local CAPTCHA server")
+	}
+	host := listener.Addr().String()
+	var random [32]byte
+	rand.Read(random[:])
+	key := hex.EncodeToString(random[:])
+	result := make(chan captchaResult, 1)
+	server := &http.Server{Handler: captchaBrowserHandler(ctx, host, key, challenge, result),
+		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second,
+		MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0)}
+	defer server.Close()
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Serve(listener) }()
+
+	fmt.Printf("Откройте в браузере на этой машине: http://%s/%s\n", host, key)
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-stopped:
+		return "", errors.New("local CAPTCHA server stopped")
+	case reply := <-result:
+		// В ответе браузера нет подтверждения, если виджет просто закрыт.
+		if reply.Closed {
+			return "", errBrowserCaptchaClosed
+		}
+
+		return reply.Proof, ctx.Err()
+	}
+}
+
+func captchaBrowserHandler(ctx context.Context, host, key string, challenge vk.DocumentBrowserChallenge,
+	result chan<- captchaResult) http.Handler {
+	base := "/" + key
+	origin := "http://" + host
+	var used atomic.Bool
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Host != host || ctx.Err() != nil || !time.Now().Before(challenge.Until) {
+			http.NotFound(w, r)
+			return
+		}
+
+		switch {
+		case r.URL.Path == base && r.Method == http.MethodGet && !used.Load():
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+key+
+				"' https://static.vk.ru; connect-src 'self' https://*.vk.ru https://*.vk.com; "+
+				"frame-src https://*.vk.ru https://*.vk.com; img-src data: https://*.vk.ru https://*.vk.com; "+
+				"style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			_ = captchaBrowserPage.Execute(w, struct {
+				Key, Callback string
+				Challenge     vk.DocumentBrowserChallenge
+			}{key, base + "/result", challenge})
+		case r.URL.Path == base+"/result" && r.Method == http.MethodPost:
+			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if r.Header.Get("Origin") != origin || mediaType != "application/json" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+			decoder.DisallowUnknownFields()
+			var reply captchaResult
+			if err := decoder.Decode(&reply); err != nil || decoder.Decode(new(any)) != io.EOF ||
+				reply.Closed == (reply.Proof != "") || len(reply.Proof) > 4096 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+
+			if !used.CompareAndSwap(false, true) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+
+			w.WriteHeader(http.StatusNoContent)
+			_ = http.NewResponseController(w).Flush()
+			result <- reply
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+var captchaBrowserPage = template.Must(template.New("vk-captcha").Parse(`<!doctype html>
+<html lang="ru"><meta charset="utf-8"><title>Проверка VK</title>
+<div id="captcha"></div><p id="status" role="status">Загрузка проверки VK…</p>
+<button id="cancel" type="button">Отменить</button>
+<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>
+<script nonce="{{.Key}}">
+window.addEventListener("load", async () => {
+  const status = document.getElementById("status");
+  const cancel = document.getElementById("cancel");
+  const report = async (result) => {
+    const response = await fetch({{.Callback}}, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(result)
+    });
+    if (!response.ok) throw new Error();
+  };
+  cancel.onclick = async () => {
+    try { await report({closed: true}); status.textContent = "Проверка отменена."; }
+    catch { status.textContent = "Проверка уже завершена или недоступна."; }
+  };
+  try {
+    const sdk = await window.vkidCaptcha;
+    const widget = await sdk.checkCaptchaError({
+      responseHeaders: new Headers({"Content-Type": {{.Challenge.ContentType}}}),
+      url: "https://api.vk.com/method/docs.save",
+      responseError: {error_code: 14, error_subcode: {{.Challenge.Subcode}},
+        redirect_uri: {{.Challenge.RedirectURI}}, remixstlid: {{.Challenge.RemixID}}},
+      withWidget: true
+    });
+    const result = await (widget.captchaWidget ?? widget).show({
+      container: document.getElementById("captcha"), view: "popup"
+    });
+    if (typeof result?.success_token !== "string" || !result.success_token) throw new Error();
+    await report({proof: result.success_token});
+    status.textContent = "Проверка пройдена. Результат сохранения появится в терминале.";
+    cancel.disabled = true;
+  } catch {
+    status.textContent = "Проверка закрыта или недоступна.";
+    try { await report({closed: true}); } catch {}
+  }
+});
+</script></html>`))

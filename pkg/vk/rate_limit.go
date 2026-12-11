@@ -25,8 +25,21 @@ func (t rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, errors.New("unexpected VK wall.delete redirect")
 	}
 
-	if err != nil || resp.StatusCode != http.StatusTooManyRequests {
-		return resp, err
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 && documentSaveRequest(req) != nil {
+		resp.Body.Close()
+
+		return nil, errors.New("unexpected VK docs.save redirect")
+	}
+
+	if resp.StatusCode != http.StatusTooManyRequests {
+		if err := readDocumentCaptchaResponse(req, resp); err != nil {
+			return nil, err
+		}
+
+		return resp, nil
 	}
 
 	resp.Body.Close()

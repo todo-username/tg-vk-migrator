@@ -119,8 +119,10 @@ type DocumentCaptchaTarget struct {
 	TGPost, TGMedia, Index                int
 }
 
+type CompleteBrowserCaptcha func(context.Context, vk.DocumentBrowserChallenge) (string, error)
+
 func ManageDocumentCaptcha(ctx context.Context, posts *repository.PostRepository, comments *repository.CommentRepository,
-	client *vk.Client, journal *DocumentJournal, target DocumentCaptchaTarget, action, answer string) (string, error) {
+	client *vk.Client, journal *DocumentJournal, target DocumentCaptchaTarget, action, answer string, complete ...CompleteBrowserCaptcha) (string, error) {
 	if target.Channel == 0 || target.Group <= 0 || target.Post <= 0 || target.VKPost <= 0 || target.Comment <= 0 ||
 		target.TGPost <= 0 || target.TGMedia <= 0 || target.Index < 0 {
 		return "", errors.New("exact channel, group, post, comment and slot identifiers required")
@@ -166,7 +168,24 @@ func ManageDocumentCaptcha(ctx context.Context, posts *repository.PostRepository
 		return vk.DocumentCaptchaLink(state)
 	}
 
-	attachment, err := client.ResumeDocumentSave(ctx, target.Group, state, answer, journal.Writer(repo, target.Group, target.Comment, slot))
+	resume := client.ResumeDocumentSave
+	if action == "resume-web" {
+		if len(complete) != 1 || complete[0] == nil {
+			return "", errors.New("browser CAPTCHA handler is unavailable")
+		}
+		challenge, err := state.BrowserChallenge()
+		if err != nil {
+			return "", err
+		}
+
+		answer, err = complete[0](ctx, challenge)
+		if err != nil {
+			return "", err
+		}
+		resume = client.ResumeBrowserDocumentSave
+	}
+
+	attachment, err := resume(ctx, target.Group, state, answer, journal.Writer(repo, target.Group, target.Comment, slot))
 	if err != nil {
 		return "", err
 	}

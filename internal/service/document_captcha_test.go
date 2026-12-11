@@ -21,7 +21,7 @@ import (
 )
 
 func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
-	for _, outcome := range []string{"success", "browser", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
+	for _, outcome := range []string{"success", "browser", "browser repeat", "browser lost", "browser expired", "expired", "lost", "verify unavailable", "db failure", "verify users.get CAPTCHA", "verify docs.getById CAPTCHA", "legacy"} {
 		t.Run(outcome, func(t *testing.T) {
 			testDocumentCaptcha(t, outcome)
 		})
@@ -31,6 +31,8 @@ func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
 func testDocumentCaptcha(t *testing.T, outcome string) {
 	t.Helper()
 	const slot = "2917:0"
+	const remixID = "18446744073709551615"
+	browser := strings.HasPrefix(outcome, "browser")
 	const file = "private-upload-receipt"
 	const title = "clip.gif"
 	const body = "GIF89a-fixture"
@@ -116,8 +118,22 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 				stored.File != file || r.FormValue("file") != file || r.FormValue("title") != title {
 				t.Fatalf("docs.save crossed boundary without a protected checkpoint: %v %v", err, readErr)
 			}
-			if outcome == "browser" {
-				fmt.Fprint(w, `{"error":{"error_code":14,"error_subcode":123,"captcha_img":"https://vk.ru/images/image_not_supported.png","redirect_uri":"https://id.vk.ru/not_robot_captcha?secret=browser"}}`)
+			if browser {
+				if saves > 1 && (saves != 2 || r.FormValue("success_token") != "fixture-confirmation" ||
+					r.FormValue("remixstlid") != remixID || r.FormValue("captcha_key") != "") {
+					t.Fatal("browser resume changed the original operation or used the wrong proof")
+				}
+				if saves == 1 || outcome == "browser repeat" {
+					fmt.Fprintf(w, `{"error":{"error_code":14,"error_subcode":123,"captcha_img":"https://vk.ru/images/image_not_supported.png","redirect_uri":"https://id.vk.ru/not_robot_captcha?session_token=browser-%d","remixstlid":%s}}`, saves, remixID)
+					return
+				}
+
+				if outcome == "browser lost" {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+
+				fmt.Fprintf(w, `{"response":{"type":"doc","doc":{"owner_id":%d,"id":18}}}`, owner)
 				return
 			}
 			switch saves {
@@ -189,7 +205,7 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		return &telegram.DownloadedFile{Type: "animation", FileName: title, Data: []byte(body)}, nil
 	})
 	var challenge *vk.CaptchaError
-	if !errors.As(err, &challenge) || (outcome != "browser" && challenge.SID != "sid-1") || !errors.Is(err, repository.ErrVKUploadPending) ||
+	if !errors.As(err, &challenge) || (!browser && challenge.SID != "sid-1") || !errors.Is(err, repository.ErrVKUploadPending) ||
 		strings.Contains(fmt.Sprintf("%+v %#v", err, challenge), file) || strings.Contains(err.Error(), "secret=") {
 		t.Fatalf("structured CAPTCHA missing or logs disclose private fields: %v", err)
 	}
@@ -200,18 +216,81 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		return ManageDocumentCaptcha(ctx, repository.NewPostRepository(pool), repository.NewCommentRepository(pool),
 			newClient(), NewDocumentJournal(keyPath), target, action, answer)
 	}
-	if outcome == "browser" {
+	if browser {
 		link, err := manage("show", "")
 		sealed, readErr := repo.ReadDocumentSave(ctx, id, slot)
-		saved, stateErr := NewDocumentJournal(keyPath).read(ctx, repository.NewCommentRepository(open()), 9, id, slot)
-		if err != nil || readErr != nil || stateErr != nil || link != "https://id.vk.ru/not_robot_captcha?secret=browser" ||
-			saved.Subcode != 123 || strings.Contains(sealed, "secret=browser") ||
-			strings.Contains(fmt.Sprintf("%+v %#v", saved, challenge), "secret=browser") {
+		reopened := repository.NewCommentRepository(open())
+		saved, stateErr := NewDocumentJournal(keyPath).read(ctx, reopened, 9, id, slot)
+		if err != nil || readErr != nil || stateErr != nil || link != "https://id.vk.ru/not_robot_captcha?session_token=browser-1" ||
+			saved.Subcode != 123 || saved.RemixID != remixID || strings.Contains(sealed, remixID) ||
+			strings.Contains(fmt.Sprintf("%+v %#v", saved, challenge), "session_token") {
 			t.Fatal("browser challenge missing after restart or exposed outside the protected state")
 		}
 		if _, err := manage("resume", "unsupported-answer"); err == nil || saves != 1 || uploads != 1 {
-			t.Fatal("unsupported browser resume changed the external operation")
+			t.Fatal("classic resume accepted a browser challenge")
 		}
+
+		complete := func(complete CompleteBrowserCaptcha) error {
+			pool := open()
+			_, err := ManageDocumentCaptcha(ctx, repository.NewPostRepository(pool), repository.NewCommentRepository(pool),
+				newClient(), NewDocumentJournal(keyPath), target, "resume-web", "", complete)
+
+			return err
+		}
+		cancelled := errors.New("fixture closed")
+		if err := complete(func(context.Context, vk.DocumentBrowserChallenge) (string, error) {
+			return "", cancelled
+		}); !errors.Is(err, cancelled) || saves != 1 {
+			t.Fatal("closed widget crossed the docs.save boundary")
+		}
+
+		proof := func(_ context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
+			if challenge.RemixID != remixID || challenge.RedirectURI != link {
+				t.Fatal("wrong challenge passed to browser")
+			}
+
+			return "fixture-confirmation", nil
+		}
+		if outcome == "browser expired" {
+			saved.ChallengeUntil = time.Now().Add(-time.Second)
+			if err := journal.Writer(repo, 9, id, slot)(ctx, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := complete(proof); err == nil || saves != 1 {
+				t.Fatal("expired challenge crossed the docs.save boundary")
+			}
+
+			return
+		}
+
+		result := complete(proof)
+		if saves != 2 || uploads != 1 || strings.Contains(fmt.Sprint(result), "fixture-confirmation") {
+			t.Fatal("browser resume replayed upload or exposed proof")
+		}
+		switch outcome {
+		case "browser repeat":
+			replacement, err := manage("show", "")
+			if !errors.Is(result, vk.ErrCaptchaRequired) || err != nil || !strings.HasSuffix(replacement, "browser-2") {
+				t.Fatal("replacement challenge was not stored")
+			}
+		case "browser lost":
+			if result == nil || complete(proof) == nil || saves != 2 {
+				t.Fatal("unknown save outcome was replayed")
+			}
+		default:
+			if result != nil {
+				t.Fatal(result)
+			}
+			for range 2 {
+				if err := svc.migrateComments(ctx, post, 1469, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if creates != 1 || saves != 2 || uploads != 1 {
+				t.Fatal("resumed document or comment was duplicated")
+			}
+		}
+
 		return
 	}
 

@@ -17,7 +17,7 @@ import (
 )
 
 func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.Logger,
-	target service.DocumentCaptchaTarget, action, answer string) (string, error) {
+	target service.DocumentCaptchaTarget, action, answer string, complete service.CompleteBrowserCaptcha) (string, error) {
 	group, ok := cfg.ChannelMappings[target.Channel]
 	if !ok || group != target.Group || group <= 0 {
 		return "", errors.New("requested Telegram → VK pair is not configured")
@@ -30,7 +30,7 @@ func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.L
 	defer db.Close()
 
 	var client *vk.Client
-	if action == "resume" {
+	if action == "resume" || action == "resume-web" {
 		token := cfg.VKAccessToken
 		if cfg.UseVKID() {
 			saved, err := vkid.LoadToken(cfg.VKTokenFile)
@@ -49,5 +49,5 @@ func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.L
 	journal := service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key"))
 
 	return service.ManageDocumentCaptcha(ctx, repository.NewPostRepository(db), repository.NewCommentRepository(db),
-		client, journal, target, action, answer)
+		client, journal, target, action, answer, complete)
 }
