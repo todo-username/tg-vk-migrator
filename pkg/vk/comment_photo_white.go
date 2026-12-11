@@ -62,9 +62,39 @@ func smallWhitePhotoRaster(ctx context.Context, data []byte) *string {
 	return &whiteRaster
 }
 
-// commentPhotoWhiteRasters собирает эталоны для всей части, чтобы исключить неоднозначность совпадения.
-func commentPhotoWhiteRasters(ctx context.Context, receipts map[string]domain.CommentPhotoReceipt, expected []string) map[string]string {
+// trustedCommentPhotoSources сверяет восстановленные байты с квитанцией и переиспользует их между проверками.
+func trustedCommentPhotoSources(ctx context.Context, receipts map[string]domain.CommentPhotoReceipt) func(string) []byte {
 	load, _ := ctx.Value(savedCommentPhotoSourceKey{}).(func(context.Context, string) ([]byte, error))
+	cache := make(map[string][]byte)
+
+	return func(id string) []byte {
+		if ctx.Err() != nil || load == nil || receipts[id].Upload == (domain.PhotoFingerprint{}) {
+			return nil
+		}
+
+		if data, ok := cache[id]; ok {
+			return data
+		}
+
+		cache[id] = nil
+		data, err := load(ctx, id)
+		if err != nil {
+			return nil
+		}
+
+		fingerprint := photoFingerprint(ctx, data, 0, 0)
+		if !fingerprintsMatch([]domain.PhotoFingerprint{receipts[id].Upload}, []domain.PhotoFingerprint{fingerprint}) {
+			return nil
+		}
+
+		cache[id] = data
+
+		return data
+	}
+}
+
+// commentPhotoWhiteRasters собирает эталоны для всей части, чтобы исключить неоднозначность совпадения.
+func commentPhotoWhiteRasters(ctx context.Context, receipts map[string]domain.CommentPhotoReceipt, expected []string, source func(string) []byte) map[string]string {
 	rasters := make(map[string]string)
 
 	for _, attachment := range expected {
@@ -83,13 +113,9 @@ func commentPhotoWhiteRasters(ctx context.Context, receipts map[string]domain.Co
 
 		receipt := receipts[id]
 		white := receipt.WhiteRasterV1
-		if white == nil && load != nil && receipt.Upload != (domain.PhotoFingerprint{}) {
-			data, err := load(ctx, id)
-			if err == nil {
-				fingerprint := photoFingerprint(ctx, data, 0, 0)
-				if fingerprintsMatch([]domain.PhotoFingerprint{receipt.Upload}, []domain.PhotoFingerprint{fingerprint}) {
-					white = smallWhitePhotoRaster(ctx, data)
-				}
+		if white == nil {
+			if data := source(id); data != nil {
+				white = smallWhitePhotoRaster(ctx, data)
 			}
 		}
 

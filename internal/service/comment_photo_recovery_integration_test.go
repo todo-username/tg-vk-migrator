@@ -21,7 +21,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
-func TestSavedSmallStickerCommentVerifiesExactWhiteComposition(t *testing.T) {
+func TestSavedSmallStickerCommentVerifiesExactPhoto(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		width         int
@@ -29,11 +29,17 @@ func TestSavedSmallStickerCommentVerifiesExactWhiteComposition(t *testing.T) {
 		pixel         color.NRGBA
 		badUpload     bool
 		badCopy       bool
+		jpegCopy      bool
+		otherJPEG     bool
 		wantReads     int
 		wantDownloads int
 		want          error
 	}{
 		{name: "exact composition", width: 4, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, wantReads: 1, wantDownloads: 1},
+		{name: "exact JPEG", width: 4, owner: -9, jpegCopy: true, wantReads: 1, wantDownloads: 1},
+		{name: "JPEG same pixels with different bytes", width: 4, owner: -9, jpegCopy: true, otherJPEG: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
+		{name: "JPEG changed upload", width: 4, owner: -9, jpegCopy: true, badUpload: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
+		{name: "JPEG wrong dimensions", width: 5, owner: -9, jpegCopy: true, wantReads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "other image", width: 4, owner: -9, pixel: color.NRGBA{G: 255, A: 255}, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "wrong dimensions", width: 5, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
 		{name: "changed upload", width: 4, owner: -9, pixel: color.NRGBA{R: 255, A: 255}, badUpload: true, wantReads: 1, wantDownloads: 1, want: vk.ErrCommentPhotoUnverified},
@@ -74,6 +80,17 @@ func TestSavedSmallStickerCommentVerifiesExactWhiteComposition(t *testing.T) {
 			var copyData bytes.Buffer
 			if err := png.Encode(&copyData, copyImage); err != nil {
 				t.Fatal(err)
+			}
+			if tc.jpegCopy {
+				// Эталонный JPEG для синтетического WEBP из этого теста, полученный cjpeg 3.1.3.
+				encoded, err := base64.StdEncoding.DecodeString("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAEBAQEBAQEBAQEBAQECAgMCAgICAgQDAwIDBQQFBQUEBAQFBgcGBQUHBgQEBgkGBwgICAgIBQYJCgkICgcICAj/2wBDAQEBAQICAgQCAgQIBQQFCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAACAAQDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAr/xAAaEAACAwEBAAAAAAAAAAAAAAABAgMEBQYA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAb/xAAeEQAABAcAAAAAAAAAAAAAAAAAAQIEBjM1cXOxsv/dAAQAAf/aAAwDAQACEQMRAD8AviwMDC5TCxeW5bFyea5nNqQ5+dnZ9ZK9XPqxIEigghQBI40RVVUUBVUAAADzzzxGEhFi0KCLaq5yL6Mf/9k=")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.otherJPEG {
+					encoded[15] = 73
+				}
+				copyData = *bytes.NewBuffer(encoded)
 			}
 			if tc.badCopy {
 				copyData.Truncate(30)

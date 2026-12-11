@@ -205,7 +205,10 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		}
 	}
 
+	source := trustedCommentPhotoSources(ctx, receipts)
 	var whiteRasters map[string]string
+	var jpegHashes map[string]string
+	var checkedWhite, checkedJPEG bool
 	for i, photo := range photos {
 		renditions := fullSizeRenditions(photo)
 		if len(renditions) == 0 {
@@ -229,11 +232,21 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		if !fingerprintsMatch(references[i], actual) {
 			id := commentAttachmentIdentity(expected[positions[i]])
 			if small && len(actual) > 0 && ctx.Err() == nil {
-				if whiteRasters == nil {
-					whiteRasters = commentPhotoWhiteRasters(ctx, receipts, expected)
+				if !checkedWhite {
+					whiteRasters = commentPhotoWhiteRasters(ctx, receipts, expected, source)
+					checkedWhite = true
 				}
 
 				if exactWhiteCopy(whiteRasters, receipts, id, actual) {
+					continue
+				}
+
+				if !checkedJPEG {
+					jpegHashes = commentPhotoJPEGHashes(ctx, receipts, expected, source)
+					checkedJPEG = true
+				}
+
+				if exactCommentJPEGCopy(jpegHashes, whiteRasters, refs, uploads, i, id, actual) {
 					continue
 				}
 			}

@@ -51,7 +51,7 @@ func TestCommentPhotoWhiteRastersRespectCancellation(t *testing.T) {
 		return nil, ctx.Err()
 	})
 
-	result := commentPhotoWhiteRasters(ctx, receipts, []string{"photo7_17", "photo7_18"})
+	result := commentPhotoWhiteRasters(ctx, receipts, []string{"photo7_17", "photo7_18"}, trustedCommentPhotoSources(ctx, receipts))
 
 	if result != nil || loads != 0 {
 		t.Fatalf("cancelled verification: result=%v, source reads=%d", result, loads)
