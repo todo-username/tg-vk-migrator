@@ -1,0 +1,236 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
+)
+
+type historicalLinkFixtureVK struct {
+	MockVKClient
+	text        map[[3]int64]string
+	reads       int
+	edits       int
+	unavailable bool
+	loseReply   bool
+}
+
+func (v *historicalLinkFixtureVK) ReadPublishedLinkText(_ context.Context, groupID, postID, commentID int64) (string, error) {
+	v.reads++
+	text, ok := v.text[[3]int64{groupID, postID, commentID}]
+	if !ok {
+		return "", errors.New("unknown fixture publication")
+	}
+
+	return text, nil
+}
+
+func (v *historicalLinkFixtureVK) CheckWallPost(_ context.Context, groupID, postID int64) error {
+	if v.unavailable || groupID != 9 || postID != 279 {
+		return errors.New("VK target unavailable")
+	}
+
+	return nil
+}
+
+func (v *historicalLinkFixtureVK) RepairPublishedText(_ context.Context, groupID, postID, commentID int64, previous, desired, expectedState string, _ bool, apply bool) (string, bool, error) {
+	id := [3]int64{groupID, postID, commentID}
+	current, ok := v.text[id]
+	state := fmt.Sprintf("%v/state", id)
+	if !ok || (apply && expectedState != state) || (current != previous && current != desired) {
+		return "", false, errors.New("fixture state mismatch")
+	}
+
+	if current == desired {
+		return state, false, nil
+	}
+
+	if apply {
+		v.edits++
+		v.text[id] = desired
+		if v.loseReply {
+			v.loseReply = false
+
+			return "", false, errors.New("VK response lost")
+		}
+	}
+
+	return state, true, nil
+}
+
+func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
+	openDB := openIsolatedAuditDB(t)
+	db := openDB()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	pair := domain.ChannelMapping{TelegramChannelID: 123, VKGroupID: 9}
+	other := domain.ChannelMapping{TelegramChannelID: 456, VKGroupID: 10}
+	const tgURL = "https://t.me/todo_channelname/757?single"
+	const vkURL = "https://vk.ru/wall-9_279"
+	const label = "Ответ на элемент №10 альбома публикации: "
+	posts := repository.NewPostRepository(db)
+	post := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 1, GroupedID: 1,
+		Text: "Исходная " + tgURL, Status: domain.StatusCompleted, CreatedAt: time.Unix(1, 0)}
+	if err := posts.CreateWithMedia(ctx, post, []*domain.Media{{TelegramFileID: "123:757", TelegramMessageID: 757,
+		TelegramFileType: domain.MediaTypePhoto, Status: domain.StatusCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := posts.MarkCompleted(ctx, post.ID, 279); err != nil {
+		t.Fatal(err)
+	}
+	correct := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 3,
+		Text: tgURL, Status: domain.StatusCompleted, CreatedAt: time.Unix(3, 0)}
+	if err := posts.CreateWithMedia(ctx, correct, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := posts.MarkCompleted(ctx, correct.ID, 300); err != nil {
+		t.Fatal(err)
+	}
+	blocker := &domain.Post{TelegramChannelID: 456, VKGroupID: 10, TelegramMessageID: 1, Text: tgURL,
+		Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
+	if err := posts.CreateWithMedia(ctx, blocker, nil); err != nil {
+		t.Fatal(err)
+	}
+	comments := repository.NewCommentRepository(db)
+	comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 2, ReplyContext: label + tgURL,
+		Status: domain.StatusPending, CreatedAt: time.Unix(2, 0)}
+	if err := comments.Create(ctx, comment); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := comments.GetAllByPostID(ctx, post.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("fixture comment: rows=%v error=%v", rows, err)
+	}
+	if err := comments.MarkCompleted(ctx, rows[0].ID, 280, nil, []int64{280, 281}); err != nil {
+		t.Fatal(err)
+	}
+	postKey, commentKey := [3]int64{9, 279, 0}, [3]int64{9, 279, 280}
+	client := &historicalLinkFixtureVK{text: map[[3]int64]string{
+		postKey:     "После ручной правки " + tgURL + ". Внешняя https://t.me/elsewhere/5",
+		commentKey:  "Подпись\n\n" + label + tgURL,
+		{9, 300, 0}: vkURL,
+	}}
+	aliasChannel := int64(123)
+	tg := &MockTGClient{ChannelHasUsernameFunc: func(id int64, username string) bool {
+		return id == aliasChannel && username == "todo_channelname"
+	}}
+	cfg := &config.Config{ChannelMappings: map[int64]int64{123: 9, 456: 10}, VKRepairHistoricalLinks: true, VKRepairHistoricalLinksDryRun: true}
+	newService := func() *MigrationService {
+		pool := openDB()
+		svc := &MigrationService{tgClient: tg, vkClient: client, postRepo: repository.NewPostRepository(pool),
+			commentRepo: repository.NewCommentRepository(pool), cfg: cfg, log: nopLogger{}}
+		svc.historicalLinks.setIdle(pair.TelegramChannelID, true)
+		svc.historicalLinks.setIdle(other.TelegramChannelID, true)
+		return svc
+	}
+	svc := newService()
+	unblock := func() {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `UPDATE historical_link_repairs SET next_attempt_at = NOW()
+			WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND state = 'waiting'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(svc *MigrationService) error { return svc.SyncPostLinks(ctx, pair) }
+
+	if err := run(svc); err != nil || client.reads != 0 || client.edits != 0 {
+		t.Fatalf("other pair has an active queue: reads=%d edits=%d error=%v", client.reads, client.edits, err)
+	}
+	if err := posts.MarkCompleted(ctx, blocker.ID, 279); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 4 {
+		if err := run(svc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.reads != 3 || client.edits != 0 {
+		t.Fatalf("dry-run reads=%d edits=%d", client.reads, client.edits)
+	}
+
+	cfg.VKRepairHistoricalLinksDryRun = false
+	client.unavailable = true
+	if err := run(svc); err == nil || client.edits != 0 {
+		t.Fatalf("unavailable target: edits=%d error=%v", client.edits, err)
+	}
+	unblock()
+	client.unavailable = false
+	client.loseReply = true
+	if err := run(svc); err == nil || client.edits != 1 {
+		t.Fatalf("lost response: edits=%d error=%v", client.edits, err)
+	}
+	var plan []byte
+	if err := db.QueryRowContext(ctx, `SELECT plan FROM historical_link_repairs
+		WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND vk_comment_id = 0 AND state = 'waiting'`).Scan(&plan); err != nil || len(plan) == 0 {
+		t.Fatalf("lost response did not preserve the plan: %v", err)
+	}
+
+	unblock()
+	aliasChannel = 456
+	restarted := newService()
+	for range 4 {
+		if err := run(restarted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.edits != 2 || client.text[postKey] != "После ручной правки "+vkURL+". Внешняя https://t.me/elsewhere/5" ||
+		client.text[commentKey] != "Подпись\n\n"+label+vkURL {
+		t.Fatalf("unexpected repaired records: edits=%d text=%v", client.edits, client.text)
+	}
+
+	var unchanged string
+	err = db.QueryRowContext(ctx, `SELECT state FROM historical_link_repairs WHERE telegram_channel_id = 123
+		AND vk_group_id = 9 AND vk_post_id = 300 AND vk_comment_id = 0`).Scan(&unchanged)
+	if err != nil || unchanged != "unchanged" {
+		t.Fatalf("already correct link: state=%q error=%v", unchanged, err)
+	}
+
+	fresh := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 5,
+		Text: tgURL, Status: domain.StatusCompleted, CreatedAt: time.Unix(5, 0)}
+	if err := posts.CreateWithMedia(ctx, fresh, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := posts.MarkCompleted(ctx, fresh.ID, 301); err != nil {
+		t.Fatal(err)
+	}
+	reads := client.reads
+	if err := run(newService()); err != nil || client.reads != reads || client.edits != 2 {
+		t.Fatalf("completed records checked again: reads=%d edits=%d error=%v", client.reads, client.edits, err)
+	}
+	if err := posts.StartHistoricalLinkSweep(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := posts.NextHistoricalLinkCandidate(ctx, other, false)
+	if err != nil || candidate == nil || !strings.Contains(candidate.Text, tgURL) {
+		t.Fatalf("progress crossed pairs: candidate=%+v error=%v", candidate, err)
+	}
+}
+
+func TestHistoricalLinkGateCancelsRepairWhenMigrationResumes(t *testing.T) {
+	ctx := t.Context()
+	gate := &historicalLinkGate{}
+	mappings := map[int64]int64{123: 9, 456: 10}
+	gate.setIdle(123, true)
+	gate.setIdle(456, true)
+	runCtx, done := gate.start(ctx, mappings)
+	if done == nil {
+		t.Fatal("repair did not start while all pairs were idle")
+	}
+	defer done()
+
+	gate.setIdle(456, false)
+
+	if !errors.Is(runCtx.Err(), context.Canceled) {
+		t.Fatal("repair was not cancelled when migration resumed")
+	}
+}

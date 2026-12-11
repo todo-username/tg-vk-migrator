@@ -122,15 +122,16 @@ type mediaRepository interface {
 }
 
 type MigrationService struct {
-	tgClient    TelegramDownloader
-	vkClient    VKClient
-	postRepo    *repository.PostRepository
-	mediaRepo   mediaRepository
-	commentRepo commentRepository
-	storyRepo   storyRepository
-	avatarRepo  avatarRepository
-	cfg         *config.Config
-	log         logger.Logger
+	historicalLinks historicalLinkGate
+	tgClient        TelegramDownloader
+	vkClient        VKClient
+	postRepo        *repository.PostRepository
+	mediaRepo       mediaRepository
+	commentRepo     commentRepository
+	storyRepo       storyRepository
+	avatarRepo      avatarRepository
+	cfg             *config.Config
+	log             logger.Logger
 }
 
 type TelegramDownloader interface {
@@ -194,6 +195,10 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 
 	// Пока первый пост заблокирован, откладываем чтение истории до окончания паузы или устранения подтверждённого отказа.
 	head, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+	if s.cfg.VKRepairHistoricalLinks && (head != nil || err != nil) {
+		s.historicalLinks.setIdle(mapping.TelegramChannelID, false)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -219,6 +224,10 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 	}
 
 	if err := s.fetchAndStorePosts(ctx, mapping); err != nil {
+		if s.cfg.VKRepairHistoricalLinks {
+			s.historicalLinks.setIdle(mapping.TelegramChannelID, false)
+		}
+
 		return fmt.Errorf("failed to fetch posts: %w", err)
 	}
 
@@ -240,8 +249,16 @@ func (s *MigrationService) MigrateChannel(ctx context.Context, mapping domain.Ch
 
 	for i := 0; i < s.cfg.BatchSize; i++ {
 		post, err := s.postRepo.GetNextPost(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
-		if err != nil || post == nil {
+		if err != nil {
 			return err
+		}
+
+		if post == nil {
+			if s.cfg.VKRepairHistoricalLinks {
+				s.historicalLinks.setIdle(mapping.TelegramChannelID, true)
+			}
+
+			return nil
 		}
 
 		if post.Status == domain.StatusProcessing {
@@ -289,6 +306,10 @@ func (s *MigrationService) fetchAndStorePosts(ctx context.Context, mapping domai
 	}
 
 	if len(messages) > 0 {
+		if s.cfg != nil && s.cfg.VKRepairHistoricalLinks {
+			s.historicalLinks.setIdle(mapping.TelegramChannelID, false)
+		}
+
 		s.log.Info("Fetched new messages from Telegram",
 			"telegram_channel_id", mapping.TelegramChannelID,
 			"vk_group_id", mapping.VKGroupID,

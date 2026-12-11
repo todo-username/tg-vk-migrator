@@ -27,6 +27,9 @@ type Config struct {
 	VKAutoWallCleanup bool
 	VKAutoWallPair    string
 
+	VKRepairHistoricalLinks       bool
+	VKRepairHistoricalLinksDryRun bool
+
 	BatchSize         int
 	RetryMaxAttempts  int
 	RetryInitialDelay int // секунды
@@ -45,6 +48,8 @@ func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	autoWallCleanup, _ := strconv.ParseBool(os.Getenv("VK_AUTO_WALL_CLEANUP"))
+	historicalLinkMode := os.Getenv("VK_REPAIR_HISTORICAL_LINKS")
+	repairHistoricalLinks, _ := strconv.ParseBool(historicalLinkMode)
 	cfg := &Config{
 		TelegramSessionFile: os.Getenv("TELEGRAM_SESSION_FILE"),
 		TelegramAPIID:       getEnvAsInt("TELEGRAM_API_ID", 0),
@@ -60,6 +65,9 @@ func Load() (*Config, error) {
 		RetryMaxAttempts:    getEnvAsInt("RETRY_MAX_ATTEMPTS", 5),
 		RetryInitialDelay:   getEnvAsInt("RETRY_INITIAL_DELAY", 1),
 		MaxFileSizeMB:       getEnvAsInt("MAX_FILE_SIZE_MB", 512),
+
+		VKRepairHistoricalLinks:       repairHistoricalLinks || historicalLinkMode == "dry-run",
+		VKRepairHistoricalLinksDryRun: historicalLinkMode == "dry-run",
 	}
 
 	if cfg.TelegramAPIID == 0 || cfg.TelegramAPIHash == "" {

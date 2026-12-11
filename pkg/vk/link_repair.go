@@ -9,6 +9,8 @@ import (
 	"slices"
 )
 
+var ErrLinkRepairConflict = errors.New("VK publication conflicts with the expected link repair state")
+
 type linkRepairSnapshot struct {
 	text        string
 	attachments []string
@@ -23,18 +25,26 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 	if err != nil {
 		return "", false, err
 	}
+
 	state := before.state(groupID, postID, commentID, previous, desired, carousel)
 	if (apply || expectedState != "") && expectedState != state {
-		return "", false, errors.New("VK attachments or reply differ from the approved dry-run")
+		return "", false, fmt.Errorf("%w: attachments or reply differ from the approved dry-run", ErrLinkRepairConflict)
 	}
+
 	if before.text == desired {
 		return state, false, nil
 	}
+
 	if before.text != previous {
-		return "", false, errors.New("current VK text differs from expected text")
+		return "", false, fmt.Errorf("%w: current VK text differs from expected text", ErrLinkRepairConflict)
 	}
+
 	if !apply {
 		return state, true, nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "", false, err
 	}
 
 	if commentID == 0 {
@@ -42,6 +52,7 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 	} else {
 		err = c.EditComment(ctx, groupID, commentID, desired, before.attachments...)
 	}
+
 	if err != nil {
 		return "", false, err
 	}
@@ -50,11 +61,33 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 	if err != nil {
 		return "", false, err
 	}
+
 	if after.text != desired || before.reply != after.reply || before.replyOwner != after.replyOwner ||
 		!slices.Equal(before.parents, after.parents) || !slices.Equal(before.attachments, after.attachments) {
 		return "", false, errors.New("VK did not confirm the requested text with unchanged attachments and reply")
 	}
+
 	return state, true, nil
+}
+
+// ReadPublishedLinkText читает текст существующей записи с проверкой её назначения.
+func (c *Client) ReadPublishedLinkText(ctx context.Context, groupID, postID, commentID int64) (string, error) {
+	if commentID > 0 {
+		item, err := c.readComment(ctx, groupID, postID, commentID)
+
+		return item.Text, err
+	}
+
+	item, err := c.ReadAutoWallPost(ctx, groupID, postID)
+	if err != nil {
+		return "", err
+	}
+
+	if item == nil {
+		return "", errors.New("VK post is missing")
+	}
+
+	return item.Text, nil
 }
 
 func (snapshot linkRepairSnapshot) state(groupID, postID, commentID int64, previous, desired string, carousel bool) string {
@@ -117,7 +150,7 @@ func (c *Client) readLinkRepairSnapshot(ctx context.Context, groupID, postID, co
 			identity = attachment.Poll.ToAttachment()
 		case "link":
 			if attachment.Link.URL == "" {
-				return linkRepairSnapshot{}, errors.New("VK returned an empty link attachment")
+				return linkRepairSnapshot{}, fmt.Errorf("%w: VK returned an empty link attachment", ErrLinkRepairConflict)
 			}
 			snapshot.attachments = append(snapshot.attachments, attachment.Link.URL)
 			continue
@@ -135,7 +168,7 @@ var repairAttachmentID = regexp.MustCompile(`^(photo|video|doc|audio|poll)-?[1-9
 
 func repairAttachmentRef(identity, key string) (string, error) {
 	if !repairAttachmentID.MatchString(identity) {
-		return "", errors.New("unsupported or incomplete VK attachment")
+		return "", fmt.Errorf("%w: unsupported or incomplete VK attachment", ErrLinkRepairConflict)
 	}
 	if key != "" {
 		return identity + "_" + key, nil

@@ -156,12 +156,25 @@ func RunMigrations(db *sql.DB) error {
 			PRIMARY KEY (telegram_channel_id, vk_group_id)
 		)`,
 		`ALTER TABLE post_import_pairs ADD COLUMN IF NOT EXISTS text_format_version INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE post_import_pairs ADD COLUMN IF NOT EXISTS historical_link_post_cutoff BIGINT`,
+		`ALTER TABLE post_import_pairs ADD COLUMN IF NOT EXISTS historical_link_comment_cutoff BIGINT`,
 		`CREATE TABLE IF NOT EXISTS post_link_edits (
 			post_id BIGINT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
 			vk_comment_id BIGINT NOT NULL,
 			payload JSONB NOT NULL,
 			next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			PRIMARY KEY (post_id, vk_comment_id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS historical_link_repairs (
+			version INTEGER NOT NULL,
+			telegram_channel_id BIGINT NOT NULL,
+			vk_group_id BIGINT NOT NULL,
+			vk_post_id BIGINT NOT NULL,
+			vk_comment_id BIGINT NOT NULL,
+			state TEXT NOT NULL,
+			plan JSONB,
+			next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS stories (
 			telegram_channel_id BIGINT NOT NULL,

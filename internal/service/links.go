@@ -241,6 +241,10 @@ func (s *MigrationService) SyncPostLinks(ctx context.Context, mapping domain.Cha
 		result = errors.Join(result, s.syncLinkEdit(ctx, mapping, edit))
 	}
 
+	if s.cfg != nil && s.cfg.VKRepairHistoricalLinks {
+		result = errors.Join(result, s.repairHistoricalLinks(ctx, mapping))
+	}
+
 	return result
 }
 

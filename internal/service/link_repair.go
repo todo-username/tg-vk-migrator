@@ -68,27 +68,56 @@ func RepairPublishedLink(ctx context.Context, posts *repository.PostRepository, 
 		return "", "", false, errors.New("expected text does not contain the exact Telegram URL")
 	}
 
-	postID, _, err := posts.LinkRepairRecord(ctx, mapping, request.PostID, request.CommentID)
+	state, changed, err = repairLinkPlan(ctx, posts, comments, client, mapping, request.PostID, request.CommentID,
+		linkRepairPlan{Previous: request.ExpectedText, Desired: desired, State: request.ExpectedVKState,
+			Targets: []linkRepairTarget{{GroupID: mapping.VKGroupID, PostID: targetID}}}, apply)
+
+	return desired, state, changed, err
+}
+
+type linkRepairTarget struct {
+	GroupID int64
+	PostID  int64
+}
+
+type linkRepairPlan struct {
+	Previous string
+	Desired  string
+	State    string
+	Targets  []linkRepairTarget
+}
+
+func repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comments commentRepository, client linkRepairVK,
+	mapping domain.ChannelMapping, vkPostID, vkCommentID int64, plan linkRepairPlan, apply bool) (string, bool, error) {
+	postID, _, err := posts.LinkRepairRecord(ctx, mapping, vkPostID, vkCommentID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", false, errors.New("VK record is outside the pair, incomplete or has a pending edit")
+		return "", false, errors.New("VK record is outside the pair, incomplete or has a pending edit")
 	}
+
 	if err != nil {
-		return "", "", false, err
+		return "", false, err
 	}
 
 	_, unlock, err := comments.LockPost(ctx, postID)
 	if err != nil {
-		return "", "", false, err
+		return "", false, err
 	}
 	defer unlock()
-	lockedID, carousel, err := posts.LinkRepairRecord(ctx, mapping, request.PostID, request.CommentID)
+
+	lockedID, carousel, err := posts.LinkRepairRecord(ctx, mapping, vkPostID, vkCommentID)
 	if err != nil || lockedID != postID {
-		return "", "", false, errors.Join(errors.New("VK record changed while starting repair"), err)
+		return "", false, errors.Join(errors.New("VK record changed while starting repair"), err)
 	}
 
-	if err := client.CheckWallPost(ctx, mapping.VKGroupID, targetID); err != nil {
-		return "", "", false, fmt.Errorf("verify target of Telegram URL: %w", err)
+	for _, target := range plan.Targets {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+
+		if err := client.CheckWallPost(ctx, target.GroupID, target.PostID); err != nil {
+			return "", false, fmt.Errorf("verify target of Telegram URL: %w", err)
+		}
 	}
-	state, changed, err = client.RepairPublishedText(ctx, mapping.VKGroupID, request.PostID, request.CommentID, request.ExpectedText, desired, request.ExpectedVKState, carousel, apply)
-	return desired, state, changed, err
+
+	return client.RepairPublishedText(ctx, mapping.VKGroupID, vkPostID, vkCommentID, plan.Previous, plan.Desired, plan.State, carousel, apply)
 }
