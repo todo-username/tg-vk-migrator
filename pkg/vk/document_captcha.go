@@ -200,18 +200,31 @@ func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state Do
 		return "", errors.New("document result is unresolved; reconcile before another upload")
 	}
 
-	ref := fmt.Sprintf("%d_%d", state.Owner, state.ID)
 	if int64(state.Owner) != -groupID {
 		users, err := c.api.UsersGet(api.Params{}.WithContext(ctx))
 		if err != nil || len(users) != 1 || users[0].ID != state.Owner {
 			return "", errors.New("VK document owner could not be verified")
 		}
 	}
+	return c.verifyDocumentBytes(ctx, state, false)
+}
 
+// VerifyExistingGIF проверяет готовый документ, не выполняя сохранение или публикацию.
+func (c *Client) VerifyExistingGIF(ctx context.Context, state DocumentSaveState) (string, error) {
+	return c.verifyDocumentBytes(ctx, state, true)
+}
+
+func (c *Client) verifyDocumentBytes(ctx context.Context, state DocumentSaveState, gif bool) (string, error) {
+	ref := fmt.Sprintf("%d_%d", state.Owner, state.ID)
 	docs, err := c.api.DocsGetByID(api.Params{"docs": ref}.WithContext(ctx))
 	if err != nil || len(docs) != 1 || docs[0].ID != state.ID || docs[0].OwnerID != state.Owner ||
 		docs[0].Title != state.Title || docs[0].Size != state.Size || !safeVKChallenge(docs[0].URL) {
 		return "", errors.New("VK document metadata could not be verified")
+	}
+
+	if gif && (!strings.EqualFold(docs[0].Ext, "gif") || docs[0].Type != 3 ||
+		(docs[0].AccessKey != "" && !documentAccessKey.MatchString(docs[0].AccessKey))) {
+		return "", errors.New("VK did not confirm a valid GIF document")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, docs[0].URL, nil)
@@ -236,6 +249,10 @@ func (c *Client) resumeDocumentSave(ctx context.Context, groupID int64, state Do
 	n, err := io.Copy(hash, io.LimitReader(response.Body, int64(state.Size)+1))
 	if err != nil || response.StatusCode != http.StatusOK || n != int64(state.Size) || fmt.Sprintf("%x", hash.Sum(nil)) != state.Hash {
 		return "", errors.New("VK document bytes do not match uploaded bytes")
+	}
+
+	if gif && docs[0].AccessKey != "" {
+		ref += "_" + docs[0].AccessKey
 	}
 
 	return "doc" + ref, nil

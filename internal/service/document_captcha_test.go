@@ -18,6 +18,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 	"github.com/telegram-vk-migrator/pkg/vk"
+	"github.com/telegram-vk-migrator/pkg/vkid"
 )
 
 func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
@@ -28,10 +29,18 @@ func TestDocumentCaptchaPersistsAndResumesWithoutMultipart(t *testing.T) {
 	}
 }
 
+func TestAdoptDocumentGIF(t *testing.T) {
+	for _, outcome := range []string{"success", "wrong owner", "wrong hash", "wrong slot", "wrong account",
+		"wrong application", "rejected identity", "sent", "publication pending"} {
+		t.Run(outcome, func(t *testing.T) { testDocumentCaptcha(t, "adopt "+outcome) })
+	}
+}
+
 func testDocumentCaptcha(t *testing.T, outcome string) {
 	t.Helper()
 	const slot = "2917:0"
 	const remixID = "18446744073709551615"
+	adopt := strings.HasPrefix(outcome, "adopt ")
 	refresh := strings.HasPrefix(outcome, "refresh")
 	browser := refresh || strings.HasPrefix(outcome, "browser")
 	const file = "private-upload-receipt"
@@ -205,8 +214,16 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
-			fmt.Fprintf(w, `{"response":[{"owner_id":%d,"id":18,"title":%q,"size":%d,"url":"https://photo.userapi.com/doc"}]}`, owner, title, len(body))
+			documentOwner := owner
+			if outcome == "adopt wrong owner" {
+				documentOwner--
+			}
+			fmt.Fprintf(w, `{"response":[{"owner_id":%d,"id":18,"title":%q,"size":%d,"type":3,"ext":"gif","url":"https://photo.userapi.com/doc"}]}`, documentOwner, title, len(body))
 		case "/doc":
+			if outcome == "adopt wrong hash" {
+				fmt.Fprint(w, strings.Repeat("x", len(body)))
+				return
+			}
 			fmt.Fprint(w, body)
 		case "/method/wall.createComment":
 			creates++
@@ -244,6 +261,83 @@ func testDocumentCaptcha(t *testing.T, outcome string) {
 		return ManageDocumentCaptcha(ctx, repository.NewPostRepository(pool), repository.NewCommentRepository(pool),
 			newClient(), NewDocumentJournal(keyPath), target, action, answer)
 	}
+	if adopt {
+		original := &vkid.Token{AccessToken: "private-token", UserID: 42, ClientID: "123"}
+		active := &vkid.Token{AccessToken: "new-token", UserID: 42, ClientID: "123"}
+		switch outcome {
+		case "adopt wrong slot":
+			target.Index++
+		case "adopt wrong account":
+			active.UserID++
+		case "adopt wrong application":
+			active.ClientID = "999"
+		case "adopt sent":
+			state, err := journal.read(ctx, repo, 9, id, slot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Stage = "sent"
+			if err := journal.Writer(repo, 9, id, slot)(ctx, state); err != nil {
+				t.Fatal(err)
+			}
+		case "adopt publication pending":
+			if err := repo.BeginCommentPublication(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		readUploads := func() string {
+			t.Helper()
+			var snapshot string
+			if err := db.QueryRowContext(ctx, `SELECT vk_media_uploads::text FROM comments WHERE id = $1`, id).Scan(&snapshot); err != nil {
+				t.Fatal(err)
+			}
+			return snapshot
+		}
+		before := readUploads()
+		adoptDocument := func() error {
+			return AdoptDocumentGIF(ctx, repository.NewCommentRepository(open()), NewDocumentJournal(keyPath),
+				target, -9, 18, original, active, func(context.Context, *vkid.Token) error {
+					if outcome == "adopt rejected identity" {
+						return errors.New("fixture: different authenticated account")
+					}
+					return nil
+				}, newClient().VerifyExistingGIF)
+		}
+
+		err := adoptDocument()
+		if saves != 1 || uploads != 1 || creates != 0 {
+			t.Fatal("adoption repeated upload or published a comment")
+		}
+		if outcome != "adopt success" {
+			if err == nil || readUploads() != before {
+				t.Fatal("invalid adoption updated the slot")
+			}
+			return
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := readUploads()
+		if !strings.Contains(after, "docs_save:"+slot) || !strings.Contains(after, "docs_adopted:"+slot) ||
+			!strings.Contains(after, "doc-9_18") {
+			t.Fatal("adoption did not preserve the evidence and attach the document")
+		}
+		if err := adoptDocument(); err != nil || readUploads() != after {
+			t.Fatalf("adoption was not idempotent: %v", err)
+		}
+		for range 2 {
+			if err := svc.migrateComments(ctx, post, 1469, false, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if saves != 1 || uploads != 1 || creates != 1 {
+			t.Fatal("normal migration did not reuse the adopted document exactly once")
+		}
+		return
+	}
+
 	if refresh {
 		result, err := manage("status", "")
 		if err != nil || result != "stage=captcha refresh_used=false browser_ready=true" || saves != 1 {
