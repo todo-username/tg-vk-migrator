@@ -2202,7 +2202,7 @@ func TestCommentHeaderPrefersUsernamesForAuthorAndReply(t *testing.T) {
 
 	got := commentHeader(author, parent)
 
-	if got != "Timur Tukaev (@tym83) → Max (@max)" {
+	if got != "Timur Tukaev (tym83) → Max (@max)" {
 		t.Fatalf("header = %q", got)
 	}
 }

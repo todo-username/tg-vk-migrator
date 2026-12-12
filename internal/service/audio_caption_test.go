@@ -113,14 +113,14 @@ func TestMigrateAudioCommentCaptionsPreserveAuthorsAndReplies(t *testing.T) {
 	want := []commentCall{
 		{reply: 0, text: "", media: "video-9_10"},
 		{reply: 0, text: "", media: "video-9_11"},
-		{reply: 0, text: "Alex (@alex)", media: "video-9_12"},
-		{reply: 502, text: "Alex (@alex) → Channel", media: "video-9_13"},
+		{reply: 0, text: "Alex (alex)", media: "video-9_12"},
+		{reply: 502, text: "Alex (alex) → Channel", media: "video-9_13"},
 		{reply: 504, text: "→ Alex (@alex)", media: "video-9_14"},
-		{reply: 501, text: "Alex (@alex) → Channel", media: "video-9_15"},
-		{reply: 0, text: "Alex (@alex)\n" + audioCaption + "\n\nVideo caption", media: "video-9_16,video-9_17"},
+		{reply: 501, text: "Alex (alex) → Channel", media: "video-9_15"},
+		{reply: 0, text: "Alex (alex)\n" + audioCaption + "\n\nVideo caption", media: "video-9_16,video-9_17"},
 		{reply: 0, text: audioCaption},
-		{reply: 0, text: "Alex (@alex)", media: "video-9_19,video-9_20"},
-		{reply: 0, text: "Alex (@alex)", media: "video-9_21"},
+		{reply: 0, text: "Alex (alex)", media: "video-9_19,video-9_20"},
+		{reply: 0, text: "Alex (alex)", media: "video-9_21"},
 	}
 	for i := range got {
 		got[i].guid = ""
@@ -157,7 +157,7 @@ func TestMigratePreviouslyImportedAudioCommentKeepsCaptionPolicyOnRetry(t *testi
 	client := &MockVKClient{
 		CreateCommentFunc: func(_ context.Context, _, _, _ int64, text, _ string, attachments ...string) (int64, error) {
 			writes++
-			if text != "Alex (@alex)" || !slices.Equal(attachments, []string{"video-9_42_key"}) || legacy.TelegramAudioOnly == nil {
+			if text != "Alex (alex)" || !slices.Equal(attachments, []string{"video-9_42_key"}) || legacy.TelegramAudioOnly == nil {
 				t.Fatalf("comment text=%q attachments=%v classification=%v", text, attachments, legacy.TelegramAudioOnly)
 			}
 			return 402, nil

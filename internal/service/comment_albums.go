@@ -233,7 +233,7 @@ func (s *MigrationService) legacyCommentAudioOnly(ctx context.Context, channelID
 }
 
 func commentHeader(author, parent telegram.Comment) string {
-	name := commentAuthorName(author.Author)
+	name := withoutCommentAuthorMention(commentAuthorName(author.Author))
 	if parent.MessageID == 0 {
 		return name
 	}
@@ -255,6 +255,23 @@ func commentHeader(author, parent telegram.Comment) string {
 
 var legacyCommentNumericID = regexp.MustCompile(` \(@id[0-9]+\)?$`)
 var legacyCommentDoubleID = regexp.MustCompile(` \(@id[0-9]+(\) \(@([A-Za-z0-9_]+)\)| \(@([A-Za-z0-9_]+)\)\))$`)
+
+var commentAuthorMention = regexp.MustCompile(` \(@([A-Za-z0-9_]+)\)$`)
+
+// withoutCommentAuthorMention меняет только суффикс автора в служебной подписи.
+func withoutCommentAuthorMention(header string) string {
+	if strings.ContainsAny(header, "\r\n") || strings.HasPrefix(header, "→ ") || strings.Count(header, " → ") > 1 {
+		return header
+	}
+
+	author, target, reply := strings.Cut(header, " → ")
+	author = commentAuthorMention.ReplaceAllString(author, " ($1)")
+	if reply {
+		return author + " → " + target
+	}
+
+	return author
+}
 
 func withoutLegacyCommentDoubleID(name string) string {
 	return legacyCommentDoubleID.ReplaceAllString(name, " (@${2}${3})")

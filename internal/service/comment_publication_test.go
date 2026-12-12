@@ -381,8 +381,8 @@ func TestMigrateVideoAlbumsPublishesReadyPrefixAndResumes(t *testing.T) {
 	}
 	post := &domain.Post{ID: 14, VKGroupID: 9}
 	want := []commentCall{
-		{0, "Ivan (@ivan)\nfirst", "video-9_1,video-9_2", "4a81e89f2f94c612e5fc35cb_0"},
-		{0, "Ivan (@ivan)", "video-9_3", "4a81e89f2f94c612e5fc35cb_1"},
+		{0, "Ivan (ivan)\nfirst", "video-9_1,video-9_2", "4a81e89f2f94c612e5fc35cb_0"},
+		{0, "Ivan (ivan)", "video-9_3", "4a81e89f2f94c612e5fc35cb_1"},
 		{502, "→ Ivan (@ivan)\nsecond", "video-9_4_fixture_key,video-9_5", "f28059e71e9adf54c145dbe3_0"},
 		{502, "→ Ivan (@ivan)", "video-9_6,video-9_7", "f28059e71e9adf54c145dbe3_1"},
 		{502, "→ Ivan (@ivan)", "video-9_8", "f28059e71e9adf54c145dbe3_2"},

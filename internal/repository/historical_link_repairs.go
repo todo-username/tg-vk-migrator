@@ -14,6 +14,7 @@ const (
 	historicalHeaderRepairVersion     = 2
 	historicalAuthorRepairVersion     = 3
 	historicalPublicLinkRepairVersion = 4
+	historicalPlainAuthorVersion      = 5
 )
 
 type HistoricalLinkCandidate struct {
@@ -61,23 +62,25 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 			SELECT p.vk_post_id, 0::bigint AS vk_comment_id, COALESCE(p.text, '') AS body,
 			       '' AS header, '' AS reply_context, p.telegram_reply_targets AS reply_targets, false AS legacy_header, false AS double_id,
 			       COALESCE(p.text, '') ~* '(t\.me/|telegram\.me/)' AS public_links,
-			       p.id > p.historical_link_post_cutoff AS external_only
+			       p.id > p.historical_link_post_cutoff AS external_only, false AS author_mention
 			FROM published p
 			WHERE p.text ~* '(t\.me/|telegram\.me/)'
 			   OR (p.id <= p.historical_link_post_cutoff AND (p.text ~* 'tg://' OR p.telegram_reply_targets <> '[]'::jsonb))
 			UNION ALL
 			SELECT p.vk_post_id, part.id,
 			       CASE WHEN part.num = 1 THEN c.text ELSE '' END,
-			       CASE WHEN legacy.header OR legacy.double_id THEN c.telegram_header ELSE '' END,
+			       CASE WHEN legacy.header OR legacy.double_id OR legacy.author_mention THEN c.telegram_header ELSE '' END,
 			       CASE WHEN part.num = 1 THEN c.telegram_reply_context ELSE '' END,
 			       '[]'::jsonb, legacy.header, legacy.double_id,
 			       part.num = 1 AND (COALESCE(c.text, '') ~* '(t\.me/|telegram\.me/)'
 			                      OR COALESCE(c.telegram_reply_context, '') ~* '(t\.me/|telegram\.me/)'),
-			       p.id > p.historical_link_post_cutoff OR c.id > p.historical_link_comment_cutoff
+			       p.id > p.historical_link_post_cutoff OR c.id > p.historical_link_comment_cutoff, legacy.author_mention
 			FROM published p JOIN comments c ON c.post_id = p.id
 			CROSS JOIN LATERAL (
 			    SELECT c.telegram_header ~ '(^Пользователь Telegram( → |$)|→ (Пользователь|Канал) Telegram$)' AS header,
-			           c.telegram_header ~ ' \(@id[0-9]+(\) \(@[A-Za-z0-9_]+\)| \(@[A-Za-z0-9_]+\)\))( → |$)' AS double_id
+			           c.telegram_header ~ ' \(@id[0-9]+(\) \(@[A-Za-z0-9_]+\)| \(@[A-Za-z0-9_]+\)\))( → |$)' AS double_id,
+			           NOT starts_with(c.telegram_header, '→ ') AND
+			           split_part(c.telegram_header, ' → ', 1) ~ ' \(@[A-Za-z0-9_]+\)\)?$' AS author_mention
 			) legacy
 			CROSS JOIN LATERAL jsonb_array_elements_text(
 			    CASE WHEN c.vk_comment_ids <> '[]'::jsonb THEN c.vk_comment_ids
@@ -85,16 +88,16 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 			) WITH ORDINALITY AS ids(value, num)
 			CROSS JOIN LATERAL (SELECT ids.value::bigint AS id, ids.num) part
 			WHERE c.status = 'completed' AND part.id > 0
-			  AND (legacy.header OR legacy.double_id OR (part.num = 1 AND (
+			  AND (legacy.header OR legacy.double_id OR legacy.author_mention OR (part.num = 1 AND (
 			       c.text ~* '(t\.me/|telegram\.me/)' OR c.telegram_reply_context ~* '(t\.me/|telegram\.me/)'
 			       OR (p.id <= p.historical_link_post_cutoff AND c.id <= p.historical_link_comment_cutoff
 			           AND (c.text ~* 'tg://' OR c.telegram_reply_context ~* 'tg://')))))
 		), versioned AS (
-			SELECT c.*, COALESCE(old.version, CASE WHEN c.public_links THEN $7::integer WHEN c.double_id THEN $6::integer
+			SELECT c.*, COALESCE(old.version, CASE WHEN c.author_mention THEN $8::integer WHEN c.public_links THEN $7::integer WHEN c.double_id THEN $6::integer
 			       WHEN c.legacy_header THEN $5::integer ELSE $3::integer END) AS version
 			FROM candidates c LEFT JOIN LATERAL (
 			    SELECT r.version FROM historical_link_repairs r
-			    WHERE r.version IN ($3, $5, $6, $7)
+			    WHERE r.version IN ($3, $5, $6, $7, $8)
 			      AND r.telegram_channel_id = $1 AND r.vk_group_id = $2
 			      AND r.vk_post_id = c.vk_post_id AND r.vk_comment_id = c.vk_comment_id
 			      AND (r.state = 'conflict' OR (r.plan IS NOT NULL AND r.state = 'waiting'))
@@ -108,7 +111,7 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 		WHERE r.state IS NULL OR (r.state = 'waiting' AND r.next_attempt_at <= NOW())
 		    OR (r.state = 'previewed' AND NOT $4)
 		ORDER BY r.next_attempt_at NULLS FIRST, c.vk_post_id, c.vk_comment_id
-		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion, historicalAuthorRepairVersion, historicalPublicLinkRepairVersion).
+		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion, historicalAuthorRepairVersion, historicalPublicLinkRepairVersion, historicalPlainAuthorVersion).
 		Scan(&candidate.Version, &candidate.PostID, &candidate.CommentID, &candidate.Text, &candidate.Header, &candidate.ReplyContext, &candidate.ReplyTargets, &plan, &candidate.ExternalOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
