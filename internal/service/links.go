@@ -19,6 +19,7 @@ import (
 
 var textURL = regexp.MustCompile("(?i)(?:https?://|tg://|(?:www\\.)?(?:t\\.me|telegram\\.me)/)[^\\s<>()\\[\\]{}\\x22«»“”]+")
 var postPath = regexp.MustCompile("(?i)^(?:s/)?([a-z0-9_]+)/([0-9]+)/?$")
+var publicUsernamePath = regexp.MustCompile(`(?i)^(?:s/)?([a-z][a-z0-9_]*)((?:/[0-9]+){1,2})?/?$`)
 var privatePostPath = regexp.MustCompile("^c/([0-9]+)/([0-9]+)/?$")
 
 type telegramPostLink struct {
@@ -79,6 +80,72 @@ func parseTelegramPostLink(raw string) telegramPostLink {
 	return telegramPostLink{}
 }
 
+// Публичные ссылки на username имеют одинаковую форму для каналов, групп и пользователей.
+func publicTelegramUsername(raw string) (username string, profile bool) {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", false
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	if host != "t.me" && host != "telegram.me" {
+		return "", false
+	}
+	parts := publicUsernamePath.FindStringSubmatch(strings.TrimPrefix(u.Path, "/"))
+	if parts == nil {
+		return "", false
+	}
+
+	switch strings.ToLower(parts[1]) {
+	case "s", "c", "joinchat", "addlist", "addstickers", "addemoji", "addtheme", "addstyle", "setlanguage",
+		"share", "msg", "msg_url", "proxy", "socks", "iv", "login", "oauth", "confirmphone",
+		"contact", "bg", "boost", "giftcode", "invoice", "addcontact", "passport", "premium", "stars",
+		"call", "m", "nft", "collectible", "apps", "faq", "privacy", "tos":
+		return "", false
+	}
+	query := u.Query()
+	for _, key := range []string{"start", "startapp", "startgroup", "startchannel", "game", "attach",
+		"startattach", "choose", "direct", "boost", "album", "voicechat", "videochat", "livestream", "text"} {
+		if query.Has(key) {
+			return "", false
+		}
+	}
+
+	return parts[1], parts[2] == ""
+}
+
+func (s *MigrationService) describeTelegramLink(source domain.ChannelMapping, raw string, channelID int64) (
+	telegramPostLink, domain.ChannelMapping, bool, string,
+) {
+	ref := parseTelegramPostLink(raw)
+	username, profile := publicTelegramUsername(raw)
+	if channelID > 0 && ref.username != "" {
+		ref.channelID, ref.username = channelID, ""
+	}
+	if ref.messageID > 0 {
+		if target, ok := s.linkTarget(source, ref); ok {
+			return ref, target, true, ""
+		}
+	}
+	if username == "" {
+		return ref, domain.ChannelMapping{}, false, ""
+	}
+
+	target, known := s.linkTarget(source, telegramPostLink{username: username})
+	if known {
+		if profile {
+			return ref, target, true, fmt.Sprintf("https://vk.ru/club%d", target.VKGroupID)
+		}
+
+		// Внутренние ссылки на ветки и специальные позиции сохраняем как раньше.
+		return ref, target, false, ""
+	}
+
+	return ref, domain.ChannelMapping{}, false, "@" + username
+}
+
 func privateTelegramPostLink(channel, message string) telegramPostLink {
 	channelID, _ := strconv.ParseInt(channel, 10, 64)
 	messageID, _ := strconv.Atoi(message)
@@ -124,13 +191,10 @@ func (s *MigrationService) rewritePublicationText(ctx context.Context, mapping d
 }
 
 func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.ChannelMapping, text string, checked map[string]bool, channelID int64) (string, bool, error) {
-	return replaceTelegramPostLinks(text, func(ref telegramPostLink) (string, bool, error) {
-		if channelID > 0 && ref.username != "" {
-			ref.channelID, ref.username = channelID, ""
-		}
-		target, ok := s.linkTarget(source, ref)
-		if !ok {
-			return "", false, nil
+	return replaceTelegramLinks(text, true, func(raw string) (string, bool, error) {
+		ref, target, internal, replacement := s.describeTelegramLink(source, raw, channelID)
+		if replacement != "" || !internal {
+			return replacement, false, nil
 		}
 
 		id, err := s.postRepo.FindPublishedVKPost(ctx, target, ref.messageID)
@@ -160,7 +224,7 @@ func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.C
 	})
 }
 
-func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replacement string, wait bool, err error)) (string, bool, error) {
+func replaceTelegramLinks(text string, wrapVK bool, lookup func(string) (replacement string, wait bool, err error)) (string, bool, error) {
 	unresolved := false
 	last := 0
 	var result strings.Builder
@@ -172,12 +236,7 @@ func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replac
 
 		raw := text[start:end]
 		trimmed := strings.TrimRight(raw, ".,!?;:'…*_~`|")
-		ref := parseTelegramPostLink(trimmed)
-		if ref.messageID <= 0 {
-			continue
-		}
-
-		replacement, wait, err := lookup(ref)
+		replacement, wait, err := lookup(trimmed)
 		if err != nil {
 			return "", false, err
 		}
@@ -189,7 +248,7 @@ func replaceTelegramPostLinks(text string, lookup func(telegramPostLink) (replac
 		result.WriteString(text[last:start])
 
 		// Оставляем символы форматирования за пределами ссылки, которую распознаёт VK.
-		if suffix := raw[len(trimmed):]; strings.ContainsAny(suffix, "*_~`|") {
+		if suffix := raw[len(trimmed):]; wrapVK && strings.HasPrefix(replacement, "https://vk.ru/") && strings.ContainsAny(suffix, "*_~`|") {
 			result.WriteByte('(')
 			result.WriteString(replacement)
 			result.WriteByte(')')

@@ -227,7 +227,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			post, wantCaption := tests[i], tests[i].caption
 			switch post.id {
 			case 103:
-				wantCaption += pendingReply
+				wantCaption = "https://t.me/fixture_channel/111?single @unmapped_channel" + pendingReply
 			case 1718:
 				wantCaption = "Опрос"
 			case 1719:
@@ -255,7 +255,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			return int64(post.id + 10000), nil
 		},
 		EditPostTextFunc: func(_ context.Context, groupID, postID int64, text string, attachments []string, carousel bool) error {
-			want := "https://vk.ru/wall-98765_10104 https://t.me/unmapped_channel/111?single" + pendingReply
+			want := "https://vk.ru/wall-98765_10104 @unmapped_channel" + pendingReply
 			if groupID != mapping.VKGroupID || postID != 10103 || text != want || carousel || !slices.Equal(attachments, wantAttachments[0]) {
 				t.Fatalf("unexpected deferred edit of %d/%d: %q, attachments %v, carousel %v", groupID, postID, text, attachments, carousel)
 			}

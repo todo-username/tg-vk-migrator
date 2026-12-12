@@ -28,7 +28,11 @@ func TestRewritePostLinksPreservesExactTelegramTargets(t *testing.T) {
 		"https://t.me/channel/31?thread=125 https://t.me/channel/33?single&t=5 https://t.me/channel/32"
 	calls := 0
 
-	got, unresolved, err := replaceTelegramPostLinks(text, func(ref telegramPostLink) (string, bool, error) {
+	got, unresolved, err := replaceTelegramLinks(text, true, func(raw string) (string, bool, error) {
+		ref := parseTelegramPostLink(raw)
+		if ref.messageID <= 0 {
+			return "", false, nil
+		}
 		calls++
 		if ref.messageID == 70 {
 			return "https://vk.ru/wall-7_707", false, nil

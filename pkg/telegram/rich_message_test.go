@@ -56,3 +56,16 @@ func TestRenderTextUTF16LinkAndFormatting(t *testing.T) {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
+
+func TestRenderTextPreservesExternalLinkTargetForMigrator(t *testing.T) {
+	const target = "https://t.me/s/musicadistrada_art/123?single#track"
+	entities := []tg.MessageEntityClass{
+		&tg.MessageEntityTextURL{Offset: 3, Length: 7, URL: target},
+	}
+
+	got := renderText("🎵 Слушать!", entities)
+
+	if want := "🎵 Слушать (" + target + ")!"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+}

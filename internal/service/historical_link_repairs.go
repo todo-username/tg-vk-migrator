@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -207,16 +208,17 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 	}
 
 	originalURLs := make(map[string]bool)
-	for _, raw := range textURL.FindAllString(candidate.Text, -1) {
-		url := strings.TrimRight(raw, ".,!?;:'…*_~`|")
-		if ref := parseTelegramPostLink(url); ref.messageID > 0 {
-			if _, known := s.linkTarget(mapping, ref); known {
-				originalURLs[url] = true
-			}
+	_, _, _ = replaceTelegramLinks(candidate.Text, false, func(raw string) (string, bool, error) {
+		_, _, internal, replacement := s.describeTelegramLink(mapping, raw, 0)
+		if (internal || replacement != "") && (!candidate.ExternalOnly || strings.HasPrefix(replacement, "@")) {
+			originalURLs[raw] = true
 		}
-	}
 
-	if len(originalURLs) == 0 && len(replyTargets) == 0 && candidate.ReplyContext == "" && candidate.Header == "" {
+		return "", false, nil
+	})
+
+	if len(originalURLs) == 0 && (candidate.ExternalOnly || len(replyTargets) == 0) &&
+		candidate.ReplyContext == "" && candidate.Header == "" {
 		return linkRepairPlan{}, nil
 	}
 
@@ -225,7 +227,6 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 		return linkRepairPlan{}, err
 	}
 
-	var rewriteErr error
 	var targets []linkRepairTarget
 	seenTargets := make(map[linkRepairTarget]bool)
 	lines := strings.Split(previous, "\n")
@@ -243,39 +244,34 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 		}
 	}
 
+	replyLines := strings.Split(candidate.ReplyContext, "\n")
 	for i, line := range lines {
-		lines[i] = textURL.ReplaceAllStringFunc(line, func(raw string) string {
-			url := strings.TrimRight(raw, ".,!?;:'…*_~`|")
-			ref := parseTelegramPostLink(url)
-			if rewriteErr != nil || ref.messageID <= 0 {
-				return raw
-			}
-
-			target, known := s.linkTarget(mapping, ref)
-			if line == candidate.ReplyContext && strings.HasPrefix(line, "Ответ на элемент №") &&
-				strings.HasSuffix(line, " альбома публикации: "+url) {
+		rendered, _, err := replaceTelegramLinks(line, false, func(raw string) (string, bool, error) {
+			fromReply := line != "" && slices.Contains(replyLines, line)
+			var channelID int64
+			if fromReply && strings.HasPrefix(line, "Ответ на элемент №") &&
+				strings.HasSuffix(line, " альбома публикации: "+raw) {
 				// Сохранённая подпись альбома указывает на исходный канал, даже если его username сменился.
-				target = mapping
-				known = ref.channelID == 0 || ref.channelID == telegram.RawChannelID(mapping.TelegramChannelID)
-			} else if !historicalLinkInSource(line, url, originalURLs, target, ref, replyTargets) {
-				known = false
+				channelID = telegram.RawChannelID(mapping.TelegramChannelID)
 			}
-
-			if !known {
-				return raw
+			ref, target, internal, replacement := s.describeTelegramLink(mapping, raw, channelID)
+			if candidate.ExternalOnly && !strings.HasPrefix(replacement, "@") || channelID > 0 && target != mapping {
+				return "", false, nil
+			}
+			if channelID == 0 && !historicalLinkInSource(line, raw, originalURLs, target, ref, replyTargets) &&
+				!fromReply {
+				return "", false, nil
+			}
+			if replacement != "" || !internal {
+				return replacement, false, nil
 			}
 
 			id, err := s.postRepo.FindPublishedVKPost(ctx, target, ref.messageID)
 			if err != nil {
-				rewriteErr = err
-
-				return raw
+				return "", false, err
 			}
-
 			if id == 0 {
-				rewriteErr = errors.New("historical link target has not been published")
-
-				return raw
+				return "", false, errors.New("historical link target has not been published")
 			}
 
 			key := linkRepairTarget{GroupID: target.VKGroupID, PostID: id}
@@ -284,11 +280,15 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 				seenTargets[key] = true
 			}
 
-			return fmt.Sprintf("https://vk.ru/wall-%d_%d%s", target.VKGroupID, id, raw[len(url):])
+			return fmt.Sprintf("https://vk.ru/wall-%d_%d", target.VKGroupID, id), false, nil
 		})
+		if err != nil {
+			return linkRepairPlan{}, err
+		}
+		lines[i] = rendered
 	}
 
-	return linkRepairPlan{Previous: previous, Desired: strings.Join(lines, "\n"), Targets: targets, HeaderChanged: headerChanged}, rewriteErr
+	return linkRepairPlan{Previous: previous, Desired: strings.Join(lines, "\n"), Targets: targets, HeaderChanged: headerChanged}, nil
 }
 
 // repeatedLeadingHeader защищает дословную цитату подписи в начале пользовательского текста.
