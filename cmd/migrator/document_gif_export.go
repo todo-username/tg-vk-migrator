@@ -16,7 +16,7 @@ func runExportDocumentGIF(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("export-document-gif", flag.ContinueOnError)
 	var target service.DocumentCaptchaTarget
 	documentTargetFlags(flags, &target)
-	input := flags.String("input", "", "local MP4 file")
+	input := flags.String("input", "", "local MP4 file or WebM sticker")
 	output := flags.String("output", "", "new private GIF file")
 	keyPath := flags.String("journal-key", "", "path to the existing document journal key")
 	if err := flags.Parse(args); err != nil {

@@ -1,7 +1,11 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"os/exec"
@@ -133,6 +137,96 @@ func TestExportDocumentGIF(t *testing.T) {
 					!strings.Contains(exportErr.Error(), state.Hash) || !strings.Contains(exportErr.Error(), fmt.Sprint(state.Size))) {
 					t.Fatal("mismatch report omitted the evidence")
 				}
+			}
+		})
+	}
+}
+
+// Храним только зашифрованную запись, чтобы проверить экспорт без подключения к PostgreSQL.
+type exportJournalConn struct {
+	driver.Connector
+	driver.Conn
+	sealed string
+}
+
+func (c *exportJournalConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c *exportJournalConn) Close() error                                 { return nil }
+
+func (c *exportJournalConn) ExecContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Result, error) {
+	c.sealed = args[2].Value.(string)
+
+	return driver.RowsAffected(1), nil
+}
+
+func (c *exportJournalConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &roundPostRow{value: c.sealed}, nil
+}
+
+func TestExportDocumentGIFFormats(t *testing.T) {
+	ctx := t.Context()
+	source := commentWEBMFixture(t, "rrbb", 30, true)
+	mp4, err := animationAsMP4(ctx, wallGIFFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	if err := os.WriteFile(key, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	journal := NewDocumentJournal(key)
+	conn := &exportJournalConn{}
+	db := sql.OpenDB(conn)
+	defer db.Close()
+	comments := repository.NewCommentRepository(db)
+	target := DocumentCaptchaTarget{Channel: 12, Group: 9, Post: 1, VKPost: 2, Comment: 3, TGPost: 4, TGMedia: 5}
+	for _, name := range []string{"WebM", "MP4", "size", "SHA-256", "invalid"} {
+		t.Run(name, func(t *testing.T) {
+			data := source
+			if name == "MP4" {
+				data = mp4
+			}
+			want, err := animationAsGIF(ctx, data, name != "MP4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := vk.DocumentSaveState{Stage: "captcha", Title: "sticker.gif", Size: len(want), Hash: fmt.Sprintf("%x", sha256.Sum256(want))}
+			switch name {
+			case "size":
+				state.Size++
+			case "SHA-256":
+				state.Hash = strings.Repeat("0", 64)
+			case "invalid":
+				data = []byte("not a video")
+			}
+			input := filepath.Join(t.TempDir(), "source")
+			output := filepath.Join(dir, name+".gif")
+			if err := os.WriteFile(input, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.Writer(comments, 9, 3, "5:0")(ctx, state); err != nil {
+				t.Fatal(err)
+			}
+			before := conn.sealed
+
+			report, exportErr := ExportDocumentGIF(ctx, comments, journal, target, input, output)
+
+			if conn.sealed != before {
+				t.Fatal("экспорт изменил журнал")
+			}
+			got, readErr := os.ReadFile(output)
+			if name != "WebM" && name != "MP4" {
+				if exportErr == nil || !os.IsNotExist(readErr) || name != "invalid" && !strings.Contains(exportErr.Error(), "GIF mismatch") {
+					t.Fatalf("ошибка экспорта %v, чтение файла %v", exportErr, readErr)
+				}
+				return
+			}
+			if exportErr != nil || readErr != nil || !bytes.Equal(got, want) || !strings.Contains(report, state.Hash) {
+				t.Fatalf("экспорт %v, чтение %v, отчёт %q", exportErr, readErr, report)
+			}
+			frames := decodedCommentGIF(t, got, nil)
+			if _, _, _, alpha := frames.Image[0].At(24, 8).RGBA(); name == "WebM" && alpha != 0 {
+				t.Fatalf("потеря прозрачности, альфа %d", alpha)
 			}
 		})
 	}

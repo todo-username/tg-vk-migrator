@@ -42,11 +42,12 @@ func ExportDocumentGIF(ctx context.Context, comments *repository.CommentReposito
 	if err != nil {
 		return "", err
 	}
-	if http.DetectContentType(data) != "video/mp4" {
-		return "", errors.New("source must be an MP4 file")
+	mime := http.DetectContentType(data)
+	if mime != "video/mp4" && mime != "video/webm" {
+		return "", errors.New("source must be an MP4 file or a WebM sticker")
 	}
 
-	gif, err := animationAsGIF(ctx, data, false)
+	gif, err := animationAsGIF(ctx, data, mime == "video/webm")
 	if err != nil {
 		return "", err
 	}
