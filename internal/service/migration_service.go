@@ -1399,7 +1399,9 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 		return upload(ctx, groupID, data, name)
 	}
 
-	kind := vkUploadMediaType(file.Type, file.Data)
+	// Подготовка уже выбрала тип вложения, включая документы сверх лимита пикселей.
+	kind := file.Type
+
 	// Telegram может отправить MP4 как файл, указав только имя.
 	// Явная классификация аудио, анимации и стикеров имеет приоритет.
 	if kind == domain.MediaTypeDocument && file.MimeType == "video/mp4" && http.DetectContentType(file.Data) == "video/mp4" {

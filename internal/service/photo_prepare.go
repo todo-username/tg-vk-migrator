@@ -26,8 +26,9 @@ const (
 )
 
 var (
-	errInvalidPhoto = errors.New("photo cannot be prepared for VK")
-	photoDecodeSlot = make(chan struct{}, 1)
+	errPhotoPixelLimit = errors.New("unsafe photo dimensions")
+	errInvalidPhoto    = errors.New("photo cannot be prepared for VK")
+	photoDecodeSlot    = make(chan struct{}, 1)
 )
 
 func prepareUploadPhoto(ctx context.Context, file *telegram.DownloadedFile) (*telegram.DownloadedFile, error) {
@@ -51,6 +52,22 @@ func prepareUploadPhoto(ctx context.Context, file *telegram.DownloadedFile) (*te
 	}
 
 	data, err := prepareVKPhoto(ctx, data)
+	if file.Type == domain.MediaTypeDocument && kind == domain.MediaTypePhoto && errors.Is(err, errPhotoPixelLimit) {
+		// Проверяем структуру документа без выделения растра.
+		if bytes.HasPrefix(file.Data, []byte{0xff, 0xd8}) {
+			_, err = readJPEGMetadata(file.Data)
+			if err == nil && !bytes.HasSuffix(file.Data, []byte{0xff, 0xd9}) {
+				err = errors.New("missing JPEG end marker")
+			}
+		} else {
+			_, err = readPNGMetadata(file.Data)
+		}
+
+		if err == nil {
+			return file, nil
+		}
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errInvalidPhoto, err)
 	}
@@ -77,8 +94,12 @@ func prepareVKPhoto(ctx context.Context, data []byte) ([]byte, error) {
 	}
 
 	w, h := info.Width, info.Height
-	if w <= 0 || h <= 0 || w > photoMaxPixels/h {
+	if w <= 0 || h <= 0 {
 		return nil, fmt.Errorf("unsafe photo dimensions %dx%d (limit %d pixels)", w, h, photoMaxPixels)
+	}
+
+	if w > photoMaxPixels/h {
+		return nil, fmt.Errorf("%w %dx%d (limit %d pixels)", errPhotoPixelLimit, w, h, photoMaxPixels)
 	}
 
 	if max(w, h) > vkPhotoMaxAspect*min(w, h) {

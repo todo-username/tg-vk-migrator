@@ -18,6 +18,7 @@ import (
 
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
+	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
@@ -268,10 +269,93 @@ func TestPhotoDecodeLimitsAndCancellation(t *testing.T) {
 		})
 	}
 
+	t.Run("oversized PNG document", func(t *testing.T) {
+		file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, Data: withSize(8000, 8000)}
+
+		got, err := prepareUploadPhoto(t.Context(), file)
+
+		if err != nil || got != file {
+			t.Fatalf("ожидался исходный документ, ошибка %v", err)
+		}
+	})
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	out, err := prepareVKPhoto(ctx, encoded.Bytes())
 	if out != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("output size=%d err=%v", len(out), err)
+	}
+}
+
+func oversizedJPEG(t *testing.T) []byte {
+	t.Helper()
+	data := testPhotoJPEG(t, 8, 8)
+	i := bytes.Index(data, []byte{0xff, 0xc0})
+	if i < 0 {
+		t.Fatal("нет заголовка кадра JPEG")
+	}
+	binary.BigEndian.PutUint16(data[i+5:], 12240)
+	binary.BigEndian.PutUint16(data[i+7:], 16320)
+
+	return data
+}
+
+func TestOversizedJPEGCommentResume(t *testing.T) {
+	for _, unresolved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unresolved=%t", unresolved), func(t *testing.T) {
+			source := oversizedJPEG(t)
+			state := &commentMediaState{receipts: map[string]string{"11:0": "doc-9_1"}}
+			downloads, uploads := 0, 0
+			tg := retryCommentDownloader{&MockTGClient{DownloadMediaFunc: func(_ context.Context, _ int64, id, _ int, _ int64) (*telegram.DownloadedFile, error) {
+				downloads++
+				if id != 12 {
+					t.Fatalf("повторное скачивание %d", id)
+				}
+				return &telegram.DownloadedFile{Type: domain.MediaTypeDocument, FileName: "original.jpg", Data: bytes.Clone(source)}, nil
+			}}}
+			client := &MockVKClient{UploadDocumentFunc: func(_ context.Context, group int64, data []byte, name string) (string, string, error) {
+				uploads++
+				if group != 9 || name != "original.jpg" || !bytes.Equal(data, source) {
+					t.Fatal("изменились группа, имя или байты документа")
+				}
+				if unresolved {
+					return "", "", vk.ErrDocumentSaveUnresolved
+				}
+				return "doc", "-9_2", nil
+			}}
+			comment := &domain.Comment{ID: 1, TelegramMessageID: 11, TelegramAlbumIDs: []int{11, 12}, TelegramMediaThreadID: 3}
+			run := func() ([]string, error) {
+				svc := &MigrationService{tgClient: tg, vkClient: client, cfg: &config.Config{RetryMaxAttempts: 2}, log: nopLogger{}}
+				return svc.commentAttachments(t.Context(), state, &domain.Post{VKGroupID: 9}, comment)
+			}
+
+			first, err := run()
+			second, retryErr := run()
+
+			if downloads != 1 || uploads != 1 {
+				t.Fatalf("скачиваний %d, загрузок %d, ошибки %v / %v", downloads, uploads, err, retryErr)
+			}
+			if unresolved {
+				if !errors.Is(err, vk.ErrDocumentSaveUnresolved) || !errors.Is(err, repository.ErrVKUploadPending) || !errors.Is(retryErr, repository.ErrVKUploadPending) {
+					t.Fatalf("потеряно резервирование: %v / %v, %v", err, retryErr, state.receipts)
+				}
+			} else if err != nil || retryErr != nil || !slices.Equal(first, []string{"doc-9_1", "doc-9_2"}) || !slices.Equal(first, second) {
+				t.Fatalf("вложения %v / %v, ошибки %v / %v", first, second, err, retryErr)
+			}
+		})
+	}
+}
+
+func TestOversizedJPEGRejectsPhotoAndTruncatedDocument(t *testing.T) {
+	data := oversizedJPEG(t)
+	for _, file := range []*telegram.DownloadedFile{
+		{Type: domain.MediaTypePhoto, Data: data},
+		{Type: domain.MediaTypeDocument, Data: data[:len(data)-2]},
+	} {
+		got, err := prepareUploadPhoto(t.Context(), file)
+
+		if got != nil || !errors.Is(err, errInvalidPhoto) {
+			t.Fatalf("тип %s, ошибка %v", file.Type, err)
+		}
 	}
 }
