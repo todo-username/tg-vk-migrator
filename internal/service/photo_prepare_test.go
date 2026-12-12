@@ -303,7 +303,7 @@ func oversizedJPEG(t *testing.T) []byte {
 func TestOversizedJPEGCommentResume(t *testing.T) {
 	for _, unresolved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unresolved=%t", unresolved), func(t *testing.T) {
-			source := oversizedJPEG(t)
+			source := append(oversizedJPEG(t), []byte("SEFHmetadataSEFT")...)
 			state := &commentMediaState{receipts: map[string]string{"11:0": "doc-9_1"}}
 			downloads, uploads := 0, 0
 			tg := retryCommentDownloader{&MockTGClient{DownloadMediaFunc: func(_ context.Context, _ int64, id, _ int, _ int64) (*telegram.DownloadedFile, error) {
@@ -348,14 +348,39 @@ func TestOversizedJPEGCommentResume(t *testing.T) {
 
 func TestOversizedJPEGRejectsPhotoAndTruncatedDocument(t *testing.T) {
 	data := oversizedJPEG(t)
+	truncated := data[: len(data)-2 : len(data)-2]
 	for _, file := range []*telegram.DownloadedFile{
 		{Type: domain.MediaTypePhoto, Data: data},
-		{Type: domain.MediaTypeDocument, Data: data[:len(data)-2]},
+		{Type: domain.MediaTypeDocument, Data: truncated},
+		{Type: domain.MediaTypeDocument, Data: append(truncated, jpegTestSegment(0xfe, []byte{0xff, 0xd9})...)},
+		{Type: domain.MediaTypeDocument, Data: append(truncated, 0xff, 0x00, 0xd9)},
+		{Type: domain.MediaTypeDocument, Data: append(truncated, 0xff, 0xe1, 0, 10, 0xff, 0xd9)},
 	} {
 		got, err := prepareUploadPhoto(t.Context(), file)
 
 		if got != nil || !errors.Is(err, errInvalidPhoto) {
 			t.Fatalf("тип %s, ошибка %v", file.Type, err)
+		}
+	}
+}
+
+func TestOversizedJPEGDocumentEnd(t *testing.T) {
+	data := oversizedJPEG(t)
+	scan := data[: len(data)-2 : len(data)-2]
+	second := append(scan, jpegTestSegment(0xfe, []byte{0xff, 0xd9})...)
+	second = append(second, data[bytes.Index(data, []byte{0xff, 0xda}):]...)
+	for _, source := range [][]byte{
+		data,
+		second,
+		append(data, []byte("SEFHmetadataSEFT")...),
+		append(scan, 0xff, 0x00, 0xd9, 0xff, 0xd0, 1, 0xff, 0xff, 0xd9),
+	} {
+		file := &telegram.DownloadedFile{Type: domain.MediaTypeDocument, Data: source}
+
+		got, err := prepareUploadPhoto(t.Context(), file)
+
+		if err != nil || got != file {
+			t.Fatalf("ожидался исходный документ, длина %d, ошибка %v", len(source), err)
 		}
 	}
 }

@@ -55,10 +55,7 @@ func prepareUploadPhoto(ctx context.Context, file *telegram.DownloadedFile) (*te
 	if file.Type == domain.MediaTypeDocument && kind == domain.MediaTypePhoto && errors.Is(err, errPhotoPixelLimit) {
 		// Проверяем структуру документа без выделения растра.
 		if bytes.HasPrefix(file.Data, []byte{0xff, 0xd8}) {
-			_, err = readJPEGMetadata(file.Data)
-			if err == nil && !bytes.HasSuffix(file.Data, []byte{0xff, 0xd9}) {
-				err = errors.New("missing JPEG end marker")
-			}
+			_, err = parseJPEG(file.Data, true)
 		} else {
 			_, err = readPNGMetadata(file.Data)
 		}

@@ -17,7 +17,12 @@ type photoMetadata struct {
 }
 
 func readJPEGMetadata(data []byte) (photoMetadata, error) {
+	return parseJPEG(data, false)
+}
+
+func parseJPEG(data []byte, checkEnd bool) (photoMetadata, error) {
 	var metadata photoMetadata
+	var scanned bool
 	var profileParts, profileTotal int
 	var profileColor string
 	var seen [256]bool
@@ -27,12 +32,20 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 			offset++
 		}
 
-		if offset == start || offset+3 > len(data) {
-			return metadata, errors.New("invalid JPEG marker before image scan")
+		if offset == start || offset == len(data) {
+			return metadata, errors.New("invalid JPEG marker")
 		}
 
 		marker := data[offset]
 		offset++
+
+		if scanned && marker == 0xd9 {
+			return metadata, nil
+		}
+
+		if offset+2 > len(data) || checkEnd && (marker < 0xc0 || marker >= 0xd0 && marker <= 0xd9) {
+			return metadata, errors.New("invalid JPEG segment")
+		}
 
 		size := int(binary.BigEndian.Uint16(data[offset:]))
 		if size < 2 || size > len(data)-offset {
@@ -48,7 +61,23 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 			}
 			metadata.jpegICCColor = profileColor
 
-			return metadata, nil
+			if !checkEnd {
+				return metadata, nil
+			}
+
+			if len(payload) < 6 || len(payload) != 4+2*int(payload[0]) {
+				return metadata, errors.New("invalid JPEG scan header")
+			}
+
+			scanned = true
+			next := jpegScanEnd(data, end)
+			if next == end {
+				return metadata, errors.New("empty JPEG scan")
+			}
+
+			end = next
+		case scanned:
+			// Между сканами пропускаем сегменты по длине, включая возможные FF D9 в их содержимом.
 		case marker == 0xc2:
 			if len(payload) < 6 || len(payload) != 6+3*int(payload[5]) {
 				return metadata, errors.New("invalid progressive JPEG frame")
@@ -86,7 +115,33 @@ func readJPEGMetadata(data []byte) (photoMetadata, error) {
 		offset = end
 	}
 
+	if scanned {
+		return metadata, errors.New("missing JPEG end marker")
+	}
+
 	return metadata, errors.New("missing JPEG image scan")
+}
+
+// Внутри скана FF 00 кодирует байт FF, а маркеры перезапуска не завершают скан.
+func jpegScanEnd(data []byte, offset int) int {
+	for ; offset+1 < len(data); offset++ {
+		if data[offset] != 0xff {
+			continue
+		}
+
+		marker := data[offset+1]
+		if marker == 0xff {
+			continue
+		}
+
+		if marker != 0 && (marker < 0xd0 || marker > 0xd7) {
+			return offset
+		}
+
+		offset++
+	}
+
+	return len(data)
 }
 
 // jpegSampleCount ограничивает память под коэффициенты прогрессивного JPEG.
