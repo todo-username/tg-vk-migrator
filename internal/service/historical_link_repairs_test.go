@@ -77,8 +77,8 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	const tgURL = "https://t.me/todo_channelname/757?single"
 	const vkURL = "https://vk.ru/wall-9_279"
 	const label = "Ответ на элемент №10 альбома публикации: "
-	const oldHeader = "Timur Tukaev (@id4115286 (@tym83)) → Канал Telegram"
-	const newHeader = "Timur Tukaev (tym83) → Канал"
+	const oldHeader = "Timur Tukaev (@id4115286 (@tym83)) → Alex (@alex)"
+	const newHeader = "Timur Tukaev (tym83) → Alex (alex)"
 	const external = "https://t.me/musicadistrada_art"
 	const body = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @tym83 " + external
 	const repairedBody = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @tym83 @musicadistrada_art"
@@ -120,14 +120,14 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO historical_link_repairs
 		(version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id, state)
-		VALUES (1, 123, 9, 279, 280, 'done'), (2, 123, 9, 279, 280, 'done'), (1, 123, 9, 279, 0, 'done'), (3, 123, 9, 279, 281, 'done'), (4, 123, 9, 279, 280, 'done')`); err != nil {
+		VALUES (1, 123, 9, 279, 280, 'done'), (2, 123, 9, 279, 280, 'done'), (1, 123, 9, 279, 0, 'done'), (3, 123, 9, 279, 281, 'done'), (4, 123, 9, 279, 280, 'done'), (5, 123, 9, 279, 280, 'done'), (5, 123, 9, 279, 281, 'done')`); err != nil {
 		t.Fatal(err)
 	}
 	postKey, commentKey := [3]int64{9, 279, 0}, [3]int64{9, 279, 280}
 	client := &historicalLinkFixtureVK{text: map[[3]int64]string{
 		postKey:       "После ручной правки " + tgURL + ". " + external + ", внешняя https://t.me/elsewhere/5",
 		commentKey:    oldHeader + "\n" + body + "\n\n" + label + tgURL,
-		{9, 279, 281}: "Timur Tukaev (@tym83) → Канал",
+		{9, 279, 281}: "Timur Tukaev (tym83) → Alex (@alex)",
 		{9, 300, 0}:   vkURL,
 	}}
 	aliasChannel := int64(123)
@@ -229,13 +229,39 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 
 	lateKey := [3]int64{9, 302, 0}
 	client.text[lateKey] = external
-	for range 2 {
+	const replyOnly = "→ Alex (@alex)"
+	const replyBody = "Текст @alex"
+	for _, id := range []int{7, 8} {
+		comment := &domain.Comment{PostID: late.ID, TelegramMessageID: id, TelegramHeader: replyOnly,
+			Text: replyBody, Status: domain.StatusPending, CreatedAt: time.Unix(int64(id), 0)}
+		if err := comments.Create(ctx, comment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lateComments, err := comments.GetAllByPostID(ctx, late.ID)
+	if err != nil || len(lateComments) != 2 {
+		t.Fatalf("fixture comments: %v", err)
+	}
+	for i, comment := range lateComments {
+		vkID := int64(303 + i)
+		client.text[[3]int64{9, 302, vkID}] = replyOnly + "\n" + replyBody
+		if err := comments.MarkCompleted(ctx, comment.ID, vkID, nil, []int64{vkID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := comments.BeginCommentPublication(ctx, lateComments[1].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 3 {
 		if err := run(newService()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if client.text[lateKey] != "@musicadistrada_art" || client.edits != 4 {
-		t.Fatal("late publication was not repaired exactly once")
+	if client.text[lateKey] != "@musicadistrada_art" || client.edits != 5 ||
+		client.text[[3]int64{9, 302, 303}] != "→ Alex (alex)\n"+replyBody ||
+		client.text[[3]int64{9, 302, 304}] != replyOnly+"\n"+replyBody {
+		t.Fatal("late publication or reply-only signature was repaired incorrectly")
 	}
 
 	if err := posts.StartHistoricalLinkSweep(ctx, other); err != nil {

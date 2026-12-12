@@ -233,12 +233,12 @@ func (s *MigrationService) legacyCommentAudioOnly(ctx context.Context, channelID
 }
 
 func commentHeader(author, parent telegram.Comment) string {
-	name := withoutCommentAuthorMention(commentAuthorName(author.Author))
+	name := withoutCommentHeaderMentions(commentAuthorName(author.Author))
 	if parent.MessageID == 0 {
 		return name
 	}
 
-	target := commentAuthorName(parent.Author)
+	target := withoutCommentHeaderMentions(commentAuthorName(parent.Author))
 	if target == "" {
 		target = parent.ChannelTitle
 		if target == "" {
@@ -258,15 +258,30 @@ var legacyCommentDoubleID = regexp.MustCompile(` \(@id[0-9]+(\) \(@([A-Za-z0-9_]
 
 var commentAuthorMention = regexp.MustCompile(` \(@([A-Za-z0-9_]+)\)$`)
 
-// withoutCommentAuthorMention меняет только суффикс автора в служебной подписи.
-func withoutCommentAuthorMention(header string) string {
-	if strings.ContainsAny(header, "\r\n") || strings.HasPrefix(header, "→ ") || strings.Count(header, " → ") > 1 {
+// withoutCommentHeaderMentions меняет только суффиксы в служебной подписи.
+func withoutCommentHeaderMentions(header string) string {
+	return withoutCommentMentions(header, true)
+}
+
+func withoutCommentMentions(header string, includeRecipient bool) string {
+	if strings.ContainsAny(header, "\r\n") || strings.Count(header, " → ") > 1 {
+		return header
+	}
+	if target, replyOnly := strings.CutPrefix(header, "→ "); replyOnly {
+		if includeRecipient {
+			return "→ " + commentAuthorMention.ReplaceAllString(target, " ($1)")
+		}
+
 		return header
 	}
 
 	author, target, reply := strings.Cut(header, " → ")
 	author = commentAuthorMention.ReplaceAllString(author, " ($1)")
 	if reply {
+		if includeRecipient {
+			target = commentAuthorMention.ReplaceAllString(target, " ($1)")
+		}
+
 		return author + " → " + target
 	}
 

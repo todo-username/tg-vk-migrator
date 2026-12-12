@@ -234,9 +234,13 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 	if candidate.Header != "" {
 		original := strings.Split(candidate.Text, "\n")
 		// Предыдущие проходы могли исправить старую подпись целиком или частично.
-		for _, header := range []string{candidate.Header, repairCommentHeader(candidate.Header, false), withoutLegacyTelegramHeader(candidate.Header)} {
+		headers := []string{candidate.Header, repairCommentHeader(candidate.Header, false), withoutLegacyTelegramHeader(candidate.Header)}
+		for _, header := range headers {
+			headers = append(headers, withoutCommentMentions(header, false))
+		}
+		for _, header := range headers {
 			if repeatedLeadingHeader(lines, header) > repeatedLeadingHeader(original, header) {
-				lines[0] = withoutCommentAuthorMention(withoutLegacyTelegramHeader(header))
+				lines[0] = withoutCommentHeaderMentions(withoutLegacyTelegramHeader(header))
 				headerChanged = lines[0] != header
 
 				break

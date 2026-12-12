@@ -1592,7 +1592,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		header := comment.TelegramHeader
 		if len(vkCommentIDs) == 0 {
-			header = withoutCommentAuthorMention(withoutLegacyTelegramHeader(header))
+			header = withoutCommentHeaderMentions(withoutLegacyTelegramHeader(header))
 		}
 
 		parts, err := plannedCommentParts(ctx, repo, comment.ID, header, text, attachments, replyToVKID, guid)
@@ -1746,7 +1746,7 @@ func (s *MigrationService) createCommentPart(ctx context.Context, repo commentRe
 	text := part.Text
 	if part.PartIndex > 0 {
 		// В продолжении есть только подпись. Уже опубликованные части исправит исторический проход.
-		text = withoutCommentAuthorMention(text)
+		text = withoutCommentHeaderMentions(text)
 	}
 
 	id, err := s.vkClient.CreateComment(ctx, groupID, postID, part.ReplyToID, text, part.GUID, part.Attachments...)

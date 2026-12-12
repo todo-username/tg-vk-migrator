@@ -115,7 +115,7 @@ func TestMigrateAudioCommentCaptionsPreserveAuthorsAndReplies(t *testing.T) {
 		{reply: 0, text: "", media: "video-9_11"},
 		{reply: 0, text: "Alex (alex)", media: "video-9_12"},
 		{reply: 502, text: "Alex (alex) → Channel", media: "video-9_13"},
-		{reply: 504, text: "→ Alex (@alex)", media: "video-9_14"},
+		{reply: 504, text: "→ Alex (alex)", media: "video-9_14"},
 		{reply: 501, text: "Alex (alex) → Channel", media: "video-9_15"},
 		{reply: 0, text: "Alex (alex)\n" + audioCaption + "\n\nVideo caption", media: "video-9_16,video-9_17"},
 		{reply: 0, text: audioCaption},
