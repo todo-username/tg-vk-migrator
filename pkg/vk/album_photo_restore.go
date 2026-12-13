@@ -26,12 +26,20 @@ func (c *Client) RestoreWallPhotoOrder(ctx context.Context, groupID, postID int6
 		return err
 	}
 
-	if len(desired) > 0 && len(before.attachments) == len(desired) {
-		return c.verifyRepairAttachments(ctx, groupID, before, desired)
-	}
+	review := AlbumReview(ctx)
+	if review != nil {
+		ctx, err = c.reviewAlbumCopies(ctx, review, groupID, postID, carousel, before, previous, desired)
+		if err != nil || review.Confirmation == "" || len(desired) == 0 || len(before.attachments) == len(desired) {
+			return err
+		}
+	} else {
+		if len(desired) > 0 && len(before.attachments) == len(desired) {
+			return c.verifyRepairAttachments(ctx, groupID, before, desired)
+		}
 
-	if err := c.verifyRepairAttachments(ctx, groupID, before, previous); err != nil {
-		return fmt.Errorf("%w: wall album differs from saved attachment receipts: %w", ErrLinkRepairConflict, err)
+		if err := c.verifyRepairAttachments(ctx, groupID, before, previous); err != nil {
+			return fmt.Errorf("%w: wall album differs from saved attachment receipts: %w", ErrLinkRepairConflict, err)
+		}
 	}
 
 	if len(desired) == 0 {

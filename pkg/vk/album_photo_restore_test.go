@@ -59,15 +59,23 @@ func TestRestoreWallPhotoOrderPreservesExistingPost(t *testing.T) {
 
 // Квитанция загрузки и опубликованная копия первой фотографии альбома 1287.
 func TestRestoreWallPhotoOrderPublishedCopy(t *testing.T) {
-	for _, outcome := range []string{"copy", "different", "changed_after_edit", "reply", "text"} {
+	for _, outcome := range []string{"copy", "different", "changed_after_edit", "reply", "text", "manual"} {
 		t.Run(outcome, func(t *testing.T) {
 			original, different := repairTestPhoto(t, 1), repairTestPhoto(t, 2)
 			previous := []string{"photo1099472842_456246595", "video-236346904_7"}
 			desired := []string{previous[0], "photo1099472842_8", previous[1]}
 			edits := 0
+			copyID := 457240861
+			published := original
 			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/method/photos.getById":
+					if outcome == "manual" {
+						writeJSON(w, `{"response":[]}`)
+
+						return
+					}
+
 					if r.FormValue("photos") != "1099472842_456246595" {
 						t.Error("unexpected photo lookup")
 					}
@@ -90,9 +98,12 @@ func TestRestoreWallPhotoOrderPublishedCopy(t *testing.T) {
 						"text":%q,"reply_post_id":%d,"attachments":[{"type":"photo","photo":{"owner_id":-236346904,
 						"id":%d,"album_id":-7,"access_key":"current","sizes":[{"width":1024,"height":512,
 						"url":"https://cdn.userapi.com/copy"}]}},%s{"type":"video","video":{"owner_id":-236346904,"id":7}}]}]}}`,
-						text, reply, 457240861+edits, middle))
+						text, reply, copyID, middle))
 				case "/method/wall.edit":
 					edits++
+					if outcome != "manual" {
+						copyID++
+					}
 					if r.FormValue("attachments") != "photo-236346904_457240861_current,photo1099472842_8,video-236346904_7" {
 						t.Error("unexpected album order or access key")
 					}
@@ -103,13 +114,49 @@ func TestRestoreWallPhotoOrderPublishedCopy(t *testing.T) {
 				}
 			})
 			client.httpClient = &http.Client{Transport: photoTestTransport(func(req *http.Request) (*http.Response, error) {
-				data := original
+				data := published
 				if req.URL.Path == "/copy" && (outcome == "different" || outcome == "changed_after_edit" && edits > 0) {
 					data = different
 				}
 
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
 			})}
+
+			if outcome == "manual" {
+				review := &AlbumPhotoReview{Media: 2452, Message: 2586, Position: 1}
+				ctx := WithAlbumPhotoReview(t.Context(), review)
+				restore := func(list []string) error {
+					return client.RestoreWallPhotoOrder(ctx, 236346904, 1287, true, previous, list)
+				}
+				if err := restore(nil); err != nil || edits != 0 || len(review.Copies) != 1 ||
+					review.Copies[0] != "1: photo1099472842_456246595 -> photo-236346904_457240861" || review.State == "" {
+					t.Fatalf("preview: edits=%d err=%v", edits, err)
+				}
+				review.Confirmation = review.State
+
+				copyID++
+				stale := restore(desired)
+				copyID--
+				review.Media++
+				wrongTarget := restore(nil)
+				review.Media--
+				published = different
+				changed := restore(nil)
+				published = original
+				before := restore(nil)
+				applied := restore(desired)
+				replayed := restore(desired)
+				wrongPhoto := restore([]string{previous[0], "photo1099472842_9", previous[1]})
+
+				if changed == nil || !errors.Is(wrongPhoto, ErrLinkRepairStateConflict) {
+					t.Fatalf("changed content=%v wrong restored photo=%v", changed, wrongPhoto)
+				}
+				if stale == nil || wrongTarget == nil || before != nil || applied != nil || replayed != nil || edits != 1 {
+					t.Fatalf("stale=%v target=%v before=%v apply=%v replay=%v edits=%d", stale, wrongTarget, before, applied, replayed, edits)
+				}
+
+				return
+			}
 
 			err := client.RestoreWallPhotoOrder(t.Context(), 236346904, 1287, true, previous, desired)
 

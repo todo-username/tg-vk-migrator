@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
+	"fmt"
 	"time"
 
 	"github.com/telegram-vk-migrator/internal/app"
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/pkg/logger"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 func runAlbumPhoto(ctx context.Context, log logger.Logger, command string, args []string) error {
@@ -44,10 +47,30 @@ func runAlbumPhoto(ctx context.Context, log logger.Logger, command string, args 
 		return nil
 	}
 
+	preview := flags.Bool("preview-copies", false, "show unavailable photo sources and published copies without restoring")
+	var review vk.AlbumPhotoReview
+	flags.Func("confirm-copies", "confirm the exact album preview", func(value string) error {
+		data, err := hex.DecodeString(value)
+		if err != nil || len(data) != 32 {
+			return errors.New("expected the album preview hash")
+		}
+
+		review.Confirmation = value
+
+		return nil
+	})
 	channelID := flags.Int64("channel-id", 0, "configured Telegram channel ID")
 	vkPostID := flags.Int64("vk-post-id", 0, "existing VK post ID")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+
+	if *preview && review.Confirmation != "" {
+		return errors.New("choose either --preview-copies or --confirm-copies")
+	}
+
+	if *preview || review.Confirmation != "" {
+		ctx = vk.WithAlbumPhotoReview(ctx, &review)
 	}
 
 	if flags.NArg() != 0 || *channelID == 0 || *vkPostID <= 0 || *tgPostID <= 0 || *mediaID <= 0 {
@@ -68,5 +91,17 @@ func runAlbumPhoto(ctx context.Context, log logger.Logger, command string, args 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	return application.RestoreAlbumPhoto(ctx, *channelID, *tgPostID, *mediaID, *vkPostID)
+	if err := application.RestoreAlbumPhoto(ctx, *channelID, *tgPostID, *mediaID, *vkPostID); err != nil {
+		return err
+	}
+
+	if *preview && review.State != "" {
+		fmt.Printf("telegram_message_id=%d position=%d\n", review.Message, review.Position+1)
+		for _, pair := range review.Copies {
+			fmt.Println(pair)
+		}
+		fmt.Println("album_state=" + review.State)
+	}
+
+	return nil
 }

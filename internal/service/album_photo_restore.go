@@ -8,6 +8,7 @@ import (
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 type albumPhotoEditor interface {
@@ -84,9 +85,19 @@ func (s *MigrationService) RestoreAlbumPhoto(ctx context.Context, mapping domain
 		return nil
 	}
 
+	review := vk.AlbumReview(ctx)
+	if review != nil {
+		review.Channel, review.Post, review.Media = mapping.TelegramChannelID, messageID, mediaID
+		review.Message, review.Position = target.TelegramMessageID, position
+	}
+
 	if target.VKAttachmentID == "" {
 		if err := editor.RestoreWallPhotoOrder(ctx, mapping.VKGroupID, vkPostID, carousel, previous, nil); err != nil {
 			return err
+		}
+
+		if review != nil && review.Confirmation == "" {
+			return nil
 		}
 
 		download := s.tgClient.PostMediaDownloader(mapping.TelegramChannelID, []int{target.TelegramMessageID})
@@ -118,6 +129,10 @@ func (s *MigrationService) RestoreAlbumPhoto(ctx context.Context, mapping domain
 	desired := slices.Insert(slices.Clone(previous), position, attachment)
 	if err := editor.RestoreWallPhotoOrder(ctx, mapping.VKGroupID, vkPostID, carousel, previous, desired); err != nil {
 		return err
+	}
+
+	if review != nil && review.Confirmation == "" {
+		return nil
 	}
 
 	if err := mediaRepo.MarkAlbumPhotoRestored(ctx, target.ID, target.VKAttachmentID); err != nil {
