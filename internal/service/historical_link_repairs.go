@@ -195,10 +195,16 @@ func runHistoricalBatch(ctx context.Context, step func() (bool, error)) error {
 
 func (g *historicalLinkGate) waitEdit(ctx context.Context) error {
 	g.mu.Lock()
-	delay := time.Until(g.nextEdit)
+	nextEdit := g.nextEdit
 	g.mu.Unlock()
+
+	delay := time.Until(nextEdit)
 	if delay <= 0 {
 		return ctx.Err()
+	}
+
+	if deadline, ok := ctx.Deadline(); ok && !nextEdit.Before(deadline) {
+		return context.DeadlineExceeded
 	}
 
 	timer := time.NewTimer(delay)

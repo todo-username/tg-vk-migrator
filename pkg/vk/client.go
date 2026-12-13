@@ -141,6 +141,11 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	for attempt := 0; ; attempt++ {
 		if paced {
 			if waitErr := pacing.wait(ctx); waitErr != nil {
+				// Если повтор не помещается в срок прохода, сохраняем отказ уже отправленного запроса.
+				if attempt > 0 {
+					return resp, err
+				}
+
 				return resp, waitErr
 			}
 		}

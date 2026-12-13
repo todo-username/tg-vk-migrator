@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,12 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 	posts := repository.NewPostRepository(db)
 	comments := repository.NewCommentRepository(db)
 	post := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 1, Status: domain.StatusCompleted, CreatedAt: time.Unix(1, 0)}
+	batch := outcome == "deferred" || outcome == "auth" || outcome == "flood" || outcome == "uncertain" || outcome == "captcha"
 	method, id := "wall.editComment", int64(202)
+	if batch {
+		id = 203
+	}
+
 	if outcome == "post" {
 		post.Text, method, id = original, "wall.edit", 0
 	}
@@ -77,7 +83,6 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			t.Fatal(err)
 		}
 	}
-	batch := outcome == "deferred" || outcome == "auth" || outcome == "flood" || outcome == "uncertain" || outcome == "captcha"
 	if batch {
 		if err := comments.Create(ctx, &domain.Comment{PostID: post.ID, TelegramMessageID: 4, Text: original,
 			Status: domain.StatusPending, CreatedAt: time.Unix(4, 0)}); err != nil {
@@ -87,7 +92,7 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		if err != nil || len(rows) != 2 || rows[1].TelegramMessageID != 4 {
 			t.Fatal("missing second comment")
 		}
-		if err := comments.MarkCompleted(ctx, rows[1].ID, 203, nil, []int64{203}); err != nil {
+		if err := comments.MarkCompleted(ctx, rows[1].ID, 202, nil, []int64{202}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,20 +133,20 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			record := int64(201)
 			if id != 0 {
 				record = id
-				if r.FormValue("comment_id") == "203" {
+				if r.FormValue("comment_id") == "202" && batch {
 					if outcome != "deferred" {
 						t.Fatal("batch continued after failed edit")
 					}
-					record = 203
+					record = 202
 				}
 			}
 			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"can_edit":%t,"owner_id":-9,"post_id":201,"text":%q,"reply_to_comment":%d,
-				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, record, outcome != "deferred" || record == 203, text, parent, photo)
+				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, record, outcome != "deferred" || record == 202, text, parent, photo)
 		case "/method/" + method:
 			edits++
-			wantComment := "202"
+			wantComment := strconv.FormatInt(id, 10)
 			if outcome == "deferred" {
-				wantComment = "203"
+				wantComment = "202"
 			}
 			if _, err := os.Stat(path); err != nil || r.FormValue("owner_id") != "-9" || r.FormValue("message") != desired ||
 				r.FormValue("attachments") != "photo-9_5_privateKey" || id > 0 && r.FormValue("comment_id") != wantComment ||
@@ -245,8 +250,8 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 	if batch {
 		var waiting, done, total int
 		queryErr := db.QueryRowContext(ctx, `
-			SELECT count(*) FILTER (WHERE vk_comment_id=202 AND state='waiting' AND plan IS NOT NULL AND next_attempt_at>NOW()),
-			       count(*) FILTER (WHERE vk_comment_id=203 AND state='done' AND plan IS NULL), count(*)
+			SELECT count(*) FILTER (WHERE vk_comment_id=203 AND state='waiting' AND plan IS NOT NULL AND next_attempt_at>NOW()),
+			       count(*) FILTER (WHERE vk_comment_id=202 AND state='done' AND plan IS NULL), count(*)
 			FROM historical_link_repairs WHERE vk_comment_id IN (202,203)`).Scan(&waiting, &done, &total)
 		if queryErr != nil || waiting != 1 || edits == 0 || outcome != "flood" && edits != 1 {
 			t.Fatalf("unexpected batch state: %v waiting=%d edits=%d", queryErr, waiting, edits)
