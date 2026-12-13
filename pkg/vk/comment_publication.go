@@ -252,7 +252,7 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 		}
 
 		if bool(item.Deleted) {
-			return wallCommentWithEditability{}, errDeletedReplyParent
+			return wallCommentWithEditability{}, fmt.Errorf("%w: comment %d is deleted", errDeletedReplyParent, commentID)
 		}
 
 		if int64(item.PostID) == postID {
@@ -296,7 +296,7 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 }
 
 var errReplyParentAccess = fmt.Errorf("VK denied direct access to the comment: %w", api.ErrAccess)
-var errDeletedReplyParent = fmt.Errorf("%w: VK marked the comment as deleted", ErrCommentPublicationConflict)
+var errDeletedReplyParent = fmt.Errorf("%w: deleted comment", ErrCommentPublicationConflict)
 var errReplyParentParameter = fmt.Errorf("VK API error 100 (missing or invalid parameter; VK mentioned reply_to_comment): %w", api.ErrParam)
 
 type deletedReplyFallbackKey struct{}
