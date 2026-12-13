@@ -227,3 +227,58 @@ func (r *PostRepository) QuarantineHistoricalEdit(ctx context.Context, mapping d
 
 	return nil
 }
+
+// HistoricalConflictPlan возвращает только конфликт с сохранённым планом исходной пары.
+func (r *PostRepository) HistoricalConflictPlan(ctx context.Context, mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate) error {
+	var plan []byte
+	err := r.db.QueryRowContext(ctx, `
+		SELECT plan FROM historical_link_repairs WHERE version=$1 AND telegram_channel_id=$2 AND vk_group_id=$3
+			AND vk_post_id=$4 AND vk_comment_id=$5 AND state='conflict' AND plan IS NOT NULL`,
+		candidate.Version, mapping.TelegramChannelID, mapping.VKGroupID, candidate.PostID, candidate.CommentID).Scan(&plan)
+	if err != nil {
+		return err
+	}
+
+	candidate.Plan = plan
+
+	return nil
+}
+
+// SingleCommentReceipt исключает неоднозначные записи, составные комментарии и незавершённое восстановление.
+func (r *PostRepository) SingleCommentReceipt(ctx context.Context, postID, commentID int64, reply int) (int64, string, error) {
+	var id int64
+	var ref string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT c.id, c.vk_attachment FROM comments c
+		WHERE c.post_id=$1 AND c.status='completed' AND NOT c.vk_publication_pending AND c.vk_repair_attachment=''
+		  AND c.vk_comment_id=$2 AND (COALESCE(c.vk_comment_ids,'[]'::jsonb) IN ('[]'::jsonb,jsonb_build_array($2::bigint)))
+		  AND NOT (c.vk_media_uploads ? 'excluded_photo')
+		  AND COALESCE((SELECT COALESCE((par.vk_comment_ids->>-1)::bigint,par.vk_comment_id)
+		    FROM comments par WHERE par.post_id=c.post_id AND par.status='completed' AND c.telegram_reply_to_id>0
+		      AND (par.telegram_message_id=c.telegram_reply_to_id OR par.telegram_album_ids @> jsonb_build_array(c.telegram_reply_to_id))),0)=$3
+		  AND NOT EXISTS (SELECT 1 FROM comments other WHERE other.post_id=c.post_id AND other.id<>c.id
+		    AND (other.vk_comment_id=$2 OR other.vk_comment_ids @> jsonb_build_array($2::bigint)))`, postID, commentID, reply).Scan(&id, &ref)
+
+	return id, ref, err
+}
+
+// ApproveHistoricalConflict сохраняет старый план внутри нового и не меняет срок следующей попытки.
+func (r *PostRepository) ApproveHistoricalConflict(ctx context.Context, mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate, plan []byte, changed bool) error {
+	state := "waiting"
+	if !changed {
+		state = "done"
+	}
+
+	args := append(historicalPlanArgs(mapping, candidate), string(plan), state)
+	result, err := r.db.ExecContext(ctx, "UPDATE historical_link_repairs SET state=$8, plan=$7::jsonb WHERE "+
+		historicalPlanMatch+" AND state='conflict'", args...)
+	if err != nil {
+		return err
+	}
+
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return errors.New("historical conflict or plan changed")
+	}
+
+	return nil
+}

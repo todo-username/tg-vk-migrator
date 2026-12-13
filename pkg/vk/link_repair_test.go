@@ -1,10 +1,15 @@
 package vk
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/telegram-vk-migrator/internal/domain"
 )
 
 func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
@@ -23,7 +28,7 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 		case "/method/wall.editComment":
 			edits++
 			if r.FormValue("owner_id") != "-900000001" || r.FormValue("comment_id") != "202" ||
-				r.FormValue("message") != updated || r.FormValue("attachments") != "photo-900000001_5_p,doc-900000001_6" ||
+				r.FormValue("message") != updated || r.FormValue("attachments") != "photo-900000001_5_rotated,doc-900000001_6" ||
 				r.FormValue("reply_to_comment") != "" {
 				t.Error("edit did not preserve the record or ordered attachments")
 			}
@@ -46,12 +51,11 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 	}
 
 	key = "rotated"
-	_, _, keyErr := run(original, state, true)
+	rotated, _, keyErr := run(original, state, false)
 
-	if !errors.Is(keyErr, ErrLinkRepairStateConflict) || !errors.Is(keyErr, ErrLinkRepairConflict) || edits != 0 {
+	if keyErr != nil || rotated != state || edits != 0 {
 		t.Fatalf("changed access key: edits=%d error=%v", edits, keyErr)
 	}
-	key = "p"
 	parent = 13
 	if _, _, err := run(original, state, true); err == nil || edits != 0 {
 		t.Fatalf("changed native reply was not rejected: edits=%d error=%v", edits, err)
@@ -122,16 +126,19 @@ func TestRepairPublishedDocumentKeyConflict(t *testing.T) {
 	if err != nil || state == "" {
 		t.Fatalf("dry-run: %v", err)
 	}
+	legacy := linkRepairSnapshot{reply: 12, parents: []int{11}, attachments: []string{"doc-9_6"}}
+	old := legacy.state(9, 201, 202, "Автор", "Адресат", false)
 	key = "fixture"
 
-	_, _, err = run(state, true)
+	current, _, previewErr := run(state, false)
+	_, _, err = run(old, true)
 
-	if !errors.Is(err, ErrLinkRepairStateConflict) || edits != 0 {
+	if current != state || previewErr != nil || !errors.Is(err, ErrLinkRepairStateConflict) || edits != 0 {
 		t.Fatalf("edits=%d error=%v", edits, err)
 	}
 }
 
-// Новый ID при контрольном чтении не позволяет подтвердить результат старым планом.
+// Без доказательств содержимого новый ID не позволяет подтвердить результат.
 func TestRepairPublishedPhotoCopyAfterEdit(t *testing.T) {
 	for _, commentID := range []int64{0, 202} {
 		t.Run(fmt.Sprint(commentID), func(t *testing.T) {
@@ -173,5 +180,52 @@ func TestRepairPublishedPhotoCopyAfterEdit(t *testing.T) {
 				t.Fatalf("edits=%d apply=%v retry=%v", edits, applyErr, retryErr)
 			}
 		})
+	}
+}
+
+func TestPreviewCommentRepair(t *testing.T) {
+	text, edits := "Автор", 0
+	photoID := 30
+	original := repairTestPhoto(t, 1)
+	receipt := domain.CommentPhotoReceipt{FullSize: []domain.PhotoFingerprint{photoFingerprint(t.Context(), original, 0, 0)}}
+	ctx := WithCommentPhotoReceipts(t.Context(), map[string]domain.CommentPhotoReceipt{"photo7_17": receipt})
+	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/method/wall.getComment":
+			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":202,"post_id":201,"owner_id":-9,"from_id":-9,
+				"text":%q,"reply_to_comment":12,"parents_stack":[11],"attachments":[{"type":"photo",
+				"photo":{"owner_id":-9,"id":%d,"album_id":-8,"access_key":"private_key",
+				"sizes":[{"width":1024,"height":512,"url":"https://cdn.userapi.com/test"}]}}]}]}}`, text, photoID))
+		case "/method/wall.editComment":
+			if r.FormValue("attachments") != "photo-9_30_private_key" {
+				t.Error("expected current attachment")
+			}
+
+			edits++
+			text, photoID = r.FormValue("message"), 31
+			writeJSON(w, `{"response":1}`)
+		default:
+			t.Errorf("unexpected method %s", r.URL.Path)
+		}
+	})
+	client.httpClient = &http.Client{Transport: photoTestTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(original))}, nil
+	})}
+	preview := func(reply, parent int) (string, bool, error) {
+		return client.PreviewCommentRepair(ctx, 9, 201, 202, "Автор", "Адресат", "photo7_17", reply, []int{parent}, false)
+	}
+	state, changed, err := preview(12, 11)
+	if err != nil || !changed || strings.Contains(state, "private") || edits != 0 {
+		t.Fatalf("preview: changed=%t edits=%d err=%v", changed, edits, err)
+	}
+
+	_, _, replyErr := preview(13, 11)
+	_, _, parentErr := preview(12, 12)
+	_, applied, applyErr := client.RepairPublishedText(ctx, 9, 201, 202, "Автор", "Адресат", state, false, true)
+	_, repeated, repeatErr := client.RepairPublishedText(ctx, 9, 201, 202, "Автор", "Адресат", state, false, true)
+
+	if !errors.Is(replyErr, ErrLinkRepairStateConflict) || !errors.Is(parentErr, ErrLinkRepairStateConflict) ||
+		applyErr != nil || !applied || repeatErr != nil || repeated || edits != 1 {
+		t.Fatalf("reply=%v parents=%v apply=%v repeat=%v edits=%d", replyErr, parentErr, applyErr, repeatErr, edits)
 	}
 }

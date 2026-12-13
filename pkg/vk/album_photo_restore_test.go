@@ -1,8 +1,10 @@
 package vk
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -50,6 +52,77 @@ func TestRestoreWallPhotoOrderPreservesExistingPost(t *testing.T) {
 			}
 			if err := client.RestoreWallPhotoOrder(t.Context(), 9, 99, true, previous, desired); err != nil || edits != 1 {
 				t.Fatalf("replayed edit: edits=%d err=%v", edits, err)
+			}
+		})
+	}
+}
+
+// Квитанция загрузки и опубликованная копия первой фотографии альбома 1287.
+func TestRestoreWallPhotoOrderPublishedCopy(t *testing.T) {
+	for _, outcome := range []string{"copy", "different", "changed_after_edit", "reply", "text"} {
+		t.Run(outcome, func(t *testing.T) {
+			original, different := repairTestPhoto(t, 1), repairTestPhoto(t, 2)
+			previous := []string{"photo1099472842_456246595", "video-236346904_7"}
+			desired := []string{previous[0], "photo1099472842_8", previous[1]}
+			edits := 0
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/method/photos.getById":
+					if r.FormValue("photos") != "1099472842_456246595" {
+						t.Error("unexpected photo lookup")
+					}
+
+					writeJSON(w, `{"response":[{"owner_id":1099472842,"id":456246595,"sizes":[
+						{"width":1024,"height":512,"url":"https://cdn.userapi.com/original"}]}]}`)
+				case "/method/wall.getById":
+					middle, text, reply := "", "caption", 12
+					if edits > 0 {
+						middle = `{"type":"photo","photo":{"owner_id":1099472842,"id":8}},`
+						if outcome == "reply" {
+							reply++
+						}
+						if outcome == "text" {
+							text = "changed"
+						}
+					}
+
+					writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":1287,"owner_id":-236346904,"from_id":-236346904,
+						"text":%q,"reply_post_id":%d,"attachments":[{"type":"photo","photo":{"owner_id":-236346904,
+						"id":%d,"album_id":-7,"access_key":"current","sizes":[{"width":1024,"height":512,
+						"url":"https://cdn.userapi.com/copy"}]}},%s{"type":"video","video":{"owner_id":-236346904,"id":7}}]}]}}`,
+						text, reply, 457240861+edits, middle))
+				case "/method/wall.edit":
+					edits++
+					if r.FormValue("attachments") != "photo-236346904_457240861_current,photo1099472842_8,video-236346904_7" {
+						t.Error("unexpected album order or access key")
+					}
+
+					writeJSON(w, `{"response":{"post_id":1287}}`)
+				default:
+					t.Errorf("unexpected method %s", r.URL.Path)
+				}
+			})
+			client.httpClient = &http.Client{Transport: photoTestTransport(func(req *http.Request) (*http.Response, error) {
+				data := original
+				if req.URL.Path == "/copy" && (outcome == "different" || outcome == "changed_after_edit" && edits > 0) {
+					data = different
+				}
+
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+			})}
+
+			err := client.RestoreWallPhotoOrder(t.Context(), 236346904, 1287, true, previous, desired)
+
+			if outcome == "copy" {
+				if err != nil || client.RestoreWallPhotoOrder(t.Context(), 236346904, 1287, true, previous, desired) != nil || edits != 1 {
+					t.Fatalf("edits=%d err=%v", edits, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrLinkRepairConflict) || outcome == "different" && edits != 0 || outcome != "different" && edits != 1 {
+				t.Fatalf("edits=%d err=%v", edits, err)
 			}
 		})
 	}

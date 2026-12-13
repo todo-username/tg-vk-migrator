@@ -336,17 +336,7 @@ func TestCommentPhotoSavesProcessedEvidenceBeforeVerification(t *testing.T) {
 
 func TestPhotoCopyVerificationWithUploadReceipt(t *testing.T) {
 	const source = "photo7_17"
-	encode := func(red uint8) []byte {
-		img := image.NewRGBA(image.Rect(0, 0, 1024, 512))
-		img.SetRGBA(0, 0, color.RGBA{R: red, A: 255})
-		var data bytes.Buffer
-		if err := png.Encode(&data, img); err != nil {
-			t.Fatal(err)
-		}
-
-		return data.Bytes()
-	}
-	original := encode(1)
+	original := repairTestPhoto(t, 1)
 	receipt := domain.CommentPhotoReceipt{FullSize: []domain.PhotoFingerprint{photoFingerprint(t.Context(), original, 0, 0)}}
 	for _, tc := range []struct {
 		name  string
@@ -354,7 +344,7 @@ func TestPhotoCopyVerificationWithUploadReceipt(t *testing.T) {
 		match bool
 	}{
 		{"копия", original, true},
-		{"другое содержимое", encode(2), false},
+		{"другое содержимое", repairTestPhoto(t, 2), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := WithCommentPhotoReceipts(t.Context(), map[string]domain.CommentPhotoReceipt{source: receipt})
@@ -380,4 +370,17 @@ func TestPhotoCopyVerificationWithUploadReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func repairTestPhoto(t *testing.T, red uint8) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 1024, 512))
+	img.SetRGBA(0, 0, color.RGBA{R: red, A: 255})
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
+		t.Fatal(err)
+	}
+
+	return data.Bytes()
 }

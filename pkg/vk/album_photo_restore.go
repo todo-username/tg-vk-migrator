@@ -26,12 +26,12 @@ func (c *Client) RestoreWallPhotoOrder(ctx context.Context, groupID, postID int6
 		return err
 	}
 
-	if len(desired) > 0 && slices.EqualFunc(before.attachments, desired, sameWallAlbumAttachment) {
-		return nil
+	if len(desired) > 0 && len(before.attachments) == len(desired) {
+		return c.verifyRepairAttachments(ctx, groupID, before, desired)
 	}
 
-	if !slices.EqualFunc(before.attachments, previous, sameWallAlbumAttachment) {
-		return fmt.Errorf("%w: wall album differs from saved attachment receipts", ErrLinkRepairConflict)
+	if err := c.verifyRepairAttachments(ctx, groupID, before, previous); err != nil {
+		return fmt.Errorf("%w: wall album differs from saved attachment receipts: %w", ErrLinkRepairConflict, err)
 	}
 
 	if len(desired) == 0 {
@@ -39,16 +39,18 @@ func (c *Client) RestoreWallPhotoOrder(ctx context.Context, groupID, postID int6
 	}
 
 	// Ключи уже опубликованных вложений берём из текущей записи VK.
-	attachments := slices.Clone(desired)
-	for i, ref := range attachments {
-		for _, current := range before.attachments {
-			if sameWallAlbumAttachment(ref, current) {
-				attachments[i] = current
-				break
-			}
-		}
+	position := 0
+	for position < len(previous) && sameWallAlbumAttachment(previous[position], desired[position]) {
+		position++
 	}
 
+	inserted := desired[position]
+	if slices.ContainsFunc(before.attachments, func(ref string) bool { return sameWallAlbumAttachment(ref, inserted) }) {
+		return ErrLinkRepairStateConflict
+	}
+
+	attachments := slices.Insert(slices.Clone(before.attachments), position, inserted)
+	types := slices.Insert(slices.Clone(before.types), position, "photo")
 	if err := c.EditPostText(ctx, groupID, postID, before.text, attachments, carousel); err != nil {
 		return err
 	}
@@ -59,11 +61,11 @@ func (c *Client) RestoreWallPhotoOrder(ctx context.Context, groupID, postID int6
 	}
 
 	if after.text != before.text || after.reply != before.reply || after.replyOwner != before.replyOwner ||
-		!slices.Equal(after.parents, before.parents) || !slices.EqualFunc(after.attachments, desired, sameWallAlbumAttachment) {
+		!slices.Equal(after.parents, before.parents) || !slices.Equal(after.types, types) {
 		return fmt.Errorf("%w: VK did not confirm the requested album and unchanged text and reply", ErrLinkRepairConflict)
 	}
 
-	return nil
+	return c.verifyRepairAttachments(ctx, groupID, after, desired)
 }
 
 func sameWallAlbumAttachment(a, b string) bool {

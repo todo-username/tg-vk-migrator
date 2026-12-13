@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,18 +11,20 @@ import (
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 // LinkRepairRequest ограничивает ремонт одной ссылкой в одной записи VK.
 type LinkRepairRequest struct {
-	ChannelID       int64  `json:"telegram_channel_id"`
-	GroupID         int64  `json:"vk_group_id"`
-	PostID          int64  `json:"vk_post_id"`
-	CommentID       int64  `json:"vk_comment_id"`
-	TelegramURL     string `json:"telegram_url"`
-	ChannelUsername string `json:"telegram_channel_username"`
-	ExpectedText    string `json:"expected_text"`
-	ExpectedVKState string `json:"expected_vk_state"`
+	Conflict        *HistoricalConflict `json:"historical_conflict,omitempty"`
+	ChannelID       int64               `json:"telegram_channel_id"`
+	GroupID         int64               `json:"vk_group_id"`
+	PostID          int64               `json:"vk_post_id"`
+	CommentID       int64               `json:"vk_comment_id"`
+	TelegramURL     string              `json:"telegram_url"`
+	ChannelUsername string              `json:"telegram_channel_username"`
+	ExpectedText    string              `json:"expected_text"`
+	ExpectedVKState string              `json:"expected_vk_state"`
 }
 
 type linkRepairVK interface {
@@ -82,11 +85,15 @@ type linkRepairTarget struct {
 }
 
 type linkRepairPlan struct {
-	Previous      string
-	Desired       string
-	State         string
-	Targets       []linkRepairTarget
-	HeaderChanged bool
+	Previous         string
+	Desired          string
+	State            string
+	Targets          []linkRepairTarget
+	HeaderChanged    bool
+	OriginalPlan     json.RawMessage `json:",omitempty"`
+	ReceiptCommentID int64           `json:",omitempty"`
+	ReceiptIdentity  string          `json:",omitempty"`
+	ReceiptReply     int             `json:",omitempty"`
 }
 
 func (attempt *historicalLinkAttempt) repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comments commentRepository, client linkRepairVK,
@@ -112,6 +119,18 @@ func (attempt *historicalLinkAttempt) repairLinkPlan(ctx context.Context, posts 
 	lockedID, carousel, err := posts.LinkRepairRecord(ctx, mapping, vkPostID, vkCommentID)
 	if err != nil || lockedID != postID {
 		return "", false, errors.Join(errors.New("VK record changed while starting repair"), err)
+	}
+
+	if plan.ReceiptCommentID != 0 {
+		id, ref, err := posts.SingleCommentReceipt(ctx, postID, vkCommentID, plan.ReceiptReply)
+		if err != nil || id != plan.ReceiptCommentID || vk.SingleRepairIdentity(ref) != plan.ReceiptIdentity || plan.ReceiptIdentity == "" {
+			return "", false, errors.New("historical comment receipt changed")
+		}
+
+		ctx, err = commentPhotoContext(ctx, comments, id, []string{ref})
+		if err != nil {
+			return "", false, err
+		}
 	}
 
 	attempt.stage = "vk_target"

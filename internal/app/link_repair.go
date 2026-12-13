@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/telegram-vk-migrator/internal/config"
@@ -32,5 +33,20 @@ func RepairPublishedLink(ctx context.Context, cfg *config.Config, log logger.Log
 		return "", "", false, err
 	}
 	mapping := domain.ChannelMapping{TelegramChannelID: request.ChannelID, VKGroupID: groupID}
+	if request.Conflict != nil {
+		if apply && (!cfg.VKRepairHistoricalLinks || cfg.VKRepairHistoricalLinksDryRun) {
+			return "", "", false, errors.New("historical approval requires true mode")
+		}
+
+		key := service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key"))
+		state, changed, err := service.ReviewHistoricalConflict(ctx, repository.NewPostRepository(db), repository.NewCommentRepository(db),
+			client, key, mapping, request, apply)
+		if err != nil {
+			return "", "", false, errors.New("historical approval failed; check mode, journal, pair, plan, reply, attachment evidence and preview")
+		}
+
+		return "", state, changed, nil
+	}
+
 	return service.RepairPublishedLink(ctx, repository.NewPostRepository(db), repository.NewCommentRepository(db), client, mapping, request, apply)
 }

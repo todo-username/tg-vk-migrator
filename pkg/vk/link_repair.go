@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
+
+	"github.com/SevereCloud/vksdk/v3/object"
 )
 
 var ErrLinkRepairConflict = errors.New("VK publication conflicts with the expected link repair state")
@@ -16,8 +19,11 @@ var ErrLinkRepairStateConflict = fmt.Errorf("%w: attachments or reply differ fro
 var ErrLinkRepairTextConflict = fmt.Errorf("%w: current VK text differs from expected text", ErrLinkRepairConflict)
 
 type linkRepairSnapshot struct {
+	comment     *object.WallWallComment
+	post        *object.WallWallpost
 	text        string
 	attachments []string
+	types       []string
 	reply       int
 	replyOwner  int
 	parents     []int
@@ -30,9 +36,24 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 		return "", false, err
 	}
 
+	// Старые планы и журналы проверяем без преобразования исходного хеша.
 	state := before.state(groupID, postID, commentID, previous, desired, carousel)
+	expected := before.attachments
+	if expectedState == "" || strings.HasPrefix(expectedState, "v2:") {
+		expected, err = before.repairIdentities(expectedState)
+		if err != nil {
+			return "", false, err
+		}
+
+		state = before.identityState(groupID, postID, commentID, previous, desired, carousel, expected)
+	}
+
 	if (apply || expectedState != "") && expectedState != state {
 		return "", false, ErrLinkRepairStateConflict
+	}
+
+	if err := c.verifyRepairAttachments(ctx, groupID, before, expected); err != nil {
+		return "", false, err
 	}
 
 	if before.text == desired {
@@ -67,8 +88,20 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 	}
 
 	if after.text != desired || before.reply != after.reply || before.replyOwner != after.replyOwner ||
-		!slices.Equal(before.parents, after.parents) || !slices.Equal(before.attachments, after.attachments) {
+		!slices.Equal(before.parents, after.parents) || !slices.Equal(before.types, after.types) {
 		return "", false, errors.New("VK did not confirm the requested text with unchanged attachments and reply")
+	}
+
+	// Если исходный снимок ещё доступен по тому же ID, используем его ключ только для чтения.
+	for i, ref := range before.attachments {
+		if repairIdentity(ref) == expected[i] {
+			expected[i] = ref
+		}
+	}
+
+	if err := c.verifyRepairAttachments(ctx, groupID, after, expected); err != nil {
+		// После отправки сохраняем неопределённый результат для штатной сверки журнала.
+		return "", false, errors.New("VK did not confirm the requested attachments")
 	}
 
 	return state, true, nil
@@ -118,8 +151,9 @@ func (c *Client) readLinkRepairSnapshot(ctx context.Context, groupID, postID, co
 		if err != nil {
 			return linkRepairSnapshot{}, err
 		}
-		snapshot := linkRepairSnapshot{text: item.Text, reply: item.ReplyToComment, parents: item.ParentsStack}
+		snapshot := linkRepairSnapshot{comment: &item, text: item.Text, reply: item.ReplyToComment, parents: item.ParentsStack}
 		for _, attachment := range nativeCommentAttachments(item) {
+			snapshot.types = append(snapshot.types, attachment.Type)
 			var key string
 			switch attachment.Type {
 			case "photo":
@@ -147,8 +181,9 @@ func (c *Client) readLinkRepairSnapshot(ctx context.Context, groupID, postID, co
 	if item == nil {
 		return linkRepairSnapshot{}, errors.New("VK post is missing")
 	}
-	snapshot := linkRepairSnapshot{text: item.Text, reply: item.ReplyPostID, replyOwner: item.ReplyOwnerID, parents: item.ParentsStack}
+	snapshot := linkRepairSnapshot{post: item, text: item.Text, reply: item.ReplyPostID, replyOwner: item.ReplyOwnerID, parents: item.ParentsStack}
 	for _, attachment := range item.Attachments {
+		snapshot.types = append(snapshot.types, attachment.Type)
 		var identity, key string
 		switch attachment.Type {
 		case "photo":

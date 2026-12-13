@@ -208,6 +208,11 @@ func fingerprintsMatch(a, b []domain.PhotoFingerprint) bool {
 // verifyCommentPhotoCopies сверяет только позиции, в которых сменился ID вложения.
 // Остальные позиции подтверждаются по точным ID.
 func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallWallComment, expected []string, positions []int, photos []object.PhotosPhoto) error {
+	return c.verifyPhotoCopies(ctx, "vk_comment_id", item.ID, expected, positions, photos)
+}
+
+// Для стены и комментария используем одинаковые доказательства содержимого опубликованной копии.
+func (c *Client) verifyPhotoCopies(ctx context.Context, field string, recordID int, expected []string, positions []int, photos []object.PhotosPhoto) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -285,7 +290,7 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 		for j := range references {
 			if j != i && (fingerprintsMatch(references[j], actual) || fingerprintsMatch(smallRefs[j], actual) ||
 				exactSmall && fingerprintsMatch(refs[j], actual)) {
-				return fmt.Errorf("%w: comment %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, item.ID, positions[i]+1)
+				return fmt.Errorf("%w: record %d has ambiguous photo evidence at position %d", ErrCommentPhotoUnverified, recordID, positions[i]+1)
 			}
 		}
 
@@ -311,13 +316,13 @@ func (c *Client) verifyCommentPhotoCopies(ctx context.Context, item object.WallW
 				}
 			}
 
-			return fmt.Errorf("%w: comment %d has unexpected attachments or no exact photo evidence at position %d",
-				ErrCommentPhotoUnverified, item.ID, positions[i]+1)
+			return fmt.Errorf("%w: record %d has unexpected attachments or no exact photo evidence at position %d",
+				ErrCommentPhotoUnverified, recordID, positions[i]+1)
 		}
 	}
 
 	for i, photo := range photos {
-		c.log.Info("VK comment photo copy verified", "vk_comment_id", item.ID,
+		c.log.Info("VK photo copy verified", field, recordID,
 			"source_photo", commentAttachmentIdentity(expected[positions[i]]), "published_photo", photo.ToAttachment())
 	}
 

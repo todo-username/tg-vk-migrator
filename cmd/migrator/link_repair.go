@@ -48,6 +48,22 @@ func runLinkRepair(ctx context.Context, log logger.Logger, args []string) error 
 	if err != nil {
 		return err
 	}
+	if request.Conflict != nil {
+		status := "preview"
+		if *apply {
+			status = "done"
+			if changed {
+				status = "waiting"
+			}
+		}
+
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Status    string `json:"status"`
+			NeedsEdit bool   `json:"needs_edit"`
+			VKState   string `json:"vk_state"`
+		}{Status: status, NeedsEdit: changed, VKState: state})
+	}
+
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		DryRun      bool   `json:"dry_run"`
 		NeedsChange bool   `json:"changed_or_would_change"`
