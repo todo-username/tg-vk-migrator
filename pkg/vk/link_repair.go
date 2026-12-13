@@ -11,6 +11,10 @@ import (
 
 var ErrLinkRepairConflict = errors.New("VK publication conflicts with the expected link repair state")
 
+var ErrLinkRepairStateConflict = fmt.Errorf("%w: attachments or reply differ from the approved dry-run", ErrLinkRepairConflict)
+
+var ErrLinkRepairTextConflict = fmt.Errorf("%w: current VK text differs from expected text", ErrLinkRepairConflict)
+
 type linkRepairSnapshot struct {
 	text        string
 	attachments []string
@@ -28,7 +32,7 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 
 	state := before.state(groupID, postID, commentID, previous, desired, carousel)
 	if (apply || expectedState != "") && expectedState != state {
-		return "", false, fmt.Errorf("%w: attachments or reply differ from the approved dry-run", ErrLinkRepairConflict)
+		return "", false, ErrLinkRepairStateConflict
 	}
 
 	if before.text == desired {
@@ -36,7 +40,7 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 	}
 
 	if before.text != previous {
-		return "", false, fmt.Errorf("%w: current VK text differs from expected text", ErrLinkRepairConflict)
+		return "", false, ErrLinkRepairTextConflict
 	}
 
 	if !apply {

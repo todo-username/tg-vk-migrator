@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
 type historicalLinkFixtureVK struct {
@@ -289,5 +291,92 @@ func TestHistoricalLinkGateCancelsRepairWhenMigrationResumes(t *testing.T) {
 
 	if !errors.Is(runCtx.Err(), context.Canceled) {
 		t.Fatal("repair was not cancelled when migration resumed")
+	}
+}
+
+type historicalLinkLog struct {
+	nopLogger
+	line string
+}
+
+func (l *historicalLinkLog) Warn(msg string, fields ...any) {
+	l.line = fmt.Sprint(msg, fields)
+}
+
+func TestHistoricalLinkIdleContextLog(t *testing.T) {
+	for _, reason := range []string{"canceled", "deadline_exceeded"} {
+		t.Run(reason, func(t *testing.T) {
+			db := sql.OpenDB(linkEditConnector{})
+			defer db.Close()
+			log := &historicalLinkLog{}
+			s := MigrationService{cfg: &config.Config{ChannelMappings: map[int64]int64{1: 9}}, postRepo: repository.NewPostRepository(db), log: log}
+			s.historicalLinks.setIdle(1, true)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if reason == "deadline_exceeded" {
+				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+			}
+
+			err := s.repairHistoricalLinks(ctx, domain.ChannelMapping{TelegramChannelID: 1, VKGroupID: 9})
+
+			if !errors.Is(err, ctx.Err()) || !strings.Contains(log.line, "stage idle") || !strings.Contains(log.line, "reason "+reason) {
+				t.Fatalf("err=%v log=%q", err, log.line)
+			}
+		})
+	}
+}
+
+func (l *historicalLinkLog) Info(msg string, fields ...any) {
+	l.line = fmt.Sprint(msg, fields)
+}
+
+func TestHistoricalLinkAttemptLog(t *testing.T) {
+	secret := errors.New("access_token=private access_key=private request=private")
+	challenge := &vk.CaptchaError{Method: "wall.editComment", SID: "privateSID", RedirectURI: "https://private", Image: "privateImage"}
+	wrapped := fmt.Errorf("private: %w", challenge)
+	for _, test := range []struct {
+		stage, state         string
+		err, runErr, saveErr error
+		want                 string
+	}{
+		{"vk_apply", "waiting", wrapped, nil, nil, "vk_method wall.editComment reason captcha"},
+		{"vk_read", "waiting", &vk.CaptchaError{Method: "wall.getById?private"}, nil, nil, "reason captcha"},
+		{"idle", "waiting", nil, nil, nil, "reason queue_busy"},
+		{"lock", "waiting", secret, nil, nil, "reason lock_failed"},
+		{"vk_target", "waiting", secret, nil, nil, "reason vk_error"},
+		{"save_plan", "waiting", secret, nil, nil, "reason save_plan_failed"},
+		{"vk_apply", "unsaved", nil, nil, secret, "save_result failed reason save_failed"},
+		{"vk_apply", "unsaved", wrapped, nil, secret, "vk_method wall.editComment save_result failed reason captcha"},
+		{"lock", "unsaved", secret, context.DeadlineExceeded, nil, "reason deadline_exceeded"},
+		{"vk_apply", "unsaved", nil, context.Canceled, nil, "reason canceled"},
+		{"vk_apply", "conflict", vk.ErrLinkRepairStateConflict, nil, nil, "reason state_mismatch"},
+		{"vk_apply", "conflict", vk.ErrLinkRepairTextConflict, nil, nil, "reason text_mismatch"},
+		{"vk_apply", "done", nil, nil, nil, "state done"},
+	} {
+		t.Run(test.want, func(t *testing.T) {
+			log := &historicalLinkLog{}
+			s := MigrationService{log: log}
+			candidate := &repository.HistoricalLinkCandidate{Version: 6, PostID: 21, CommentID: 22, Text: "private", Plan: []byte("private")}
+			attempt := historicalLinkAttempt{candidate: candidate, stage: test.stage, state: test.state, err: test.err}
+			if test.state == "unsaved" {
+				attempt.state = "waiting"
+			}
+
+			s.logHistoricalLinkAttempt(domain.ChannelMapping{VKGroupID: 9}, attempt, test.runErr, test.saveErr)
+
+			for _, field := range []string{"vk_group_id 9", "version 6", "vk_post_id 21", "vk_comment_id 22", "stage " + test.stage, "state " + test.state, test.want} {
+				if !strings.Contains(log.line, field) || strings.Contains(log.line, "private") {
+					t.Fatalf("unexpected diagnostic: %s", log.line)
+				}
+			}
+		})
+	}
+
+	err := historicalLinkError{errors.Join(wrapped, secret)}
+
+	var got *vk.CaptchaError
+	if strings.Contains(err.Error(), "private") || !errors.As(err, &got) || got != challenge || !errors.Is(err, secret) {
+		t.Fatal("unsafe or lost worker error")
 	}
 }

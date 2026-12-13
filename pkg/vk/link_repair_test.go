@@ -1,6 +1,7 @@
 package vk
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -10,14 +11,15 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 	const original = "Ответ на элемент №10 альбома публикации: https://t.me/fixture_channel1/601?single"
 	const updated = "Ответ на элемент №10 альбома публикации: https://vk.ru/wall-900000001_201"
 	text := original
+	key := "p"
 	parent, edits := 12, 0
 	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/method/wall.getComment":
 			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":202,"post_id":201,"owner_id":-900000001,
 				"text":%q,"reply_to_comment":%d,"parents_stack":[12],"attachments":[
-				{"type":"photo","photo":{"owner_id":-900000001,"id":5,"access_key":"p"}},
-				{"type":"doc","doc":{"owner_id":-900000001,"id":6}}]}]}}`, text, parent))
+				{"type":"photo","photo":{"owner_id":-900000001,"id":5,"access_key":%q}},
+				{"type":"doc","doc":{"owner_id":-900000001,"id":6}}]}]}}`, text, parent, key))
 		case "/method/wall.editComment":
 			edits++
 			if r.FormValue("owner_id") != "-900000001" || r.FormValue("comment_id") != "202" ||
@@ -43,6 +45,13 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 		t.Fatalf("dry-run: state=%q changed=%t edits=%d error=%v", state, changed, edits, err)
 	}
 
+	key = "rotated"
+	_, _, keyErr := run(original, state, true)
+
+	if !errors.Is(keyErr, ErrLinkRepairStateConflict) || !errors.Is(keyErr, ErrLinkRepairConflict) || edits != 0 {
+		t.Fatalf("changed access key: edits=%d error=%v", edits, keyErr)
+	}
+	key = "p"
 	parent = 13
 	if _, _, err := run(original, state, true); err == nil || edits != 0 {
 		t.Fatalf("changed native reply was not rejected: edits=%d error=%v", edits, err)

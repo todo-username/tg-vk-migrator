@@ -68,7 +68,8 @@ func RepairPublishedLink(ctx context.Context, posts *repository.PostRepository, 
 		return "", "", false, errors.New("expected text does not contain the exact Telegram URL")
 	}
 
-	state, changed, err = repairLinkPlan(ctx, posts, comments, client, mapping, request.PostID, request.CommentID,
+	var attempt historicalLinkAttempt
+	state, changed, err = attempt.repairLinkPlan(ctx, posts, comments, client, mapping, request.PostID, request.CommentID,
 		linkRepairPlan{Previous: request.ExpectedText, Desired: desired, State: request.ExpectedVKState,
 			Targets: []linkRepairTarget{{GroupID: mapping.VKGroupID, PostID: targetID}}}, apply)
 
@@ -88,8 +89,9 @@ type linkRepairPlan struct {
 	HeaderChanged bool
 }
 
-func repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comments commentRepository, client linkRepairVK,
+func (attempt *historicalLinkAttempt) repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comments commentRepository, client linkRepairVK,
 	mapping domain.ChannelMapping, vkPostID, vkCommentID int64, plan linkRepairPlan, apply bool) (string, bool, error) {
+	attempt.stage = "record"
 	postID, _, err := posts.LinkRepairRecord(ctx, mapping, vkPostID, vkCommentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, errors.New("VK record is outside the pair, incomplete or has a pending edit")
@@ -99,17 +101,20 @@ func repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comme
 		return "", false, err
 	}
 
+	attempt.stage = "lock"
 	_, unlock, err := comments.LockPost(ctx, postID)
 	if err != nil {
 		return "", false, err
 	}
 	defer unlock()
 
+	attempt.stage = "recheck"
 	lockedID, carousel, err := posts.LinkRepairRecord(ctx, mapping, vkPostID, vkCommentID)
 	if err != nil || lockedID != postID {
 		return "", false, errors.Join(errors.New("VK record changed while starting repair"), err)
 	}
 
+	attempt.stage = "vk_target"
 	for _, target := range plan.Targets {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
@@ -118,6 +123,11 @@ func repairLinkPlan(ctx context.Context, posts *repository.PostRepository, comme
 		if err := client.CheckWallPost(ctx, target.GroupID, target.PostID); err != nil {
 			return "", false, fmt.Errorf("verify target of Telegram URL: %w", err)
 		}
+	}
+
+	attempt.stage = "vk_preview"
+	if apply {
+		attempt.stage = "vk_apply"
 	}
 
 	return client.RepairPublishedText(ctx, mapping.VKGroupID, vkPostID, vkCommentID, plan.Previous, plan.Desired, plan.State, carousel, apply)

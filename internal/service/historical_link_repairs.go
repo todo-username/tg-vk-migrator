@@ -66,44 +66,151 @@ type historicalLinkVK interface {
 	ReadPublishedLinkText(ctx context.Context, groupID, postID, commentID int64) (string, error)
 }
 
-func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping domain.ChannelMapping) error {
+var errHistoricalTargetMissing = errors.New("historical link target has not been published")
+
+type historicalLinkAttempt struct {
+	candidate *repository.HistoricalLinkCandidate
+	stage     string
+	state     string
+	err       error
+}
+
+// Воркер выводит возвращённую ошибку целиком. Сохраняем цепочку для errors.Is/As без вывода параметров запроса.
+type historicalLinkError struct{ cause error }
+
+func (e historicalLinkError) Error() string { return "historical link repair failed" }
+func (e historicalLinkError) Unwrap() error { return e.cause }
+
+func (s *MigrationService) logHistoricalLinkAttempt(mapping domain.ChannelMapping, attempt historicalLinkAttempt, runErr, saveErr error) {
+	fields := []any{"vk_group_id", mapping.VKGroupID, "stage", attempt.stage}
+	if c := attempt.candidate; c != nil {
+		fields = append(fields, "version", c.Version, "vk_post_id", c.PostID, "vk_comment_id", c.CommentID)
+	}
+
+	if runErr != nil || saveErr != nil {
+		fields = append(fields, "computed_state", attempt.state)
+		attempt.state = "unsaved"
+	}
+
+	fields = append(fields, "state", attempt.state)
+
+	var captcha *vk.CaptchaError
+	reason := ""
+	switch {
+	case errors.As(attempt.err, &captcha):
+		reason = "captcha"
+		switch captcha.Method {
+		case "wall.getById", "wall.getComment", "wall.edit", "wall.editComment", "docs.save":
+			fields = append(fields, "vk_method", captcha.Method)
+		}
+	case errors.Is(attempt.err, vk.ErrLinkRepairStateConflict):
+		reason = "state_mismatch"
+	case errors.Is(attempt.err, vk.ErrLinkRepairTextConflict):
+		reason = "text_mismatch"
+	case errors.Is(attempt.err, errHistoricalTargetMissing):
+		reason = "target_unpublished"
+	case errors.Is(attempt.err, vk.ErrLinkRepairConflict):
+		reason = "conflict"
+	case attempt.stage == "idle" && attempt.err == nil:
+		reason = "queue_busy"
+	case attempt.err != nil:
+		switch attempt.stage {
+		case "lock":
+			reason = "lock_failed"
+		case "vk_read", "vk_target", "vk_preview", "vk_apply":
+			reason = "vk_error"
+		default:
+			reason = attempt.stage + "_failed"
+		}
+	}
+
+	if saveErr != nil {
+		fields = append(fields, "save_result", "failed")
+		if reason == "" {
+			reason = "save_failed"
+		}
+	}
+
+	err := errors.Join(runErr, attempt.err, saveErr)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	}
+
+	if reason != "" {
+		s.log.Warn("Historical link repair", append(fields, "reason", reason)...)
+
+		return
+	}
+
+	s.log.Info("Historical link repair", fields...)
+}
+
+func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping domain.ChannelMapping) (result error) {
 	runCtx, done := s.historicalLinks.start(ctx, s.cfg.ChannelMappings)
 	if done == nil {
 		return nil
 	}
 	defer done()
 
+	attempt := historicalLinkAttempt{stage: "idle", state: "skipped"}
+	var runErr, saveErr error
+	defer func() {
+		if result != nil {
+			result = historicalLinkError{result}
+		}
+
+		if attempt.candidate != nil || result != nil || attempt.stage == "idle" {
+			s.logHistoricalLinkAttempt(mapping, attempt, runErr, saveErr)
+		}
+	}()
+
 	idle, err := s.historicalLinksIdle(runCtx)
 	if err != nil || !idle {
+		attempt.err = err
+
 		return err
 	}
 
+	attempt.stage = "start_sweep"
 	if err := s.postRepo.StartHistoricalLinkSweep(runCtx, mapping); err != nil {
+		attempt.err = err
+
 		return err
 	}
 
+	attempt.stage = "select"
 	candidate, err := s.postRepo.NextHistoricalLinkCandidate(runCtx, mapping, s.cfg.VKRepairHistoricalLinksDryRun)
 	if err != nil || candidate == nil {
+		attempt.err = err
+
 		return err
 	}
 
+	attempt.candidate = candidate
+	attempt.stage = "client"
 	client, ok := s.vkClient.(historicalLinkVK)
 	if !ok {
-		return errors.New("VK client does not support historical link repair")
+		attempt.err = errors.New("VK client does not support historical link repair")
+
+		return attempt.err
 	}
 
-	state, err := s.processHistoricalLinkCandidate(runCtx, mapping, client, candidate)
-	if runCtx.Err() != nil {
+	attempt.state, attempt.err = s.processHistoricalLinkCandidate(runCtx, mapping, client, &attempt)
+	runErr = runCtx.Err()
+	if runErr != nil {
 		return nil
 	}
 
-	if state == "done" || state == "unchanged" {
+	if attempt.state == "done" || attempt.state == "unchanged" {
 		candidate.Plan = nil
 	}
 
-	saveErr := s.postRepo.SaveHistoricalLinkRepair(runCtx, mapping, candidate, state)
+	saveErr = s.postRepo.SaveHistoricalLinkRepair(runCtx, mapping, candidate, attempt.state)
 
-	return errors.Join(err, saveErr)
+	return errors.Join(attempt.err, saveErr)
 }
 
 func (s *MigrationService) historicalLinksIdle(ctx context.Context) (bool, error) {
@@ -118,16 +225,18 @@ func (s *MigrationService) historicalLinksIdle(ctx context.Context) (bool, error
 }
 
 func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, mapping domain.ChannelMapping, client historicalLinkVK,
-	candidate *repository.HistoricalLinkCandidate) (string, error) {
+	attempt *historicalLinkAttempt) (string, error) {
+	candidate := attempt.candidate
 	dryRun := s.cfg.VKRepairHistoricalLinksDryRun
 	var plan linkRepairPlan
 	if len(candidate.Plan) > 0 {
+		attempt.stage = "decode_plan"
 		if err := json.Unmarshal(candidate.Plan, &plan); err != nil {
 			return "conflict", fmt.Errorf("invalid stored historical link repair plan: %w", err)
 		}
 	} else {
 		var err error
-		plan, err = s.planHistoricalLinkRepair(ctx, mapping, client, candidate)
+		plan, err = s.planHistoricalLinkRepair(ctx, mapping, client, attempt)
 		if err != nil {
 			return "waiting", err
 		}
@@ -140,7 +249,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 			return "unchanged", nil
 		}
 
-		state, _, err := repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, false)
+		state, _, err := attempt.repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, false)
 		if errors.Is(err, vk.ErrLinkRepairConflict) {
 			return "conflict", err
 		}
@@ -155,6 +264,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 			return "previewed", nil
 		}
 
+		attempt.stage = "encode_plan"
 		plan.State = state
 		candidate.Plan, err = json.Marshal(plan)
 		if err != nil {
@@ -162,17 +272,19 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 		}
 
 		// После потери ответа следующая попытка сверяет ту же пару текстов и состояние вложений.
+		attempt.stage = "save_plan"
 		if err := s.postRepo.SaveHistoricalLinkRepair(ctx, mapping, candidate, "waiting"); err != nil {
 			return "waiting", err
 		}
 	}
 
+	attempt.stage = "idle"
 	idle, err := s.historicalLinksIdle(ctx)
 	if err != nil || !idle {
 		return "waiting", err
 	}
 
-	_, _, err = repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, !dryRun)
+	_, _, err = attempt.repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, !dryRun)
 	if errors.Is(err, vk.ErrLinkRepairConflict) {
 		return "conflict", err
 	}
@@ -196,7 +308,10 @@ func (s *MigrationService) logHistoricalLinkPreview(mapping domain.ChannelMappin
 }
 
 func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping domain.ChannelMapping, client historicalLinkVK,
-	candidate *repository.HistoricalLinkCandidate) (linkRepairPlan, error) {
+	attempt *historicalLinkAttempt) (linkRepairPlan, error) {
+	candidate := attempt.candidate
+	attempt.stage = "plan"
+
 	// Сначала проверяем принадлежность записи и отсутствие другой отложенной правки.
 	if _, _, err := s.postRepo.LinkRepairRecord(ctx, mapping, candidate.PostID, candidate.CommentID); err != nil {
 		return linkRepairPlan{}, err
@@ -222,11 +337,13 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 		return linkRepairPlan{}, nil
 	}
 
+	attempt.stage = "vk_read"
 	previous, err := client.ReadPublishedLinkText(ctx, mapping.VKGroupID, candidate.PostID, candidate.CommentID)
 	if err != nil {
 		return linkRepairPlan{}, err
 	}
 
+	attempt.stage = "resolve_links"
 	var targets []linkRepairTarget
 	seenTargets := make(map[linkRepairTarget]bool)
 	lines := strings.Split(previous, "\n")
@@ -275,7 +392,7 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 				return "", false, err
 			}
 			if id == 0 {
-				return "", false, errors.New("historical link target has not been published")
+				return "", false, errHistoricalTargetMissing
 			}
 
 			key := linkRepairTarget{GroupID: target.VKGroupID, PostID: id}
