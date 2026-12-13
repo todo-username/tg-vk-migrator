@@ -272,3 +272,37 @@ func TestDiscussionCommentModeRepliesOnlyOnFirstPart(t *testing.T) {
 		t.Fatalf("изменён текст допущенного ответа: %+v", got[1])
 	}
 }
+
+func TestDiscussionAndAllCommentHeadersUseSourceAndChatNames(t *testing.T) {
+	replies := []telegram.Comment{
+		{Message: telegram.Message{MessageID: 1, Text: "First"}, DiscussionID: 21, SenderChannelID: 123,
+			Author: telegram.CommentAuthor{Name: "Test Channel"}},
+		{Message: telegram.Message{MessageID: 2, Text: "Reply"}, DiscussionID: 21, SenderChannelID: 21,
+			ReplyToID: 1, Author: telegram.CommentAuthor{Name: "Test Group чат"}},
+		{Message: telegram.Message{MessageID: 3, Text: "Private"}, DiscussionID: 21, ReplyToID: 2,
+			Author: telegram.CommentAuthor{Name: "Test User", Username: "example_user"}},
+		{Message: telegram.Message{MessageID: 4, Text: "Last"}, DiscussionID: 21, SenderChannelID: 123,
+			ReplyToID: 3, Author: telegram.CommentAuthor{Name: "Test Channel"}},
+	}
+	for _, tc := range []struct {
+		mode domain.CommentMode
+		want []string
+	}{
+		{domain.CommentModeDiscussion, []string{"Test Channel\nFirst", "Test Group чат → Test Channel\nReply", "Test Channel → Test Group чат\nLast"}},
+		{domain.CommentModeAll, []string{"Test Channel\nFirst", "Test Group чат → Test Channel\nReply",
+			"Test User (example_user) → Test Group чат\nPrivate", "Test Channel → Test User (example_user)\nLast"}},
+		{domain.CommentModeNone, nil},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			calls := migrateFormattedCommentsInMode(t, tc.mode, replies)
+
+			var text []string
+			for _, call := range calls {
+				text = append(text, call.text)
+			}
+			if !slices.Equal(text, tc.want) {
+				t.Fatalf("подписи %q, ожидались %q", text, tc.want)
+			}
+		})
+	}
+}

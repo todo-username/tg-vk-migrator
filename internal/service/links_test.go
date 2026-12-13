@@ -40,10 +40,10 @@ func TestRewriteExternalTelegramLinks(t *testing.T) {
 	mapping := domain.ChannelMapping{TelegramChannelID: 123, VKGroupID: 9}
 	input := "🎵 https://t.me/fixture_public_art, t.me/fixture_public_art/123?single#track! " +
 		"Слушать (https://t.me/s/fixture_public_art/123?comment=22); _https://t.me/other_channel/5_\n" +
-		"https://t.me/+token t.me/joinchat/token t.me/share/url?url=x t.me/proxy?server=x " +
+		"t.me/share/url?url=x t.me/proxy?server=x " +
 		"t.me/example_bot?start=token https://example.com/t.me/fixture_public_art"
 	want := "🎵 @fixture_public_art, @fixture_public_art! Слушать (@fixture_public_art); _@other_channel_\n" +
-		"https://t.me/+token t.me/joinchat/token t.me/share/url?url=x t.me/proxy?server=x " +
+		"t.me/share/url?url=x t.me/proxy?server=x " +
 		"t.me/example_bot?start=token https://example.com/t.me/fixture_public_art"
 
 	got, pending, err := svc.rewritePostLinks(t.Context(), mapping, input)
@@ -68,5 +68,46 @@ func TestRewriteTelegramChannelProfileUsesMappedUsername(t *testing.T) {
 
 	if err != nil || pending || got != want {
 		t.Fatalf("got %q pending=%t err=%v, want %q", got, pending, err, want)
+	}
+}
+
+func TestRewriteRemainingPrivateTelegramLinks(t *testing.T) {
+	svc := &MigrationService{tgClient: &MockTGClient{}, cfg: &config.Config{}}
+	mapping := domain.ChannelMapping{TelegramChannelID: 7, VKGroupID: 9}
+
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"open", "Подробнее https://t.me/c/123/45", "Подробнее"},
+		{"anchor", "🎬 В предыдущей публикации ( https://t.me/c/123/45 ).", "🎬 В предыдущей публикации."},
+		{"parentheses", "Описание (ещё https://t.me/c/123/45 здесь)", "Описание (ещё здесь)"},
+		{"only", "https://t.me/c/123/45", ""},
+		{"invites", "Наш чат (https://t.me/+ExampleInvite_ t.me/joinchat/ExampleInvite) и tg://join?invite=ExampleInvite", "Наш чат и"},
+		{"private variants", "Здесь tg://privatepost?channel=123&post=45 и t.me/c/123/45/67?single", "Здесь и"},
+		{"mixed", "🎬  @example_user (https://t.me/example_user) https://t.me/+ExampleInvite\n\n  https://vk.ru/wall-123_45 (https://example.test/a)  \nhttps://t.me/c/123/45\nконец",
+			"🎬  @example_user (@example_user)\n\n  https://vk.ru/wall-123_45 (https://example.test/a)  \nконец"},
+		{"Unicode", "詳細 (https://t.me/c/123/45)；資料", "詳細；資料"},
+		{"public anchor and VK", "Ранее (https://t.me/example_channel/45) и видео (https://vkvideo.ru/video-123_45)", "Ранее (@example_channel) и видео (https://vkvideo.ru/video-123_45)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, pending, err := svc.rewritePublicationText(t.Context(), mapping, tc.input, "")
+
+			if err != nil || pending || got != tc.want {
+				t.Fatalf("текст %q, ожидался %q, pending=%t, ошибка %v", got, tc.want, pending, err)
+			}
+		})
+	}
+}
+
+func TestDeferredLinkRenderingPreservesPrivateURLAlreadySentToVK(t *testing.T) {
+	svc := &MigrationService{tgClient: &MockTGClient{}, cfg: &config.Config{}}
+	mapping := domain.ChannelMapping{TelegramChannelID: 7, VKGroupID: 9}
+	const old = "https://t.me/+ExampleInvite_"
+	const original = "Test (" + old + ") (https://t.me/+ExampleInvite_2)"
+
+	got, pending, err := svc.renderPublicationText(t.Context(), mapping, original, "", "Test ("+old+")")
+
+	if err != nil || pending || got != "Test ("+old+")" {
+		t.Fatalf("текст %q, pending=%t, ошибка %v", got, pending, err)
 	}
 }

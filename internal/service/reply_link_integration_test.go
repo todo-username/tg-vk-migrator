@@ -172,3 +172,131 @@ func TestAnimationRepairQueuesUnresolvedAlbumReplyLink(t *testing.T) {
 		t.Fatalf("unexpected repair queue: %+v edits=%d error=%v", pending, edits, err)
 	}
 }
+
+func TestPrivateTelegramLinkOnlyContentSkipsEmptyPublications(t *testing.T) {
+	db := openIsolatedAuditDB(t)()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	posts, comments := repository.NewPostRepository(db), repository.NewCommentRepository(db)
+	const source = "https://t.me/c/123/45"
+	var postCalls, commentCalls int
+	client := &MockVKClient{
+		CreatePostFunc: func(_ context.Context, groupID int64, text string, attachments []string, _ string, _ bool) (int64, error) {
+			postCalls++
+			if groupID != 9 || text != "" || len(attachments) != 1 || attachments[0] != "photo-9_12" {
+				t.Fatalf("пост %d, текст %q, вложения %v", groupID, text, attachments)
+			}
+
+			return 25, nil
+		},
+		CreateCommentFunc: func(_ context.Context, _, _ int64, parent int64, text, _ string, attachments ...string) (int64, error) {
+			commentCalls++
+			if parent != 0 || text != "Test User" || len(attachments) != 1 || attachments[0] != "photo-9_13" {
+				t.Fatalf("родитель %d, текст %q, вложения %v", parent, text, attachments)
+			}
+
+			return 26, nil
+		},
+	}
+	svc := &MigrationService{tgClient: &MockTGClient{}, vkClient: client, postRepo: posts, commentRepo: comments,
+		mediaRepo: repository.NewMediaRepository(db), cfg: &config.Config{}, log: nopLogger{}}
+
+	for _, withMedia := range []bool{false, true} {
+		post := &domain.Post{TelegramChannelID: 7, VKGroupID: 9, TelegramMessageID: 1, Text: source,
+			PreviewURL: source, Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
+		var media []*domain.Media
+		if withMedia {
+			post.TelegramMessageID = 2
+			post.MediaCount = 1
+			media = []*domain.Media{{TelegramFileID: "7:2", TelegramMessageID: 2, TelegramFileType: domain.MediaTypePhoto,
+				Status: domain.StatusCompleted}}
+		}
+		if err := posts.CreateWithMedia(ctx, post, media); err != nil {
+			t.Fatal(err)
+		}
+
+		if withMedia {
+			if _, err := db.ExecContext(ctx, `UPDATE media SET vk_attachment_type = 'photo', vk_attachment_id = '-9_12'
+				WHERE post_id = $1`, post.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := svc.migratePost(ctx, post); err != nil {
+			t.Fatal(err)
+		}
+
+		saved, err := posts.GetByTelegramMessage(ctx, 7, 9, post.TelegramMessageID)
+		if err != nil || saved.Text != source {
+			t.Fatalf("исходный пост %+v, ошибка %v", saved, err)
+		}
+		if !withMedia {
+			if saved.Status != domain.StatusSkipped || saved.VKPostID != 0 || postCalls != 0 {
+				t.Fatalf("пустой пост %+v, публикаций %d", saved, postCalls)
+			}
+
+			continue
+		}
+
+		if saved.VKPostID != 25 || postCalls != 1 {
+			t.Fatalf("пост с вложением %+v, публикаций %d", saved, postCalls)
+		}
+		for id := 31; id <= 32; id++ {
+			comment := &domain.Comment{PostID: saved.ID, TelegramMessageID: id, Text: source,
+				TelegramHeader: "Test User", Status: domain.StatusPending, CreatedAt: time.Unix(int64(id), 0)}
+			if id == 32 {
+				comment.TelegramReplyToID = 31
+				comment.TelegramMediaThreadID = 2
+			}
+			if err := comments.Create(ctx, comment); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE comments SET vk_attachment = 'photo-9_13'
+			WHERE post_id = $1 AND telegram_message_id = 32`, saved.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved.CommentMode = domain.CommentModeAll
+
+		for range 2 {
+			if err := svc.migrateComments(ctx, saved, saved.VKPostID, false, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rows, err := comments.GetAllByPostID(ctx, saved.ID)
+		if err != nil || len(rows) != 2 || rows[0].Status != domain.StatusCompleted || rows[0].VKCommentID != 0 ||
+			rows[0].Text != source || commentCalls != 1 || rows[1].VKCommentID != 26 {
+			t.Fatalf("комментарии %+v, вызовов %d, ошибка %v", rows, commentCalls, err)
+		}
+	}
+
+	const pendingURL = "https://t.me/c/7/88"
+	mapping := domain.ChannelMapping{TelegramChannelID: 7, VKGroupID: 9}
+	original := "Test (" + pendingURL + ") (https://t.me/c/123/45)"
+
+	text, pending, err := svc.rewritePublicationText(ctx, mapping, original, "")
+
+	if err != nil || !pending || text != "Test ("+pendingURL+")" {
+		t.Fatalf("ожидающая ссылка %q, pending=%t, ошибка %v", text, pending, err)
+	}
+
+	target := &domain.Post{TelegramChannelID: 7, VKGroupID: 9, TelegramMessageID: 88,
+		Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
+	if err := posts.CreateWithMedia(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := posts.MarkCompleted(ctx, target.ID, 27); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &MigrationService{tgClient: &MockTGClient{}, postRepo: repository.NewPostRepository(db), cfg: &config.Config{}}
+
+	text, pending, err = restarted.rewritePublicationText(ctx, mapping, original, "")
+
+	if err != nil || pending || text != "Test (https://vk.ru/wall-9_27)" {
+		t.Fatalf("разрешённая ссылка %q, pending=%t, ошибка %v", text, pending, err)
+	}
+
+}

@@ -814,7 +814,7 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
 
 		replyContext := commentReplyContext(comment.ReplyContext)
-		text, unresolved, err := s.rewritePublicationText(ctx, mapping, comment.Text, replyContext)
+		text, unresolved, err := s.renderSavedCommentText(ctx, mapping, post.VKPostID, vkCommentIDs[0], comment.Text, replyContext)
 		if err != nil {
 			result = errors.Join(result, err)
 			continue
@@ -1101,6 +1101,14 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 
 	if post.VKPostID == 0 {
 		id, edit, err := s.publishPost(ctx, post)
+		if errors.Is(err, errEmptyRenderedPost) {
+			if err := s.postRepo.MarkSkipped(ctx, post.ID); err != nil {
+				return fail(fmt.Errorf("skip empty post: %w", err))
+			}
+
+			return nil
+		}
+
 		if err != nil {
 			return fail(err)
 		}
@@ -1164,6 +1172,8 @@ func (s *MigrationService) retryAfter(attempts int) *time.Time {
 	return &next
 }
 
+var errEmptyRenderedPost = errors.New("nothing to publish after rendering Telegram links")
+
 func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (int64, *domain.PostLinkEdit, error) {
 	if post.Text == "" && post.MediaCount == 0 && post.Poll == nil {
 		return 0, nil, errors.New("unsupported Telegram post content")
@@ -1222,9 +1232,14 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 		return 0, nil, err
 	}
 
-	explicitPreview := len(attachments) == 0 && validWallPreviewURL(post.PreviewURL)
+	explicitPreview := len(attachments) == 0 && validWallPreviewURL(post.PreviewURL) &&
+		(!isPrivateTelegramURL(post.PreviewURL) || strings.Contains(text, post.PreviewURL))
 	if explicitPreview {
 		attachments = []string{post.PreviewURL}
+	}
+
+	if len(attachments) == 0 && strings.TrimSpace(text) == "" && strings.TrimSpace(sourceText) != "" && !unresolved {
+		return 0, nil, errEmptyRenderedPost
 	}
 
 	vkPostID, rejected, err := s.submitWallPost(ctx, post, text, attachments)
@@ -1642,7 +1657,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		replyContext := commentReplyContext(comment.ReplyContext)
 		mapping := domain.ChannelMapping{TelegramChannelID: post.TelegramChannelID, VKGroupID: post.VKGroupID}
-		text, unresolved, err := s.rewritePublicationText(ctx, mapping, sourceText, replyContext)
+		var firstVKID int64
+		if len(vkCommentIDs) > 0 {
+			firstVKID = vkCommentIDs[0]
+		}
+
+		text, unresolved, err := s.renderSavedCommentText(ctx, mapping, vkPostID, firstVKID, sourceText, replyContext)
 		if err != nil {
 			return err
 		}
@@ -1677,6 +1697,8 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 			if exclusion.Slot != "" && !exclusion.Restored {
 				empty = strings.TrimSpace(sourceText) == ""
 			}
+
+			empty = empty || (strings.TrimSpace(text) == "" && strings.TrimSpace(sourceText) != "" && !unresolved)
 
 			if empty {
 				if err := repo.MarkCompleted(ctx, comment.ID, 0, nil, nil); err != nil {

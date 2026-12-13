@@ -303,3 +303,68 @@ func TestDiscussionCommentModeChecksSourceChannelAttachmentInLinkedChat(t *testi
 		})
 	}
 }
+
+func TestGetCommentsNamesSourceAndLinkedDiscussionByID(t *testing.T) {
+	for _, tc := range []struct {
+		chat, want string
+		linked     int64
+	}{
+		{"Test Group", "Test Group чат", 20},
+		{"Test Group ЧаТ", "Test Group ЧаТ", 21},
+		{"Test Channel", "Test Channel чат", 22},
+		{"Test Чат-чат", "Test Чат-чат", 23},
+	} {
+		t.Run(tc.chat, func(t *testing.T) {
+			var calls int
+			client := auditClient(t, func(request bin.Encoder) (tg.MessagesMessagesClass, error) {
+				calls++
+				switch request.(type) {
+				case *tg.ChannelsGetMessagesRequest:
+					post := &tg.Message{ID: 1}
+					replies := tg.MessageReplies{Comments: true}
+					replies.SetChannelID(tc.linked)
+					post.SetReplies(replies)
+
+					return &tg.MessagesMessages{Messages: []tg.MessageClass{post}}, nil
+				case *tg.MessagesGetRepliesRequest:
+					senders := []tg.PeerClass{nil, &tg.PeerChannel{ChannelID: auditChannelID},
+						&tg.PeerChannel{ChannelID: 47}, &tg.PeerUser{UserID: 51}, &tg.PeerUser{UserID: 52}, &tg.PeerUser{UserID: 53}}
+					page := &tg.MessagesChannelMessages{Count: len(senders),
+						Chats: []tg.ChatClass{&tg.Channel{ID: auditChannelID, Title: "Test Channel"},
+							&tg.Channel{ID: tc.linked, Title: tc.chat}, &tg.Channel{ID: 47, Title: "Test Other Group", Username: "example_other"}},
+						Users: []tg.UserClass{&tg.User{ID: 51, FirstName: "Test User", Username: "example_user"},
+							&tg.User{ID: 52, FirstName: "Test Guest"}, &tg.User{ID: 53, Bot: true, FirstName: "Test Bot", Username: "example_bot"}},
+					}
+					for i, sender := range senders {
+						msg := &tg.Message{ID: i + 2, Message: "Test", PeerID: &tg.PeerChannel{ChannelID: tc.linked}}
+						if sender != nil {
+							msg.SetFromID(sender)
+						}
+						page.Messages = append(page.Messages, msg)
+					}
+
+					return page, nil
+				default:
+					t.Fatalf("лишний запрос %T", request)
+
+					return nil, nil
+				}
+			})
+			if _, err := client.GetCommentThreads(t.Context(), auditChannelID, []int{1}); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := client.GetComments(t.Context(), auditChannelID, 1)
+
+			want := []CommentAuthor{{Name: tc.want}, {Name: "Test Channel"}, {"Test Other Group", "example_other"},
+				{"Test User", "example_user"}, {Name: "Test Guest"}, {"Test Bot", "example_bot"}}
+			var authors []CommentAuthor
+			for _, reply := range got {
+				authors = append(authors, reply.Author)
+			}
+			if err != nil || calls != 2 || !slices.Equal(authors, want) {
+				t.Fatalf("авторы %+v, ожидались %+v, запросов %d, ошибка %v", authors, want, calls, err)
+			}
+		})
+	}
+}

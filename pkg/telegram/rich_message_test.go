@@ -69,3 +69,20 @@ func TestRenderTextPreservesExternalLinkTargetForMigrator(t *testing.T) {
 		t.Fatalf("text = %q, want %q", got, want)
 	}
 }
+
+func TestRenderTextExpandsPrivateAndVKAnchorsUsingUTF16(t *testing.T) {
+	const private = "https://t.me/c/123/45"
+	const vk = "https://vk.ru/wall-12_34"
+	const text = "🎬 ранее и здесь " + private
+	entities := []tg.MessageEntityClass{
+		&tg.MessageEntityTextURL{Offset: 3, Length: 5, URL: private},
+		&tg.MessageEntityTextURL{Offset: 11, Length: 5, URL: vk},
+		&tg.MessageEntityTextURL{Offset: 17, Length: len(private), URL: private},
+	}
+
+	got := renderText(text, entities)
+
+	if want := "🎬 ранее (" + private + ") и здесь (" + vk + ") " + private; got != want {
+		t.Fatalf("текст %q, ожидался %q", got, want)
+	}
+}

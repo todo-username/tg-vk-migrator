@@ -349,6 +349,14 @@ func (r *PostRepository) MarkPublished(ctx context.Context, postID, vkPostID int
 	return err
 }
 
+func (r *PostRepository) MarkSkipped(ctx context.Context, postID int64) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE posts SET status = 'skipped', error_message = NULL, retry_after = NULL
+		WHERE id = $1 AND status = 'processing' AND COALESCE(vk_post_id, 0) = 0 AND NOT vk_publication_pending`, postID)
+
+	return requirePublicationUpdate(result, err, "empty post lost its processing state")
+}
+
 func (r *PostRepository) MarkCompleted(ctx context.Context, postID int64, vkPostID int64) error {
 	query := `
 		UPDATE posts

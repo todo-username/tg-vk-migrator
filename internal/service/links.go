@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -17,7 +20,7 @@ import (
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
-var textURL = regexp.MustCompile("(?i)(?:https?://|tg://|(?:www\\.)?(?:t\\.me|telegram\\.me)/)[^\\s<>()\\[\\]{}\\x22«»“”]+")
+var textURL = regexp.MustCompile("(?i)(?:https?://|tg://|(?:www\\.)?(?:t\\.me|telegram\\.me)/)[^\\s<>()\\[\\]{}\\x22«»“”\\p{Z}，。！？；：、]+")
 var postPath = regexp.MustCompile("(?i)^(?:s/)?([a-z0-9_]+)/([0-9]+)/?$")
 var publicUsernamePath = regexp.MustCompile(`(?i)^(?:s/)?([a-z][a-z0-9_]*)((?:/[0-9]+){1,2})?/?$`)
 var privatePostPath = regexp.MustCompile("^c/([0-9]+)/([0-9]+)/?$")
@@ -116,6 +119,37 @@ func publicTelegramUsername(raw string) (username string, profile bool) {
 	return parts[1], parts[2] == ""
 }
 
+var privateMessagePath = regexp.MustCompile(`(?i)^c/[0-9]+(?:/[0-9]+){1,2}/?$`)
+var privateTokenPath = regexp.MustCompile(`(?i)^(?:\+|joinchat/|contact/)[a-z0-9_-]+/?$`)
+
+func isPrivateTelegramURL(raw string) bool {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil {
+		return false
+	}
+
+	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	if u.Scheme == "tg" {
+		query := u.Query()
+
+		return host == "privatepost" && query.Get("channel") != "" && query.Get("post") != "" ||
+			host == "join" && query.Get("invite") != "" ||
+			host == "contact" && query.Get("token") != "" ||
+			host == "resolve" && query.Get("domain") == "" && query.Get("phone") != ""
+	}
+
+	if (u.Scheme != "https" && u.Scheme != "http") || (host != "t.me" && host != "telegram.me") {
+		return false
+	}
+
+	path := strings.TrimPrefix(u.Path, "/")
+
+	return privateMessagePath.MatchString(path) || privateTokenPath.MatchString(path)
+}
+
 func (s *MigrationService) describeTelegramLink(source domain.ChannelMapping, raw string, channelID int64) (
 	telegramPostLink, domain.ChannelMapping, bool, string,
 ) {
@@ -154,11 +188,45 @@ func privateTelegramPostLink(channel, message string) telegramPostLink {
 }
 
 func (s *MigrationService) rewritePostLinks(ctx context.Context, source domain.ChannelMapping, text string) (string, bool, error) {
-	return s.replacePostLinks(ctx, source, text, nil, 0)
+	return s.replacePostLinks(ctx, source, text, nil, 0, "")
 }
 
 func (s *MigrationService) rewritePublicationText(ctx context.Context, mapping domain.ChannelMapping, original, replyContext string, targets ...domain.TelegramMessageRef) (string, bool, error) {
-	text, unresolved, err := s.rewritePostLinks(ctx, mapping, original)
+	return s.renderPublicationText(ctx, mapping, original, replyContext, "", targets...)
+}
+
+func (s *MigrationService) renderSavedCommentText(ctx context.Context, mapping domain.ChannelMapping, postID, commentID int64,
+	original, replyContext string) (string, bool, error) {
+	var sentText string
+	if commentID > 0 && slices.ContainsFunc(textURL.FindAllString(original+"\n"+replyContext, -1), func(raw string) bool {
+		trimmed := strings.TrimRight(raw, ".,!?;:'…*_~`|")
+		if !isPrivateTelegramURL(strings.TrimRight(raw, ".,!?;:'…")) && !isPrivateTelegramURL(trimmed) {
+			return false
+		}
+
+		_, _, internal, _ := s.describeTelegramLink(mapping, trimmed, 0)
+
+		return !internal
+	}) {
+		reader, ok := s.vkClient.(interface {
+			ReadPublishedLinkText(context.Context, int64, int64, int64) (string, error)
+		})
+		if !ok {
+			return "", false, errors.New("cannot verify private links in saved VK comment text")
+		}
+
+		var err error
+		sentText, err = reader.ReadPublishedLinkText(ctx, mapping.VKGroupID, postID, commentID)
+		if err != nil {
+			return "", false, err
+		}
+	}
+
+	return s.renderPublicationText(ctx, mapping, original, replyContext, sentText)
+}
+
+func (s *MigrationService) renderPublicationText(ctx context.Context, mapping domain.ChannelMapping, original, replyContext, sentText string, targets ...domain.TelegramMessageRef) (string, bool, error) {
+	text, unresolved, err := s.replacePostLinks(ctx, mapping, original, nil, 0, sentText)
 	if err != nil || replyContext == "" {
 		return text, unresolved, err
 	}
@@ -177,7 +245,7 @@ func (s *MigrationService) rewritePublicationText(ctx context.Context, mapping d
 			// Подпись альбома публикации формируется только для исходного канала поста.
 			channelID = telegram.RawChannelID(mapping.TelegramChannelID)
 		}
-		rendered, pending, err := s.replacePostLinks(lookupCtx, mapping, line, checked, channelID)
+		rendered, pending, err := s.replacePostLinks(lookupCtx, mapping, line, checked, channelID, sentText)
 		if err != nil {
 			return "", false, err
 		}
@@ -190,8 +258,8 @@ func (s *MigrationService) rewritePublicationText(ctx context.Context, mapping d
 	return appendReplyContext(text, strings.Join(reply, "\n")), unresolved, nil
 }
 
-func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.ChannelMapping, text string, checked map[string]bool, channelID int64) (string, bool, error) {
-	return replaceTelegramLinks(text, true, func(raw string) (string, bool, error) {
+func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.ChannelMapping, text string, checked map[string]bool, channelID int64, sentText string) (string, bool, error) {
+	lookup := func(raw string) (string, bool, error) {
 		ref, target, internal, replacement := s.describeTelegramLink(source, raw, channelID)
 		if replacement != "" || !internal {
 			return replacement, false, nil
@@ -221,16 +289,49 @@ func (s *MigrationService) replacePostLinks(ctx context.Context, source domain.C
 			}
 		}
 		return link, false, nil
-	})
+	}
+
+	sentURLs := make(map[string]bool)
+	for _, raw := range textURL.FindAllString(sentText, -1) {
+		sentURLs[strings.TrimRight(raw, ".,!?;:'…")] = true
+	}
+
+	remove := func(raw string) bool {
+		return !sentURLs[raw]
+	}
+
+	var result strings.Builder
+	unresolved := false
+	for line := range strings.SplitSeq(text, "\n") {
+		rendered, pending, removed, err := replaceTelegramLinksInText(line, true, lookup, remove)
+		if err != nil {
+			return "", false, err
+		}
+		unresolved = unresolved || pending
+
+		if !removed || strings.TrimSpace(rendered) != "" {
+			result.WriteString(rendered)
+			result.WriteByte('\n')
+		}
+	}
+
+	return strings.TrimSuffix(result.String(), "\n"), unresolved, nil
 }
 
 func replaceTelegramLinks(text string, wrapVK bool, lookup func(string) (replacement string, wait bool, err error)) (string, bool, error) {
-	unresolved := false
+	rendered, unresolved, _, err := replaceTelegramLinksInText(text, wrapVK, lookup, nil)
+
+	return rendered, unresolved, err
+}
+
+func replaceTelegramLinksInText(text string, wrapVK bool, lookup func(string) (replacement string, wait bool, err error),
+	remove func(string) bool) (string, bool, bool, error) {
+	unresolved, removed := false, false
 	last := 0
-	var result strings.Builder
+	var result bytes.Buffer
 	for _, span := range textURL.FindAllStringIndex(text, -1) {
 		start, end := span[0], span[1]
-		if start > 0 && isURLContinuation(text[start-1]) {
+		if start < last || start > 0 && isURLContinuation(text[start-1]) {
 			continue
 		}
 
@@ -238,11 +339,25 @@ func replaceTelegramLinks(text string, wrapVK bool, lookup func(string) (replace
 		trimmed := strings.TrimRight(raw, ".,!?;:'…*_~`|")
 		replacement, wait, err := lookup(trimmed)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 		unresolved = unresolved || wait
 
 		if replacement == "" {
+			if !wait && remove != nil {
+				// Подчёркивание может быть последним символом токена приглашения.
+				candidate := strings.TrimRight(raw, ".,!?;:'…")
+				private := isPrivateTelegramURL(candidate)
+				if !private && candidate != trimmed {
+					candidate, private = trimmed, isPrivateTelegramURL(trimmed)
+				}
+
+				if private && remove(candidate) {
+					last = removeTelegramURL(&result, text, last, start, start+len(candidate))
+					removed = true
+				}
+			}
+
 			continue
 		}
 		result.WriteString(text[last:start])
@@ -259,11 +374,32 @@ func replaceTelegramLinks(text string, wrapVK bool, lookup func(string) (replace
 	}
 
 	if last == 0 {
-		return text, unresolved, nil
+		return text, unresolved, removed, nil
 	}
 	result.WriteString(text[last:])
 
-	return result.String(), unresolved, nil
+	return result.String(), unresolved, removed, nil
+}
+
+func removeTelegramURL(result *bytes.Buffer, text string, last, start, end int) int {
+	result.WriteString(text[last:start])
+	before, after := result.Bytes(), text[end:]
+	left, right := bytes.TrimRightFunc(before, unicode.IsSpace), strings.TrimLeftFunc(after, unicode.IsSpace)
+	separated := len(left) != len(before) || len(right) != len(after)
+	if len(left) > 0 && left[len(left)-1] == '(' && strings.HasPrefix(right, ")") {
+		before, after := left[:len(left)-1], right[1:]
+		left, right = bytes.TrimRightFunc(before, unicode.IsSpace), strings.TrimLeftFunc(after, unicode.IsSpace)
+		separated = len(left) != len(before) || len(right) != len(after)
+	}
+
+	result.Truncate(len(left))
+	next, _ := utf8.DecodeRuneInString(right)
+	if separated && len(left) > 0 && left[len(left)-1] != '(' && right != "" &&
+		!strings.ContainsRune(".,!?;:…)]}，。！？；：、", next) {
+		result.WriteByte(' ')
+	}
+
+	return len(text) - len(right)
 }
 
 func isURLContinuation(b byte) bool {
@@ -337,7 +473,7 @@ func (s *MigrationService) syncLinkEdit(ctx context.Context, mapping domain.Chan
 	if edit.VKCommentID > 0 {
 		replyContext = commentReplyContext(replyContext)
 	}
-	text, unresolved, err := s.rewritePublicationText(ctx, mapping, edit.OriginalText, replyContext, edit.ReplyTargets...)
+	text, unresolved, err := s.renderPublicationText(ctx, mapping, edit.OriginalText, replyContext, edit.SentText, edit.ReplyTargets...)
 	attachments := edit.Attachments
 	if err == nil && len(edit.VideoAttachments) > 0 {
 		attachments, err = s.vkClient.CheckCommentVideos(ctx, edit.VideoAttachments, attachments)

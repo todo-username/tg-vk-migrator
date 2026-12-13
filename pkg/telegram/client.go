@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
@@ -489,9 +491,10 @@ func RawChannelID(channelID int64) int64 {
 }
 
 type channelInfo struct {
-	input    *tg.InputChannel
-	title    string
-	username string
+	input        *tg.InputChannel
+	title        string
+	username     string
+	discussionID int64
 }
 
 // ResolveChannel находит канал среди диалогов пользователя (включая архив) и возвращает его с access_hash.
@@ -680,9 +683,11 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 
 	c.channelsMu.Lock()
 	channelTitle := c.channels[ch.ChannelID].title
+	linked := c.channels[ch.ChannelID].discussionID
 	c.channelsMu.Unlock()
 
 	var result []Comment
+	titles := make(map[int64]string)
 	offsetID := 0
 	rowsRead, exactTotal := 0, 0
 	for {
@@ -702,6 +707,12 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		}
 
 		authors := commentAuthors(modified)
+		for id, author := range authors.channels {
+			if author.Name != "" {
+				titles[RawChannelID(id)] = author.Name
+			}
+		}
+
 		if title := authors.channels[ch.ChannelID].Name; title != "" {
 			channelTitle = title
 		}
@@ -748,13 +759,61 @@ func (c *Client) GetComments(ctx context.Context, channelID int64, messageID int
 		offsetID = lowest
 	}
 
+	// Название группы берём из профилей во всех страницах ветки, а ID — из метаданных исходного канала.
+	groupTitle := titles[linked]
+	if linked > 0 && groupTitle == "" {
+		c.channelsMu.Lock()
+		if group := c.channels[linked]; group != nil {
+			groupTitle = group.title
+		}
+		c.channelsMu.Unlock()
+	}
+
+	if groupTitle == "" && linked > 0 && slices.ContainsFunc(result, func(reply Comment) bool {
+		return reply.SenderChannelID == linked
+	}) {
+		if _, _, err := c.fullChannel(ctx, ch); err != nil {
+			return nil, err
+		}
+
+		c.channelsMu.Lock()
+		if group := c.channels[linked]; group != nil {
+			groupTitle = group.title
+		}
+		c.channelsMu.Unlock()
+	}
+
+	if groupTitle != "" {
+		groupTitle = discussionCommentTitle(groupTitle)
+	}
+
 	for i := range result {
 		result[i].ChannelTitle = channelTitle
+		switch sender := result[i].SenderChannelID; {
+		case sender == ch.ChannelID && channelTitle != "":
+			result[i].Author = CommentAuthor{Name: channelTitle}
+		case sender > 0 && sender == linked:
+			result[i].Author = CommentAuthor{Name: groupTitle}
+			result[i].ChannelTitle = groupTitle
+		}
 	}
 
 	sort.Slice(result, func(i, j int) bool { return result[i].MessageID < result[j].MessageID })
 
 	return result, nil
+}
+
+func discussionCommentTitle(title string) string {
+	name := strings.TrimRightFunc(title, unicode.IsSpace)
+	if len(name) >= len("чат") {
+		start := len(name) - len("чат")
+		previous, _ := utf8.DecodeLastRuneInString(name[:start])
+		if strings.EqualFold(name[start:], "чат") && !unicode.IsLetter(previous) && !unicode.IsNumber(previous) && previous != '_' {
+			return title
+		}
+	}
+
+	return name + " чат"
 }
 
 func (c *Client) getReplies(ctx context.Context, peer tg.InputPeerClass, messageID, offsetID, limit int) (tg.MessagesMessagesClass, error) {
@@ -1167,6 +1226,15 @@ func (c *Client) GetCommentThreads(ctx context.Context, channelID int64, message
 			replies, ok := message.GetReplies()
 			if !ok || !replies.Comments {
 				continue
+			}
+
+			// Метаданные ветки дают точный ID для оформления подписей при чтении ответов.
+			if linked, ok := replies.GetChannelID(); ok && linked != 0 {
+				c.channelsMu.Lock()
+				if channel := c.channels[RawChannelID(channelID)]; channel != nil {
+					channel.discussionID = RawChannelID(linked)
+				}
+				c.channelsMu.Unlock()
 			}
 
 			threads[message.ID] = CommentThread{
