@@ -411,13 +411,6 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 		}
 	}
 
-	if !dryRun {
-		attempt.stage = "edit_cooldown"
-		if err := s.historicalLinks.waitEdit(ctx); err != nil {
-			return "waiting", err
-		}
-	}
-
 	attempt.stage = "idle"
 	idle, err := s.historicalLinksIdle(ctx)
 	if err != nil || !idle {
@@ -428,7 +421,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 	if !dryRun {
 		ctx, entry = attempt.beginHistoricalEdit(ctx, mapping)
 		ctx = vk.WithHistoricalCommentEditability(ctx)
-		defer s.historicalLinks.finishEdit()
+		ctx = vk.WithHistoricalEditPacing(ctx, s.historicalLinks.waitEdit, s.historicalLinks.finishEdit)
 	}
 
 	_, _, err = attempt.repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, !dryRun)

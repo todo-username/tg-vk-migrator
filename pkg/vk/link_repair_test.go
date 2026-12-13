@@ -2,6 +2,7 @@ package vk
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -242,7 +243,16 @@ func TestHistoricalCommentEditability(t *testing.T) {
 		{"true", `"can_edit":true,`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			waits, finishes := 0, 0
 			ctx := WithHistoricalCommentEditability(t.Context())
+			ctx = WithWallEditCheckpoint(ctx, WallEditState{Method: "wall.editComment"}, "", func(WallEditState) error {
+				return nil
+			})
+			ctx = WithHistoricalEditPacing(ctx, func(context.Context) error {
+				waits++
+
+				return nil
+			}, func() { finishes++ })
 			text, field, edits := "old", `"can_edit":1,`, 0
 			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -265,10 +275,10 @@ func TestHistoricalCommentEditability(t *testing.T) {
 			_, applied, err := client.RepairPublishedText(ctx, 9, 201, 202, "old", "new", state, false, true)
 
 			if tc.allowed {
-				if err != nil || !applied || edits != 1 || text != "new" {
+				if err != nil || !applied || edits != 1 || text != "new" || waits != 1 || finishes != 1 {
 					t.Fatalf("edit failed: %v edits=%d", err, edits)
 				}
-			} else if err != ErrHistoricalCommentEditUnavailable || applied || edits != 0 || text != "old" {
+			} else if err != ErrHistoricalCommentEditUnavailable || applied || edits != 0 || text != "old" || waits != 0 || finishes != 0 {
 				t.Fatalf("unsafe edit: %v edits=%d", err, edits)
 			}
 		})

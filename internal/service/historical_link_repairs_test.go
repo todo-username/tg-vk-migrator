@@ -17,11 +17,13 @@ import (
 
 type historicalLinkFixtureVK struct {
 	MockVKClient
-	text        map[[3]int64]string
-	reads       int
-	edits       int
-	unavailable bool
-	loseReply   bool
+	text           map[[3]int64]string
+	reads          int
+	edits          int
+	unavailable    bool
+	blockedComment int64
+	blockedChecks  int
+	loseReply      bool
 }
 
 func (v *historicalLinkFixtureVK) ReadPublishedLinkText(_ context.Context, groupID, postID, commentID int64) (string, error) {
@@ -52,6 +54,12 @@ func (v *historicalLinkFixtureVK) RepairPublishedText(_ context.Context, groupID
 
 	if current == desired {
 		return state, false, nil
+	}
+
+	if apply && commentID > 0 && commentID == v.blockedComment {
+		v.blockedChecks++
+
+		return "", false, vk.ErrHistoricalCommentEditUnavailable
 	}
 
 	if apply {
@@ -150,7 +158,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	unblock := func() {
 		t.Helper()
 		if _, err := db.ExecContext(ctx, `UPDATE historical_link_repairs SET next_attempt_at = NOW()
-			WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND state = 'waiting'`); err != nil {
+			WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND state = 'waiting' AND vk_comment_id = 0`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,6 +180,31 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatalf("dry-run reads=%d edits=%d", client.reads, client.edits)
 	}
 
+	candidate, err := posts.NextHistoricalLinkCandidate(ctx, pair, false)
+	if err != nil || candidate == nil || candidate.CommentID != 203 || candidate.Version != 6 {
+		t.Fatalf("newest eligible comment was not selected: candidate=%+v error=%v", candidate, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO historical_link_repairs
+		(version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id, state, plan, next_attempt_at)
+		VALUES (4, 123, 9, 201, 203, 'waiting', '{}', NOW() + INTERVAL '5 minutes')`); err != nil {
+		t.Fatal(err)
+	}
+
+	candidate, err = posts.NextHistoricalLinkCandidate(ctx, pair, false)
+
+	if err != nil || candidate == nil || candidate.CommentID != 202 {
+		t.Fatalf("older pending plan did not block version 6 of comment 203: candidate=%+v error=%v", candidate, err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM historical_link_repairs
+		WHERE version = 4 AND telegram_channel_id = 123 AND vk_group_id = 9 AND vk_post_id = 201 AND vk_comment_id = 203`); err != nil {
+		t.Fatal(err)
+	}
+	// Откладываем комментарии, чтобы сценарий потери ответа по-прежнему проверял правку поста.
+	if _, err := db.ExecContext(ctx, `UPDATE historical_link_repairs
+		SET state = 'waiting', next_attempt_at = NOW() + INTERVAL '5 minutes'
+		WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND vk_comment_id > 0 AND state = 'previewed'`); err != nil {
+		t.Fatal(err)
+	}
 	cfg.VKRepairHistoricalLinksDryRun = false
 	client.unavailable = true
 	if err := run(svc); err == nil || client.edits != 0 {
@@ -189,7 +222,10 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatalf("lost response did not preserve the plan: %v", err)
 	}
 
-	unblock()
+	if _, err := db.ExecContext(ctx, `UPDATE historical_link_repairs SET next_attempt_at = NOW()
+		WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND state = 'waiting'`); err != nil {
+		t.Fatal(err)
+	}
 	aliasChannel = 456
 	restarted := newService()
 	for range 5 {
@@ -256,6 +292,19 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	client.blockedComment = 303
+	if err := run(newService()); err != nil {
+		t.Fatal(err)
+	}
+	if client.blockedChecks != 1 || client.edits != 4 || client.text[lateKey] != "@fixture_public_art" {
+		t.Fatalf("uneditable comment stalled the batch or was retried: checks=%d edits=%d", client.blockedChecks, client.edits)
+	}
+	client.blockedComment = 0
+	if _, err := db.ExecContext(ctx, `UPDATE historical_link_repairs SET next_attempt_at = NOW()
+		WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND vk_comment_id = 303 AND state = 'waiting'`); err != nil {
+		t.Fatal(err)
+	}
+
 	for range 3 {
 		if err := run(newService()); err != nil {
 			t.Fatal(err)
@@ -270,7 +319,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	if err := posts.StartHistoricalLinkSweep(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	candidate, err := posts.NextHistoricalLinkCandidate(ctx, other, false)
+	candidate, err = posts.NextHistoricalLinkCandidate(ctx, other, false)
 	if err != nil || candidate == nil || !strings.Contains(candidate.Text, tgURL) {
 		t.Fatalf("progress crossed pairs: candidate=%+v error=%v", candidate, err)
 	}

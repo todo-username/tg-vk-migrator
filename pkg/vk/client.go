@@ -91,6 +91,18 @@ func WithSingleCommentPublicationAttempt(ctx context.Context) context.Context {
 	return context.WithValue(ctx, singleCommentPublicationKey{}, true)
 }
 
+type historicalEditPacingKey struct{}
+
+type historicalEditPacing struct {
+	wait   func(context.Context) error
+	finish func()
+}
+
+// WithHistoricalEditPacing задаёт интервал между запросами редактирования фонового исторического прохода.
+func WithHistoricalEditPacing(ctx context.Context, wait func(context.Context) error, finish func()) context.Context {
+	return context.WithValue(ctx, historicalEditPacingKey{}, historicalEditPacing{wait: wait, finish: finish})
+}
+
 func (c *Client) request(method string, params ...api.Params) (api.Response, error) {
 	const maxRateLimitRetries = 4
 	ctx := context.Background()
@@ -114,6 +126,8 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	if method != "wall.edit" && method != "wall.editComment" {
 		edit = nil
 	}
+	pacing, paced := ctx.Value(historicalEditPacingKey{}).(historicalEditPacing)
+	paced = paced && edit != nil
 
 	last := params[len(params)-1]
 	var resp api.Response
@@ -125,6 +139,12 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	replyRetries := 0
 	retryingReply := false
 	for attempt := 0; ; attempt++ {
+		if paced {
+			if waitErr := pacing.wait(ctx); waitErr != nil {
+				return resp, waitErr
+			}
+		}
+
 		if err := c.rateLimiter.Wait(ctx); err != nil {
 			if attempt == 0 || retryingReply {
 				err = publicationPreflightError(method, err)
@@ -153,6 +173,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		}
 
 		resp, err = c.api.DefaultHandler(method, params...)
+		if paced {
+			pacing.finish()
+		}
 
 		var httpLimit *httpRateLimitError
 		isHTTPRateLimit := errors.As(err, &httpLimit)

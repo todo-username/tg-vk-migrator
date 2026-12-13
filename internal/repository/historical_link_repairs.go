@@ -117,7 +117,7 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 		     AND r.vk_post_id = c.vk_post_id AND r.vk_comment_id = c.vk_comment_id
 		WHERE r.state IS NULL OR (r.state = 'waiting' AND r.next_attempt_at <= NOW())
 		    OR (r.state = 'previewed' AND NOT $4)
-		ORDER BY r.next_attempt_at NULLS FIRST, c.vk_post_id, c.vk_comment_id
+		ORDER BY c.vk_comment_id DESC, r.next_attempt_at NULLS FIRST, c.vk_post_id
 		LIMIT 1`, mapping.TelegramChannelID, mapping.VKGroupID, historicalLinkRepairVersion, dryRun, historicalHeaderRepairVersion, historicalAuthorRepairVersion, historicalPublicLinkRepairVersion, historicalPlainAuthorVersion, historicalPlainRecipientVersion).
 		Scan(&candidate.Version, &candidate.PostID, &candidate.CommentID, &candidate.Text, &candidate.Header, &candidate.ReplyContext, &candidate.ReplyTargets, &plan, &candidate.ExternalOnly)
 	if errors.Is(err, sql.ErrNoRows) {
