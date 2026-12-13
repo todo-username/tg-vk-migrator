@@ -27,7 +27,7 @@ type excludedPhotoSource struct {
 }
 
 func (s *excludedPhotoSource) CommentPhotoID(_ context.Context, _ int64, _, id, index int) (int64, error) {
-	if id != 2608 || index != 0 {
+	if id != 3030 || index != 0 {
 		return 0, fmt.Errorf("not the photo")
 	}
 
@@ -37,7 +37,7 @@ func (s *excludedPhotoSource) CommentPhotoID(_ context.Context, _ int64, _, id, 
 func (s *excludedPhotoSource) VisitCommentAttachments(_ context.Context, _ int64, _, id, _ int, _ int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
 	return visit(func() (*telegram.DownloadedFile, error) {
 		s.calls++
-		if id != 2608 || s.data == nil {
+		if id != 3030 || s.data == nil {
 			return nil, context.DeadlineExceeded
 		}
 
@@ -67,24 +67,24 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 			posts := repository.NewPostRepository(db)
 			repo := repository.NewCommentRepository(db)
 			pair := domain.ChannelMapping{TelegramChannelID: 12, VKGroupID: 9}
-			post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 2579,
+			post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 3001,
 				Text: "пост", Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
 			if err := posts.CreateWithMedia(ctx, post, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := posts.MarkCompleted(ctx, post.ID, 1287); err != nil {
+			if err := posts.MarkCompleted(ctx, post.ID, 4001); err != nil {
 				t.Fatal(err)
 			}
-			comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 2608, TelegramMediaThreadID: 2579,
+			comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 3030, TelegramMediaThreadID: 3001,
 				TelegramHeader: "Автор", Status: domain.StatusPending, CreatedAt: time.Unix(2, 0)}
 			mixed := mode == "mixed" || mode == "full part"
 			if mode == "text" || mixed {
 				comment.Text = "исходный текст"
 			}
 			if mixed {
-				comment.TelegramAlbumIDs = []int{2608, 2609}
+				comment.TelegramAlbumIDs = []int{3030, 3031}
 				if mode == "full part" {
-					comment.TelegramAlbumIDs = append(comment.TelegramAlbumIDs, 2610)
+					comment.TelegramAlbumIDs = append(comment.TelegramAlbumIDs, 3032)
 				}
 			}
 			if err := repo.Create(ctx, comment); err != nil {
@@ -96,23 +96,23 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 			}
 			id := items[0].ID
 			if mixed {
-				if err := repo.BeginCommentMediaUpload(ctx, id, "2609:0"); err != nil {
+				if err := repo.BeginCommentMediaUpload(ctx, id, "3031:0"); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.SaveCommentMediaUpload(ctx, id, "2609:0", "video-9_7"); err != nil {
+				if err := repo.SaveCommentMediaUpload(ctx, id, "3031:0", "video-9_7"); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if mode == "full part" {
-				if err := repo.BeginCommentMediaUpload(ctx, id, "2610:0"); err != nil {
+				if err := repo.BeginCommentMediaUpload(ctx, id, "3032:0"); err != nil {
 					t.Fatal(err)
 				}
-				if err := repo.SaveCommentMediaUpload(ctx, id, "2610:0", "photo-9_19"); err != nil {
+				if err := repo.SaveCommentMediaUpload(ctx, id, "3032:0", "photo-9_19"); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if mode == "upload pending" {
-				if err := repo.BeginCommentMediaUpload(ctx, id, "2608:0"); err != nil {
+				if err := repo.BeginCommentMediaUpload(ctx, id, "3030:0"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -154,13 +154,13 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 					}
 					creates++
 					text, refs = r.FormValue("message"), r.FormValue("attachments")
-					if r.FormValue("post_id") != "1287" || r.FormValue("owner_id") != "-9" || text == "" && refs == "" {
+					if r.FormValue("post_id") != "4001" || r.FormValue("owner_id") != "-9" || text == "" && refs == "" {
 						t.Fatal("invalid comment publication")
 					}
 					fmt.Fprint(w, `{"response":{"comment_id":99}}`)
 				case "/method/wall.getComment":
 					if r.FormValue("comment_id") == "100" {
-						fmt.Fprint(w, `{"response":{"items":[{"id":100,"post_id":1287,"from_id":-9,"text":"ответ","reply_to_comment":99}]}}`)
+						fmt.Fprint(w, `{"response":{"items":[{"id":100,"post_id":4001,"from_id":-9,"text":"ответ","reply_to_comment":99}]}}`)
 						return
 					}
 					var attachments []string
@@ -177,7 +177,7 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 							t.Fatalf("unexpected attachment %q", ref)
 						}
 					}
-					fmt.Fprintf(w, `{"response":{"items":[{"id":99,"post_id":1287,"from_id":-9,"text":%q,"attachments":[%s]}]}}`, text, strings.Join(attachments, ","))
+					fmt.Fprintf(w, `{"response":{"items":[{"id":99,"post_id":4001,"from_id":-9,"text":%q,"attachments":[%s]}]}}`, text, strings.Join(attachments, ","))
 				case "/method/wall.editComment":
 					edits++
 					if r.FormValue("comment_id") != "99" || r.FormValue("message") != text {
@@ -200,9 +200,9 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 					cfg: &config.Config{RetryMaxAttempts: 1}, log: nopLogger{}}
 			}
 			manage := func(restore bool) error {
-				return newService().ManageCommentPhoto(ctx, pair, post.ID, 1287, id, 2579, "2608:0", "Telegram timeout", restore)
+				return newService().ManageCommentPhoto(ctx, pair, post.ID, 4001, id, 3001, "3030:0", "Telegram timeout", restore)
 			}
-			migrate := func() error { return newService().migrateComments(ctx, post, 1287, false, false) }
+			migrate := func() error { return newService().migrateComments(ctx, post, 4001, false, false) }
 			err = manage(false)
 
 			if mode == "partial" || mode == "upload pending" || mode == "publication pending" {
@@ -233,7 +233,7 @@ func TestCommentPhotoExclusionAndRestore(t *testing.T) {
 				t.Fatalf("publication changed content: creates=%d text=%q", creates, text)
 			}
 			if mode == "dependent" {
-				if err := repo.Create(ctx, &domain.Comment{PostID: post.ID, TelegramMessageID: 2610, TelegramReplyToID: 2608,
+				if err := repo.Create(ctx, &domain.Comment{PostID: post.ID, TelegramMessageID: 3032, TelegramReplyToID: 3030,
 					Text: "ответ", Status: domain.StatusPending, CreatedAt: time.Unix(3, 0)}); err != nil {
 					t.Fatal(err)
 				}

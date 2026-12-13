@@ -25,10 +25,18 @@ go.work
 # Настройки окружения и их резервные копии
 .env
 .env.bak.*
+.env.*
+!.env.example
+!.env.*.example
+/.envrc.local
 
 # IDE
 .idea/
 .vscode/
+*.airsession
+*.airsession.*
+/.air/
+/.airsessions/
 *.swp
 *.swo
 *~
@@ -42,6 +50,29 @@ Thumbs.db
 logs/
 backups/
 /backup.sql
+/backup-*.sql*
+/backup_*.sql*
+/dump-*.sql
+/dump_*.sql
+/pg_dump*.sql
+/backup.sql.*
+/*.sql.gz
+/*.dump
+/*.pgdump
+/database.sql
+/dump.sql
+/session*.tar*
+/session*.zip
+*.log.*
+/channel-audit*.json
+/channel-audit*.md
+/commit-*.diff
+/docs/TG_VK_SESSION_CONTEXT.md
+/docs/GO_CURRENT.md
+/docs/VK_COMMENT_*_PHOTOS.md
+/scripts/vk_comment_*_photos.py
+/full_size_v2
+/upload
 
 # Временные файлы
 tmp/
@@ -51,6 +82,23 @@ temp/
 session/
 session.json
 vk_token.json
+vk_token.json.*
+session.json.*
+vk-captcha.key
+login_qr.png
+/vk_token*.json
+/telegram.session
+/session.json-*
+/vk-captcha.key.*
+/original-token.json
+/active-token.json
+/repair-link.json
+/challenge*.txt
+/verified*.gif
+/vk-export-*
+/vk-poll-probe-*
+/vk-audio-probe-*
+/exports/private/
 
 # Локальные базы данных
 *.db

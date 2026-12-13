@@ -32,13 +32,13 @@ func TestMixedAlbumPhotoExclusionAndRestartRecovery(t *testing.T) {
 	pair := domain.ChannelMapping{TelegramChannelID: 12, VKGroupID: 9}
 	posts := repository.NewPostRepository(db)
 	mediaRepo := repository.NewMediaRepository(db)
-	post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 2579, MediaCount: 10,
+	post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 3001, MediaCount: 10,
 		GroupedID: 42, Carousel: true, Text: "Исходная подпись", Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
 	kinds := []string{"photo", "photo", "photo", "video", "photo", "photo", "video", "photo", "photo", "photo"}
 	var inputs []*domain.Media
 	var full []string
 	for i, kind := range kinds {
-		id := 2579 + i
+		id := 3001 + i
 		inputs = append(inputs, &domain.Media{TelegramFileID: strconv.Itoa(id), TelegramMessageID: id,
 			TelegramFileType: kind, Status: domain.StatusPending})
 		full = append(full, fmt.Sprintf("%s-9_%d", kind, id))
@@ -52,7 +52,7 @@ func TestMixedAlbumPhotoExclusionAndRestartRecovery(t *testing.T) {
 		t.Fatalf("seed album: %v %v", rows, err)
 	}
 	approve := func(i int) error {
-		return mediaRepo.ExcludeAlbumPhoto(ctx, post.ID, rows[i].ID, 2579, 2579+i, "Telegram timeout")
+		return mediaRepo.ExcludeAlbumPhoto(ctx, post.ID, rows[i].ID, 3001, 3001+i, "Telegram timeout")
 	}
 	update := func(query string, id int64) {
 		t.Helper()
@@ -96,7 +96,7 @@ func TestMixedAlbumPhotoExclusionAndRestartRecovery(t *testing.T) {
 	}
 	var downloads, uploads []int
 	tg := &MockTGClient{PostMediaDownloaderFunc: func(_ int64, ids []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error) {
-		if slices.ContainsFunc(ids, func(id int) bool { return id < 2586 }) {
+		if slices.ContainsFunc(ids, func(id int) bool { return id < 3008 }) {
 			t.Fatalf("saved media in download batch: %v", ids)
 		}
 		return func(_ context.Context, id, _ int, _ int64) (*telegram.DownloadedFile, error) {
@@ -183,41 +183,41 @@ func TestMixedAlbumPhotoExclusionAndRestartRecovery(t *testing.T) {
 	if err := posts.MarkCompleted(ctx, post.ID, vkID); err != nil {
 		t.Fatal(err)
 	}
-	if ids, err := newService().commentMessageIDs(ctx, post); err != nil || len(ids) != 10 || ids[7] != 2586 {
+	if ids, err := newService().commentMessageIDs(ctx, post); err != nil || len(ids) != 10 || ids[7] != 3008 {
 		t.Fatalf("original reply positions changed: %v %v", ids, err)
 	}
-	if linked, err := posts.FindPublishedVKPost(ctx, pair, 2586); err != nil || linked != 99 {
+	if linked, err := posts.FindPublishedVKPost(ctx, pair, 3008); err != nil || linked != 99 {
 		t.Fatalf("excluded message lost post mapping: %d %v", linked, err)
 	}
-	if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 98); err == nil {
+	if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 98); err == nil {
 		t.Fatal("wrong VK post accepted")
 	}
 	update("UPDATE media SET vk_upload_pending = true WHERE id = $1", rows[7].ID)
-	if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 99); err == nil || len(uploads) != 2 {
+	if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 99); err == nil || len(uploads) != 2 {
 		t.Fatalf("uncertain photo upload was retried: %v", err)
 	}
 	update("UPDATE media SET vk_upload_pending = false WHERE id = $1", rows[7].ID)
 
 	visible[3], visible[5] = visible[5], visible[3]
-	if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 99); !errors.Is(err, vk.ErrLinkRepairConflict) || len(uploads) != 2 {
+	if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 99); !errors.Is(err, vk.ErrLinkRepairConflict) || len(uploads) != 2 {
 		t.Fatalf("diverged wall should block before upload: %v", err)
 	}
 	visible = slices.Clone(without)
-	if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 99); err == nil {
+	if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 99); err == nil {
 		t.Fatal("expected uncertain edit result")
 	}
 	visible[6] = "video-9_12345"
-	if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 99); !errors.Is(err, vk.ErrLinkRepairConflict) || len(uploads) != 3 || edits != 1 {
+	if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 99); !errors.Is(err, vk.ErrLinkRepairConflict) || len(uploads) != 3 || edits != 1 {
 		t.Fatalf("different video was accepted or overwritten after uncertain edit: %v", err)
 	}
 	visible = slices.Clone(full)
 
 	for range 2 {
-		if err := newService().RestoreAlbumPhoto(ctx, pair, 2579, rows[7].ID, 99); err != nil {
+		if err := newService().RestoreAlbumPhoto(ctx, pair, 3001, rows[7].ID, 99); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if creates != 1 || edits != 1 || !slices.Equal(downloads, []int{2587, 2588, 2586}) ||
+	if creates != 1 || edits != 1 || !slices.Equal(downloads, []int{3009, 3010, 3008}) ||
 		!slices.Equal(uploads, downloads) || !slices.Equal(visible, full) {
 		t.Fatalf("creates=%d edits=%d downloads=%v uploads=%v order=%v", creates, edits, downloads, uploads, visible)
 	}

@@ -7,21 +7,21 @@ import (
 )
 
 func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
-	const original = "Ответ на элемент №10 альбома публикации: https://t.me/todo_channelname/757?single"
-	const updated = "Ответ на элемент №10 альбома публикации: https://vk.ru/wall-236346904_279"
+	const original = "Ответ на элемент №10 альбома публикации: https://t.me/fixture_channel1/601?single"
+	const updated = "Ответ на элемент №10 альбома публикации: https://vk.ru/wall-900000001_201"
 	text := original
 	parent, edits := 12, 0
 	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/method/wall.getComment":
-			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":280,"post_id":279,"owner_id":-236346904,
+			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":202,"post_id":201,"owner_id":-900000001,
 				"text":%q,"reply_to_comment":%d,"parents_stack":[12],"attachments":[
-				{"type":"photo","photo":{"owner_id":-236346904,"id":5,"access_key":"p"}},
-				{"type":"doc","doc":{"owner_id":-236346904,"id":6}}]}]}}`, text, parent))
+				{"type":"photo","photo":{"owner_id":-900000001,"id":5,"access_key":"p"}},
+				{"type":"doc","doc":{"owner_id":-900000001,"id":6}}]}]}}`, text, parent))
 		case "/method/wall.editComment":
 			edits++
-			if r.FormValue("owner_id") != "-236346904" || r.FormValue("comment_id") != "280" ||
-				r.FormValue("message") != updated || r.FormValue("attachments") != "photo-236346904_5_p,doc-236346904_6" ||
+			if r.FormValue("owner_id") != "-900000001" || r.FormValue("comment_id") != "202" ||
+				r.FormValue("message") != updated || r.FormValue("attachments") != "photo-900000001_5_p,doc-900000001_6" ||
 				r.FormValue("reply_to_comment") != "" {
 				t.Error("edit did not preserve the record or ordered attachments")
 			}
@@ -33,7 +33,7 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 		}
 	})
 	run := func(expected, state string, apply bool) (string, bool, error) {
-		return client.RepairPublishedText(t.Context(), 236346904, 279, 280, expected, updated, state, false, apply)
+		return client.RepairPublishedText(t.Context(), 900000001, 201, 202, expected, updated, state, false, apply)
 	}
 	if _, _, err := run("different text", "", false); err == nil {
 		t.Fatal("dry-run accepted unexpected source text")
@@ -58,34 +58,34 @@ func TestRepairPublishedCommentTextChecksDryRunAndPreservesReply(t *testing.T) {
 }
 
 func TestRepairPublishedPostTextPreservesAttachmentsAndLayout(t *testing.T) {
-	const original = "https://t.me/todo_channelname/757?single"
-	const updated = "https://vk.ru/wall-236346904_279"
+	const original = "https://t.me/fixture_channel1/601?single"
+	const updated = "https://vk.ru/wall-900000001_201"
 	text := original
 	edits := 0
 	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/method/wall.getById":
-			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":279,"owner_id":-236346904,"text":%q,"attachments":[
-				{"type":"photo","photo":{"owner_id":-236346904,"id":5}},
-				{"type":"video","video":{"owner_id":-236346904,"id":6,"access_key":"v"}}]}]}}`, text))
+			writeJSON(w, fmt.Sprintf(`{"response":{"items":[{"id":201,"owner_id":-900000001,"text":%q,"attachments":[
+				{"type":"photo","photo":{"owner_id":-900000001,"id":5}},
+				{"type":"video","video":{"owner_id":-900000001,"id":6,"access_key":"v"}}]}]}}`, text))
 		case "/method/wall.edit":
 			edits++
-			if r.FormValue("owner_id") != "-236346904" || r.FormValue("post_id") != "279" || r.FormValue("message") != updated ||
-				r.FormValue("attachments") != "photo-236346904_5,video-236346904_6_v" || r.FormValue("primary_attachments_mode") != "carousel" {
+			if r.FormValue("owner_id") != "-900000001" || r.FormValue("post_id") != "201" || r.FormValue("message") != updated ||
+				r.FormValue("attachments") != "photo-900000001_5,video-900000001_6_v" || r.FormValue("primary_attachments_mode") != "carousel" {
 				t.Error("edit did not preserve post identity, attachments or layout")
 			}
 			text = updated
-			writeJSON(w, `{"response":{"post_id":279}}`)
+			writeJSON(w, `{"response":{"post_id":201}}`)
 		default:
 			t.Errorf("unexpected VK method: %s", r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	state, changed, err := client.RepairPublishedText(t.Context(), 236346904, 279, 0, original, updated, "", true, false)
+	state, changed, err := client.RepairPublishedText(t.Context(), 900000001, 201, 0, original, updated, "", true, false)
 	if err != nil || !changed || edits != 0 {
 		t.Fatalf("dry-run: changed=%t edits=%d error=%v", changed, edits, err)
 	}
-	if _, changed, err := client.RepairPublishedText(t.Context(), 236346904, 279, 0, original, updated, state, true, true); err != nil ||
+	if _, changed, err := client.RepairPublishedText(t.Context(), 900000001, 201, 0, original, updated, state, true, true); err != nil ||
 		!changed || edits != 1 {
 		t.Fatalf("apply: changed=%t edits=%d error=%v", changed, edits, err)
 	}

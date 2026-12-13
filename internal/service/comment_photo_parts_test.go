@@ -30,7 +30,7 @@ type ninePhotoSource struct {
 func (s *ninePhotoSource) VisitCommentAttachments(_ context.Context, _ int64, _, id, _ int, _ int64, visit func(func() (*telegram.DownloadedFile, error)) error) error {
 	return visit(func() (*telegram.DownloadedFile, error) {
 		s.ids = append(s.ids, id)
-		if id == 2608 && s.data == nil {
+		if id == 3030 && s.data == nil {
 			return nil, context.DeadlineExceeded
 		}
 
@@ -48,16 +48,16 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 	pair := domain.ChannelMapping{TelegramChannelID: 12, VKGroupID: 9}
 	posts := repository.NewPostRepository(db)
 	repo := repository.NewCommentRepository(db)
-	post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 2579,
+	post := &domain.Post{TelegramChannelID: 12, VKGroupID: 9, TelegramMessageID: 3001,
 		Text: "пост", Status: domain.StatusPending, CreatedAt: time.Unix(1, 0)}
 	if err := posts.CreateWithMedia(ctx, post, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := posts.MarkCompleted(ctx, post.ID, 1287); err != nil {
+	if err := posts.MarkCompleted(ctx, post.ID, 4001); err != nil {
 		t.Fatal(err)
 	}
-	comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 2603, TelegramMediaThreadID: 2579,
-		TelegramAlbumIDs: []int{2603, 2604, 2605, 2606, 2607, 2608, 2609, 2610, 2611},
+	comment := &domain.Comment{PostID: post.ID, TelegramMessageID: 3025, TelegramMediaThreadID: 3001,
+		TelegramAlbumIDs: []int{3025, 3026, 3027, 3028, 3029, 3030, 3031, 3032, 3033},
 		Text:             "исходный текст", TelegramHeader: "Автор", Status: domain.StatusFailed, CreatedAt: time.Unix(2, 0)}
 	if err := repo.Create(ctx, comment); err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 		t.Fatalf("seed comment: %v %v", rows, err)
 	}
 	id := rows[0].ID
-	for message := 2603; message <= 2607; message++ {
+	for message := 3025; message <= 3029; message++ {
 		slot := fmt.Sprintf("%d:0", message)
 		if err := repo.BeginCommentMediaUpload(ctx, id, slot); err != nil {
 			t.Fatal(err)
@@ -83,8 +83,8 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 	tg := &ninePhotoSource{jpeg: jpg.Bytes()}
 	type publication struct{ text, refs string }
 	visible := make(map[int]publication)
-	want := []string{"photo-9_2603,photo-9_2604", "photo-9_2605,photo-9_2606", "photo-9_2607",
-		"photo-9_2609,photo-9_2610", "photo-9_2611"}
+	want := []string{"photo-9_3025,photo-9_3026", "photo-9_3027,photo-9_3028", "photo-9_3029",
+		"photo-9_3031,photo-9_3032", "photo-9_3033"}
 	var uploads []int
 	var edits int
 	rejected := false
@@ -136,10 +136,10 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 			for _, ref := range strings.Split(part.refs, ",") {
 				attachments = append(attachments, fmt.Sprintf(`{"type":"photo","photo":{"owner_id":-9,"id":%s}}`, strings.TrimPrefix(ref, "photo-9_")))
 			}
-			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"post_id":1287,"from_id":-9,"text":%q,"attachments":[%s]}]}}`, vkID, part.text, strings.Join(attachments, ","))
+			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"post_id":4001,"from_id":-9,"text":%q,"attachments":[%s]}]}}`, vkID, part.text, strings.Join(attachments, ","))
 		case "/method/wall.editComment":
 			edits++
-			want := "photo-9_2607,photo-9_2608"
+			want := "photo-9_3029,photo-9_3030"
 			if r.FormValue("comment_id") != "92" || r.FormValue("message") != "Автор" || r.FormValue("attachments") != want {
 				t.Fatalf("unexpected edit: %q %q", r.FormValue("comment_id"), r.FormValue("attachments"))
 			}
@@ -160,13 +160,13 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 			cfg: &config.Config{RetryMaxAttempts: 1}, log: nopLogger{}}
 	}
 	manage := func(restore bool) error {
-		return newService().ManageCommentPhoto(ctx, pair, post.ID, 1287, id, 2579, "2608:0", "Telegram timeout", restore)
+		return newService().ManageCommentPhoto(ctx, pair, post.ID, 4001, id, 3001, "3030:0", "Telegram timeout", restore)
 	}
 	if err := manage(false); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := newService().migrateComments(ctx, post, 1287, false, false); err == nil || len(visible) != 3 {
+	if err := newService().migrateComments(ctx, post, 4001, false, false); err == nil || len(visible) != 3 {
 		t.Fatalf("expected partial publication after explicit VK rejection: %v, parts=%d", err, len(visible))
 	}
 	rows, err = repo.GetAllByPostID(ctx, post.ID)
@@ -175,13 +175,13 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 	}
 
 	for range 2 {
-		if err := newService().migrateComments(ctx, post, 1287, false, false); err != nil {
+		if err := newService().migrateComments(ctx, post, 4001, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	if len(visible) != 5 || visible[90].text != "Автор\nисходный текст" ||
-		!slices.Equal(tg.ids, []int{2609, 2610, 2611}) || !slices.Equal(uploads, tg.ids) {
+		!slices.Equal(tg.ids, []int{3031, 3032, 3033}) || !slices.Equal(uploads, tg.ids) {
 		t.Fatalf("published=%v downloads=%v uploads=%v", visible, tg.ids, uploads)
 	}
 	exclusion, err := repo.CommentPhotoExclusion(ctx, id)
@@ -189,7 +189,7 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 		t.Fatalf("persisted layout: %+v, %v", exclusion, err)
 	}
 
-	if parent, known, completed, err := repo.FindCommentParent(ctx, post.ID, 2608); err != nil || !known || !completed || parent != 94 {
+	if parent, known, completed, err := repo.FindCommentParent(ctx, post.ID, 3030); err != nil || !known || !completed || parent != 94 {
 		t.Fatalf("reply mapping: %d %t %t %v", parent, known, completed, err)
 	}
 
@@ -203,7 +203,7 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 		}
 	}
 
-	want[2] = "photo-9_2607,photo-9_2608"
+	want[2] = "photo-9_3029,photo-9_3030"
 	for i, refs := range want {
 		if part := visible[90+i]; part.refs != refs {
 			t.Fatalf("part %d changed: %q, want %q", i+1, part.refs, refs)
@@ -212,7 +212,7 @@ func TestNinePhotoCommentPreservesOriginalParts(t *testing.T) {
 
 	rows, err = repo.GetAllByPostID(ctx, post.ID)
 	if err != nil || len(rows) != 1 || !slices.Equal(rows[0].VKCommentIDs, []int64{90, 91, 92, 93, 94}) ||
-		edits != 1 || !slices.Equal(uploads, []int{2609, 2610, 2611, 2608}) || !slices.Equal(tg.ids, uploads) {
+		edits != 1 || !slices.Equal(uploads, []int{3031, 3032, 3033, 3030}) || !slices.Equal(tg.ids, uploads) {
 		t.Fatalf("rows=%v err=%v edits=%d downloads=%v uploads=%v", rows, err, edits, tg.ids, uploads)
 	}
 }

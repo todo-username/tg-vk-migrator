@@ -33,7 +33,7 @@ func (v *historicalLinkFixtureVK) ReadPublishedLinkText(_ context.Context, group
 }
 
 func (v *historicalLinkFixtureVK) CheckWallPost(_ context.Context, groupID, postID int64) error {
-	if v.unavailable || groupID != 9 || postID != 279 {
+	if v.unavailable || groupID != 9 || postID != 201 {
 		return errors.New("VK target unavailable")
 	}
 
@@ -74,22 +74,22 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	ctx := t.Context()
 	pair := domain.ChannelMapping{TelegramChannelID: 123, VKGroupID: 9}
 	other := domain.ChannelMapping{TelegramChannelID: 456, VKGroupID: 10}
-	const tgURL = "https://t.me/todo_channelname/757?single"
-	const vkURL = "https://vk.ru/wall-9_279"
+	const tgURL = "https://t.me/fixture_channel1/601?single"
+	const vkURL = "https://vk.ru/wall-9_201"
 	const label = "Ответ на элемент №10 альбома публикации: "
-	const oldHeader = "Timur Tukaev (@id4115286 (@tym83)) → Alex (@alex)"
-	const newHeader = "Timur Tukaev (tym83) → Alex (alex)"
-	const external = "https://t.me/musicadistrada_art"
-	const body = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @tym83 " + external
-	const repairedBody = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @tym83 @musicadistrada_art"
+	const oldHeader = "Robin Sample (@id9000001 (@demo1)) → Alex (@alex)"
+	const newHeader = "Robin Sample (demo1) → Alex (alex)"
+	const external = "https://t.me/fixture_public_art"
+	const body = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @demo1 " + external
+	const repairedBody = oldHeader + "\nЯ написал: Пользователь Telegram. Открыл Telegram. @demo1 @fixture_public_art"
 	posts := repository.NewPostRepository(db)
 	post := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 1, GroupedID: 1,
 		Text: "Исходная " + tgURL + " " + external, Status: domain.StatusCompleted, CreatedAt: time.Unix(1, 0)}
-	if err := posts.CreateWithMedia(ctx, post, []*domain.Media{{TelegramFileID: "123:757", TelegramMessageID: 757,
+	if err := posts.CreateWithMedia(ctx, post, []*domain.Media{{TelegramFileID: "123:601", TelegramMessageID: 601,
 		TelegramFileType: domain.MediaTypePhoto, Status: domain.StatusCompleted}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := posts.MarkCompleted(ctx, post.ID, 279); err != nil {
+	if err := posts.MarkCompleted(ctx, post.ID, 201); err != nil {
 		t.Fatal(err)
 	}
 	correct := &domain.Post{TelegramChannelID: 123, VKGroupID: 9, TelegramMessageID: 3,
@@ -115,24 +115,24 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("fixture comment: rows=%v error=%v", rows, err)
 	}
-	if err := comments.MarkCompleted(ctx, rows[0].ID, 280, nil, []int64{280, 281}); err != nil {
+	if err := comments.MarkCompleted(ctx, rows[0].ID, 202, nil, []int64{202, 203}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO historical_link_repairs
 		(version, telegram_channel_id, vk_group_id, vk_post_id, vk_comment_id, state)
-		VALUES (1, 123, 9, 279, 280, 'done'), (2, 123, 9, 279, 280, 'done'), (1, 123, 9, 279, 0, 'done'), (3, 123, 9, 279, 281, 'done'), (4, 123, 9, 279, 280, 'done'), (5, 123, 9, 279, 280, 'done'), (5, 123, 9, 279, 281, 'done')`); err != nil {
+		VALUES (1, 123, 9, 201, 202, 'done'), (2, 123, 9, 201, 202, 'done'), (1, 123, 9, 201, 0, 'done'), (3, 123, 9, 201, 203, 'done'), (4, 123, 9, 201, 202, 'done'), (5, 123, 9, 201, 202, 'done'), (5, 123, 9, 201, 203, 'done')`); err != nil {
 		t.Fatal(err)
 	}
-	postKey, commentKey := [3]int64{9, 279, 0}, [3]int64{9, 279, 280}
+	postKey, commentKey := [3]int64{9, 201, 0}, [3]int64{9, 201, 202}
 	client := &historicalLinkFixtureVK{text: map[[3]int64]string{
 		postKey:       "После ручной правки " + tgURL + ". " + external + ", внешняя https://t.me/elsewhere/5",
 		commentKey:    oldHeader + "\n" + body + "\n\n" + label + tgURL,
-		{9, 279, 281}: "Timur Tukaev (tym83) → Alex (@alex)",
+		{9, 201, 203}: "Robin Sample (demo1) → Alex (@alex)",
 		{9, 300, 0}:   vkURL,
 	}}
 	aliasChannel := int64(123)
 	tg := &MockTGClient{ChannelHasUsernameFunc: func(id int64, username string) bool {
-		return id == aliasChannel && username == "todo_channelname"
+		return id == aliasChannel && username == "fixture_channel1"
 	}}
 	cfg := &config.Config{ChannelMappings: map[int64]int64{123: 9, 456: 10}, VKRepairHistoricalLinks: true, VKRepairHistoricalLinksDryRun: true}
 	newService := func() *MigrationService {
@@ -156,7 +156,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	if err := run(svc); err != nil || client.reads != 0 || client.edits != 0 {
 		t.Fatalf("other pair has an active queue: reads=%d edits=%d error=%v", client.reads, client.edits, err)
 	}
-	if err := posts.MarkCompleted(ctx, blocker.ID, 279); err != nil {
+	if err := posts.MarkCompleted(ctx, blocker.ID, 201); err != nil {
 		t.Fatal(err)
 	}
 
@@ -194,8 +194,8 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if client.edits != 3 || client.text[postKey] != "После ручной правки "+vkURL+". @musicadistrada_art, внешняя https://t.me/elsewhere/5" ||
-		client.text[commentKey] != newHeader+"\n"+repairedBody+"\n\n"+label+vkURL || client.text[[3]int64{9, 279, 281}] != newHeader {
+	if client.edits != 3 || client.text[postKey] != "После ручной правки "+vkURL+". @fixture_public_art, внешняя https://t.me/elsewhere/5" ||
+		client.text[commentKey] != newHeader+"\n"+repairedBody+"\n\n"+label+vkURL || client.text[[3]int64{9, 201, 203}] != newHeader {
 		t.Fatalf("unexpected repaired records: edits=%d text=%v", client.edits, client.text)
 	}
 
@@ -258,7 +258,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if client.text[lateKey] != "@musicadistrada_art" || client.edits != 5 ||
+	if client.text[lateKey] != "@fixture_public_art" || client.edits != 5 ||
 		client.text[[3]int64{9, 302, 303}] != "→ Alex (alex)\n"+replyBody ||
 		client.text[[3]int64{9, 302, 304}] != replyOnly+"\n"+replyBody {
 		t.Fatal("late publication or reply-only signature was repaired incorrectly")

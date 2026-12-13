@@ -5,6 +5,8 @@
 
 ## Контейнеры
 
+Выберите нужную команду. Это отдельные операции, запускать весь блок подряд не нужно.
+
 ```bash
 docker compose config --quiet
 docker compose up -d --wait
@@ -15,22 +17,259 @@ docker compose restart migrator
 docker compose stop migrator
 ```
 
+Для выгрузки журнала в новый закрытый файл используйте Bash.
+Перед передачей удалите идентификаторы, ссылки, текст сообщений и данные доступа.
+
+```bash
+(umask 077 && set -C && docker compose logs --no-color --since 1h migrator > migrator.log)
+```
+
+Для плановой остановки дайте время завершить текущие операции, например
+`docker compose stop -t 120 migrator`. После прерывания проверьте журнал,
+резервации и сохранённые ID. Не запускайте вторую копию на той же базе.
+
 `restart` запускает тот же контейнер. Для нового кода используйте `up --build`,
 для изменений только в `.env` или Compose — `up -d migrator`.
 Обычное обновление сохраняет PostgreSQL и каталог `session/`. Миграции
 схемы выполняются при запуске приложения.
 
+## Правила запуска
+
+Примеры рассчитаны на Bash. Замените условные ID своими и сверяйте пару
+Telegram → VK перед каждой операцией. Без команды `./migrator` запускает
+постоянный перенос. **Неизвестный первый аргумент, включая `--help`,
+может запустить сервис.** Используйте только названия из справочника.
+
+`./create_session` и `./vk_auth` запускаются без аргументов, интерактивно.
+Первая утилита создаёт сессию Telegram, вторая получает и сохраняет токен VK ID.
+Для новой установки нужны реквизиты приложений, доступ к аккаунтам и закрытый
+каталог сессии. Не перезаписывайте используемую авторизацию. См. [установку](../README.md#запуск-в-docker).
+
+```bash
+docker compose run --rm --no-deps migrator ./create_session
+docker compose run --rm --no-deps migrator ./vk_auth
+```
+
+Для адресных операций сначала сделайте [резервную копию](#резервное-копирование),
+остановите фоновые процессы этой базы и оставьте PostgreSQL доступным.
+Следующая функция Bash запускает одноразовый контейнер с теми же настройками.
+Пути в аргументах указываются внутри контейнера. В Compose каталог
+`./session` доступен как `/root/session`. Защитите все входные и выходные файлы.
+
+```bash
+docker compose stop migrator
+docker compose up -d --wait postgres
+run_migration_command() {
+  docker compose run --rm --no-deps migrator ./migrator "$@"
+}
+```
+
+Ниже приведены независимые примеры. Не запускайте их подряд. После сверки
+результата возобновите обычную работу командой `docker compose up -d migrator`.
+
 ## Повторный перенос
 
 ```bash
-docker compose exec -T migrator ./migrator backfill-comments -1001234567890 42
-docker compose exec -T migrator ./migrator migrate-story -1001234567890 3
+run_migration_command backfill-comments -1001234567890 42
+run_migration_command migrate-story -1001234567890 3
 ```
 
-Замените ID канала и объекта на свои. Для альбома в `backfill-comments`
-укажите ID первого сообщения. Точечный перенос сторис требует активной
-публичной сторис с разрешённой пересылкой. `backfill-comments` также может
-редактировать уже перенесённые вложения. Подробнее в [README](../README.md#порядок-постов-и-комментариев).
+- `backfill-comments [--force] <канал> <пост>` перечитывает обсуждение уже
+  опубликованного поста, может допубликовать комментарии и исправить вложения.
+  Для альбома нужен ID первого сообщения Telegram. По умолчанию учитывает
+  ранее отправленные группы. `--force` включает их повторную обработку,
+  не снимает защиту от неопределённых результатов.
+- `migrate-story <канал> <сторис>` переносит одну активную публичную сторис
+  Telegram с разрешённой пересылкой. Повтор использует сохранённый результат.
+  Действующая резервация или ожидание повтора могут помешать операции.
+  Общий обработчик принимает `--force`, но для сторис этот флаг не действует.
+
+## Исправление ссылки
+
+`repair-link --request <путь> [--apply]` проверяет одну опубликованную запись
+настроенной пары. Без `--apply` выполняется предварительная сверка. Нужен один
+JSON-объект без дополнительных полей. Пример для `session/repair-link.json`:
+
+```json
+{
+  "telegram_channel_id": -1001234567890,
+  "vk_group_id": 123456789,
+  "vk_post_id": 201,
+  "vk_comment_id": 202,
+  "telegram_url": "https://t.me/fixture_channel/42?single",
+  "telegram_channel_username": "fixture_channel",
+  "expected_text": "Источник https://t.me/fixture_channel/42?single"
+}
+```
+
+Для поста опустите `vk_comment_id` или укажите 0. Для публичной ссылки
+нужен username без `@`, для ссылки с числовым ID достаточно совпадения
+канала. Укажите полный ожидаемый текст, включая подпись, переносы строк
+и точный URL. Для цели нужна подтверждённая привязка в этой паре.
+
+```bash
+run_migration_command repair-link --request /root/session/repair-link.json
+```
+
+Сверьте `desired_text`, `changed_or_would_change` и запись в VK.
+Добавьте в исходный JSON поле `expected_vk_state` со значением `vk_state`
+из результата. Только после проверки примените правку на месте.
+
+```bash
+run_migration_command repair-link --request /root/session/repair-link.json --apply
+```
+
+При конфликте повторно прочитайте запись и проверьте пользовательские изменения.
+Не подменяйте ожидаемое состояние для обхода проверки.
+
+## Фотографии
+
+Каждый пример показывает все необходимые аргументы. `--post-id`,
+`--media-id` и `--comment-id` обозначают внутренние ключи таблиц `posts`,
+`media` и `comments`. `--channel-id` — ключ из `CHANNEL_MAPPINGS`,
+`--tg-post-id` — ID исходного поста Telegram, `--tg-media-id` — ID сообщения
+с фото, `--vk-post-id` — ID поста VK без владельца. Индекс внутри сообщения
+считается с нуля. Причина обязательна для исключения, при возврате не нужна.
+
+```bash
+run_migration_command exclude-album-photo --post-id 11 --tg-post-id 101 \
+  --media-id 22 --tg-media-id 103 --reason 'Фото недоступно после проверки'
+run_migration_command restore-album-photo --channel-id -1001234567890 \
+  --tg-post-id 101 --media-id 22 --vk-post-id 201
+```
+
+Исключение разрешает продолжить ещё не опубликованный альбом без одного
+недоступного фото. Требуется от 2 до 10 фото или видео без опроса и незавершённых загрузок.
+Восстановление редактирует существующую запись после
+проверки соответствия. Сначала убедитесь, что исходное фото снова доступно.
+
+```bash
+photo_args=(--channel-id -1001234567890 --post-id 11 --tg-post-id 101
+  --vk-post-id 201 --comment-id 33 --tg-media-id 105 --index 0)
+run_migration_command exclude-comment-photo "${photo_args[@]}" --reason 'Фото недоступно'
+run_migration_command restore-comment-photo "${photo_args[@]}"
+```
+
+Исключение проверяет фото ещё не опубликованного комментария до фиксации
+плана частей. Возврат проверяет идентичность фото и редактирует подходящую
+часть с учётом порядка. При конфликте не создавайте заменяющий комментарий.
+См. [ограничения восстановления](../README.md#недоступное-фото-комментария).
+
+## Документы комментариев
+
+Для каждой операции обязательны восемь параметров. Их смысл совпадает
+с аргументами фото комментария, дополнительно нужен положительный ID сообщества.
+Сверьте их с одной незавершённой загрузкой. Ключ журнала должен быть исходным.
+
+```bash
+target=(--channel-id -1001234567890 --group-id 123456789 --post-id 11
+  --tg-post-id 101 --vk-post-id 201 --comment-id 33 --tg-media-id 105 --index 0)
+```
+
+### CAPTCHA
+
+Синтаксис — `vk-document-captcha <действие> "${target[@]}"` с дополнительными
+флагами по примерам ниже. Выберите действие по состоянию. Команда ограничена
+шестью минутами. Для продолжения сохранения нужен тот же токен, с которым
+начиналась операция. При восстановлении CLI не обновляет просроченный файл VK ID.
+
+```bash
+run_migration_command vk-document-captcha status "${target[@]}"
+run_migration_command vk-document-captcha show "${target[@]}" --challenge-file /root/session/challenge.txt
+run_migration_command vk-document-captcha resume-web "${target[@]}"
+run_migration_command vk-document-captcha resume "${target[@]}"
+```
+
+- `status` показывает этап, использование обновления и доступность браузерной проверки.
+  Для `sent` результат отправки не определён. Не повторяйте её вслепую.
+- `show` сохраняет адрес проверки в новый файл с правами `0600`. Не пересылайте его.
+- `resume-web` для `captcha` открывает временный сервер на loopback. Откройте
+  напечатанный адрес на той же машине, завершите официальный виджет вручную.
+  Для VPS нужен защищённый доступ к этому локальному порту. При закрытии виджета,
+  истечении проверки или отсутствии необходимых данных подтверждения операция
+  может остаться заблокированной. Классический ответ картинкой CLI не принимает.
+  Успешная проверка разрешает продолжение исходного `docs.save`.
+- `resume` сверяет сохранённую квитанцию `receipt` и записывает подтверждённое
+  вложение. Не заменяет браузерную проверку.
+
+**Следующие действия связаны с риском дублирования.** Сначала отдельно проверьте
+документы и ветку в VK. Совпадения названия или отсутствия файла на одной странице
+недостаточно. Флаг подтверждения обязателен для обоих действий.
+
+```bash
+run_migration_command vk-document-captcha refresh-challenge "${target[@]}" --accept-duplicate-risk
+run_migration_command vk-document-captcha rearm-legacy "${target[@]}" --accept-duplicate-risk
+```
+
+`refresh-challenge` допускает однократное обновление на этапе `captcha`
+при наличии данных исходной загрузки. Повтор может привести к сохранению
+документа. `rearm-legacy` разрешает новую попытку старой резервации без
+пригодного состояния журнала. После операции проверьте результат перед запуском очереди.
+
+### Экспорт и привязка GIF
+
+Обе команды используют `DATABASE_URL` непосредственно из окружения процесса.
+Compose передаёт его в контейнер. Помимо общей цели обязательны все показанные
+параметры. Для экспорта положите исходный MP4 или WebM-стикер в закрытый каталог.
+
+```bash
+run_migration_command export-document-gif "${target[@]}" \
+  --journal-key /root/session/vk-captcha.key \
+  --input /root/session/source.webm --output /root/session/verified.gif
+```
+
+Команда повторяет конвертацию и создаёт новый файл с правами `0600` только
+при совпадении размера и SHA-256 с журналом. Экспорт ничего не публикует.
+При несовпадении проверьте исходник и версию конвертера.
+
+Если в VK уже есть идентичный GIF, повторная загрузка не нужна. Убедитесь,
+что комментарий не опубликован и результат его публикации не остаётся
+неопределённым. Нужна сохранённая стадия `captcha` без присвоенного ID
+документа. Подготовьте доверенный файл исходного токена и действующий токен
+VK ID того же пользователя и приложения. Исходный токен сверяется по хешу.
+
+```bash
+run_migration_command adopt-document-gif "${target[@]}" \
+  --document-id=-123456789_301 --journal-key /root/session/vk-captcha.key \
+  --original-token-file /root/session/original-token.json \
+  --token-file /root/session/vk_token.json --confirm-not-published
+```
+
+Формат ID — `owner_id_doc_id`, владелец — сообщество с отрицательным
+ID или исходный пользователь. Команда проверяет пользователя, владельца,
+название, формат, размер и содержимое документа и закрепляет вложение
+за сохранённой позицией в БД. Она не публикует комментарий. Повторная
+проверка уже выполненной привязки требует совпадения документа.
+
+## Диагностические утилиты
+
+Собираются отдельно. Без `-live` обе команды завершаются без обращения к VK.
+
+```bash
+go run ./cmd/vk_audio_probe
+go run ./cmd/vk_poll_probe
+```
+
+Внешние проверки проводите только в отдельном сообществе с тестовой
+авторизацией. При локальном запуске задайте `VK_TOKEN_FILE` в окружении
+процесса. По умолчанию обе утилиты ищут `session/vk_token.json` и только
+при отсутствии файла используют `VK_ACCESS_TOKEN`. Для `-live` нужен положительный `-group`. Не удаляйте
+квитанции между попытками. Диагностика может создавать объекты в VK.
+
+- `vk_audio_probe` по умолчанию использует `-stage A -mode doc -target post -state /probe/state`.
+  На этапе A можно указать `-id` для чтения или `-peer` для проверки голосовых.
+  Этап B загружает `-file`, для `-mode voice` нужен `-peer`. Этап C публикует
+  и сверяет результат. Для B и C нужен общий `-case`. Для чтения комментария
+  и публикации с `-target comment` нужен `-post`. См. [примеры всех этапов](VK_AUDIO_PROBE.md).
+- `vk_poll_probe` по умолчанию использует `-mode inspect -state-dir /root/session`.
+  Для чтения нужен `-poll`. Режимы `with-text` и `without-text` создают
+  тестовый опрос и запись с подписью или без неё, не принимают существующий
+  `-poll` и требуют постоянного закрытого каталога квитанций.
+
+```bash
+go run ./cmd/vk_poll_probe -live -mode inspect -group 123456789 -poll 301
+go run ./cmd/vk_poll_probe -live -mode with-text -group 123456789 -state-dir ./session/probe
+```
 
 ## PostgreSQL
 
@@ -54,24 +293,182 @@ WHERE status = 'failed'
 ORDER BY created_at;
 ```
 
+### Очередь одной пары
+
+В открытом `psql` задайте свои ID. Запросы ниже только читают данные.
+Сверьте первую строку с журналом, сроком повтора и состояниями комментариев.
+Незавершённая резервация требует проверки результата операции в VK.
+
+```sql
+\set channel -1001234567890
+\set group_id 123456789
+
+SELECT id, telegram_message_id, vk_post_id, status, retry_after,
+       vk_publication_pending, vk_poll_pending
+FROM posts
+WHERE telegram_channel_id = :channel AND vk_group_id = :group_id
+  AND status <> 'skipped'
+  AND (status <> 'completed' OR EXISTS (
+    SELECT 1 FROM comments c WHERE c.post_id = posts.id AND c.status <> 'completed'))
+ORDER BY created_at, telegram_message_id, id LIMIT 10;
+
+SELECT m.id, m.post_id, m.telegram_message_id, m.status, m.vk_upload_pending,
+       m.exclusion_reason <> '' AND m.restored_at IS NULL AS excluded
+FROM media m JOIN posts p ON p.id = m.post_id
+WHERE p.telegram_channel_id = :channel AND p.vk_group_id = :group_id
+  AND (m.status <> 'completed' OR m.vk_upload_pending
+       OR (m.exclusion_reason <> '' AND m.restored_at IS NULL));
+
+SELECT c.id, c.post_id, c.telegram_message_id, c.status, c.vk_publication_pending,
+       c.vk_media_uploads->'excluded_photo'->>'slot' AS excluded_slot
+FROM comments c JOIN posts p ON p.id = c.post_id
+WHERE p.telegram_channel_id = :channel AND p.vk_group_id = :group_id
+  AND (c.status <> 'completed' OR c.vk_publication_pending
+       OR c.vk_media_uploads->'excluded_photo'->>'restored' = 'false');
+
+SELECT count(*) AS pending_links, min(e.next_attempt_at) AS next_check
+FROM post_link_edits e JOIN posts p ON p.id = e.post_id
+WHERE p.telegram_channel_id = :channel AND p.vk_group_id = :group_id;
+```
+
+Проверьте отдельно пропущенные посты (`skipped`) и причины исключений.
+`upload_too_large` после HTTP 413 до сохранения документа останавливает
+автоповторы. Не снимайте блокировку вручную. Даже пустая очередь не доказывает
+полноту исходной истории. Сопоставьте доступные сообщения Telegram с привязками
+постов, элементами альбомов и частями комментариев. Выборочно проверьте начало
+и конец диапазона, ответы, опросы и фактическую доступность вложений в VK.
+
+## Исторический проход
+
+Используйте те же переменные `psql`. Пустые границы означают, что для пары
+ещё не зафиксирован проход. Нулевые границы допустимы для пустой истории.
+
+```sql
+SELECT historical_link_post_cutoff, historical_link_comment_cutoff
+FROM post_import_pairs WHERE telegram_channel_id = :channel AND vk_group_id = :group_id;
+
+SELECT version, state, count(*) AS records,
+       min(next_attempt_at) FILTER (WHERE state = 'waiting') AS next_retry
+FROM historical_link_repairs
+WHERE telegram_channel_id = :channel AND vk_group_id = :group_id
+GROUP BY version, state ORDER BY version, state;
+```
+
+- `previewed` — проверено в режиме просмотра, включая случаи без изменений.
+  При включении `true` запись снова доступна для обработки.
+- `waiting` — повтор через пять минут или позже. Сохранённый план позволяет
+  сверить результат после потери ответа без слепого повторения правки.
+- `done` — целевое состояние подтверждено, включая уже применённую правку.
+- `unchanged` — редактирование не потребовалось.
+- `conflict` — автоматический повтор остановлен. Сверьте запись, вложения
+  и ответы с VK. Не удаляйте строки журнала и не сбрасывайте статус.
+  Адресная правка ссылки сама по себе не закрывает исторический конфликт.
+
+### Сколько осталось проверить
+
+Сумма по версиям может учитывать одну запись несколько раз. Следующий
+запрос повторяет отбор и приоритет версий из
+[репозитория исправлений](../internal/repository/historical_link_repairs.go)
+для одной пары. Выполняйте после фиксации границ. На большой истории
+запрос может быть затратным. Повторите оценку после появления новых постов.
+
+```sql
+WITH published AS (
+  SELECT p.*, b.historical_link_post_cutoff AS post_bound,
+         b.historical_link_comment_cutoff AS comment_bound
+  FROM posts p JOIN post_import_pairs b USING (telegram_channel_id, vk_group_id)
+  WHERE p.telegram_channel_id = :channel AND p.vk_group_id = :group_id
+    AND p.status = 'completed' AND p.vk_post_id > 0
+    AND b.historical_link_post_cutoff IS NOT NULL
+), candidates AS (
+  SELECT vk_post_id, 0::bigint AS vk_comment_id,
+         CASE WHEN text ~* '(t\.me/|telegram\.me/)' THEN 4 ELSE 1 END AS v
+  FROM published
+  WHERE text ~* '(t\.me/|telegram\.me/)'
+     OR (id <= post_bound AND (text ~* 'tg://' OR telegram_reply_targets <> '[]'::jsonb))
+  UNION ALL
+  SELECT p.vk_post_id, part.value::bigint, rule.v
+  FROM published p JOIN comments c ON c.post_id = p.id
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    CASE WHEN c.vk_comment_ids <> '[]'::jsonb THEN c.vk_comment_ids
+         ELSE jsonb_build_array(c.vk_comment_id) END
+  ) WITH ORDINALITY AS part(value, num)
+  CROSS JOIN LATERAL (SELECT CASE
+    WHEN split_part(c.telegram_header, '→ ', 2) ~ ' \(@[A-Za-z0-9_]+\)\)?$' THEN 6
+    WHEN NOT starts_with(c.telegram_header, '→ ')
+      AND split_part(c.telegram_header, ' → ', 1) ~ ' \(@[A-Za-z0-9_]+\)\)?$' THEN 5
+    WHEN part.num = 1 AND (c.text ~* '(t\.me/|telegram\.me/)'
+      OR c.telegram_reply_context ~* '(t\.me/|telegram\.me/)') THEN 4
+    WHEN c.telegram_header ~ ' \(@id[0-9]+(\) \(@[A-Za-z0-9_]+\)| \(@[A-Za-z0-9_]+\)\))( → |$)' THEN 3
+    WHEN c.telegram_header ~ '(^Пользователь Telegram( → |$)|→ (Пользователь|Канал) Telegram$)' THEN 2
+    WHEN part.num = 1 AND p.id <= p.post_bound AND c.id <= p.comment_bound
+      AND (c.text ~* 'tg://' OR c.telegram_reply_context ~* 'tg://') THEN 1
+  END AS v) rule
+  WHERE c.status = 'completed' AND NOT c.vk_publication_pending
+    AND part.value::bigint > 0 AND rule.v IS NOT NULL
+), history AS (
+  SELECT * FROM historical_link_repairs
+  WHERE telegram_channel_id = :channel AND vk_group_id = :group_id
+), current_results AS (
+  SELECT r.state, r.next_attempt_at
+  FROM candidates c LEFT JOIN history r
+    ON r.vk_post_id = c.vk_post_id AND r.vk_comment_id = c.vk_comment_id
+   AND r.version = COALESCE((
+     SELECT min(h.version) FROM history h
+     WHERE h.vk_post_id = c.vk_post_id AND h.vk_comment_id = c.vk_comment_id
+       AND h.version BETWEEN 1 AND 6
+       AND (h.state = 'conflict' OR (h.state = 'waiting' AND h.plan IS NOT NULL))
+   ), c.v)
+)
+SELECT count(*) AS candidates,
+       count(*) FILTER (WHERE state IS NULL) AS unseen,
+       count(*) FILTER (WHERE state = 'previewed') AS previewed,
+       count(*) FILTER (WHERE state = 'waiting') AS waiting,
+       count(*) FILTER (WHERE state = 'waiting' AND next_attempt_at <= now()) AS due,
+       count(*) FILTER (WHERE state = 'conflict') AS conflicts,
+       count(*) FILTER (WHERE state = 'done') AS done,
+       count(*) FILTER (WHERE state = 'unchanged') AS unchanged,
+       count(*) FILTER (WHERE state IS DISTINCT FROM 'done'
+                          AND state IS DISTINCT FROM 'unchanged') AS remaining
+FROM current_results;
+```
+
+`candidates` — объём проверки, а не число необходимых редактирований.
+В режиме применения завершено `done + unchanged`. Счётчик `done` показывает
+подтверждённые исправления, а не число вызовов API. В режиме просмотра
+`previewed` не показывает, сколько записей изменится. Изучите также журнал
+`Historical link repair dry-run`.
+
+Для завершения просмотра не должно остаться новых кандидатов, ожиданий
+и конфликтов. Для полного завершения применения проверьте `remaining = 0`
+по каждой паре при зафиксированных границах и пустых основных очередях.
+Проверьте также журнал по версиям на незакрытые конфликты и планы.
+Нулевой `due` означает лишь отсутствие просроченных повторов. Очередь
+отложенных ссылок и исключённые фото контролируйте отдельно.
+
 ## Резервное копирование
 
 ```bash
-umask 077
-docker compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > backup.sql
+(umask 077 && set -C && docker compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > backup.sql)
 ```
 
+Убедитесь, что команда завершилась успешно. Используйте новое имя для каждой копии.
 Сохраните `.env` и `session/` отдельно в защищённом месте. Эти файлы
 содержат данные для входа. Для восстановления остановите мигратор и запустите
-только PostgreSQL с подготовленной пустой базой. Для проверки дампа используйте отдельное окружение с другим томом и портом. После успешного восстановления
-запустите мигратор.
+только PostgreSQL с подготовленной пустой базой. Для проверки дампа используйте
+отдельное окружение с другим томом и портом. Команда `up` сама по себе
+не очищает существующую базу.
 
 ```bash
-docker compose stop migrator
+docker compose stop migrator &&
 docker compose up -d --wait postgres &&
-docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backup.sql &&
-docker compose up -d migrator
+docker compose exec -T postgres sh -c 'exec psql -X -v ON_ERROR_STOP=1 --single-transaction -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backup.sql
 ```
+
+После восстановления сверьте контрольные записи, ID и операции VK, которые
+могли завершиться позднее дампа. Для штатного возобновления верните исходный
+ключ и сессии, затем выполните `docker compose up -d migrator`. При проверке
+резервной копии не запускайте мигратор.
 
 ## Место в Docker
 

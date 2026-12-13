@@ -38,13 +38,13 @@ func TestReplaceTelegramPostLinks(t *testing.T) {
 func TestRewriteExternalTelegramLinks(t *testing.T) {
 	svc := &MigrationService{tgClient: &MockTGClient{}, cfg: &config.Config{}}
 	mapping := domain.ChannelMapping{TelegramChannelID: 123, VKGroupID: 9}
-	input := "🎵 https://t.me/musicadistrada_art, t.me/musicadistrada_art/123?single#track! " +
-		"Слушать (https://t.me/s/musicadistrada_art/123?comment=22); _https://t.me/other_channel/5_\n" +
+	input := "🎵 https://t.me/fixture_public_art, t.me/fixture_public_art/123?single#track! " +
+		"Слушать (https://t.me/s/fixture_public_art/123?comment=22); _https://t.me/other_channel/5_\n" +
 		"https://t.me/+token t.me/joinchat/token t.me/share/url?url=x t.me/proxy?server=x " +
-		"t.me/example_bot?start=token https://example.com/t.me/musicadistrada_art"
-	want := "🎵 @musicadistrada_art, @musicadistrada_art! Слушать (@musicadistrada_art); _@other_channel_\n" +
+		"t.me/example_bot?start=token https://example.com/t.me/fixture_public_art"
+	want := "🎵 @fixture_public_art, @fixture_public_art! Слушать (@fixture_public_art); _@other_channel_\n" +
 		"https://t.me/+token t.me/joinchat/token t.me/share/url?url=x t.me/proxy?server=x " +
-		"t.me/example_bot?start=token https://example.com/t.me/musicadistrada_art"
+		"t.me/example_bot?start=token https://example.com/t.me/fixture_public_art"
 
 	got, pending, err := svc.rewritePostLinks(t.Context(), mapping, input)
 	if err != nil || pending || got != want {

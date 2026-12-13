@@ -116,14 +116,14 @@ func TestMigrateSplitOwnerReplyKeepsSameNativeParent(t *testing.T) {
 }
 
 func TestMigrateSplitTopLevelCommentKeepsAuthorOnEveryPart(t *testing.T) {
-	replies := commentWithVideos(10, 5, 0, 100, telegram.CommentAuthor{Name: "Ivan", Username: "bad_gateway_response"}, "caption @bad_gateway_response https://t.me/other_channel/10")
+	replies := commentWithVideos(10, 5, 0, 100, telegram.CommentAuthor{Name: "Ivan", Username: "fixture_comment_user"}, "caption @fixture_comment_user https://t.me/other_channel/10")
 
 	got := migrateFormattedComments(t, replies)
 
 	want := []commentCall{
-		{0, "Ivan (bad_gateway_response)\ncaption @bad_gateway_response @other_channel", "video-9_10,video-9_11", "4a81e89f2f94c612e5fc35cb_0"},
-		{0, "Ivan (bad_gateway_response)", "video-9_12,video-9_13", "4a81e89f2f94c612e5fc35cb_1"},
-		{0, "Ivan (bad_gateway_response)", "video-9_14", "4a81e89f2f94c612e5fc35cb_2"},
+		{0, "Ivan (fixture_comment_user)\ncaption @fixture_comment_user @other_channel", "video-9_10,video-9_11", "4a81e89f2f94c612e5fc35cb_0"},
+		{0, "Ivan (fixture_comment_user)", "video-9_12,video-9_13", "4a81e89f2f94c612e5fc35cb_1"},
+		{0, "Ivan (fixture_comment_user)", "video-9_14", "4a81e89f2f94c612e5fc35cb_2"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("CreateComment calls = %+v, want %+v", got, want)
@@ -131,15 +131,15 @@ func TestMigrateSplitTopLevelCommentKeepsAuthorOnEveryPart(t *testing.T) {
 }
 
 func TestMigrateMultilevelCommentThreadPreservesDirectAddressees(t *testing.T) {
-	ivan := telegram.CommentAuthor{Name: "Ivan", Username: "bad_gateway_response"}
+	ivan := telegram.CommentAuthor{Name: "Ivan", Username: "fixture_comment_user"}
 	alex := telegram.CommentAuthor{Name: "Alex", Username: "alex"}
 	max := telegram.CommentAuthor{Name: "Max", Username: "max"}
 	owner := telegram.CommentAuthor{}
 
 	replies := commentWithVideos(10, 3, 0, 100, ivan, "")
 	ownerReply := commentWithVideos(13, 2, 11, 101, owner, "")
-	ownerReply[0].ChannelTitle = "Тест из диалогов"
-	ownerReply[1].ChannelTitle = "Тест из диалогов"
+	ownerReply[0].ChannelTitle = "Учебный канал"
+	ownerReply[1].ChannelTitle = "Учебный канал"
 	replies = append(replies, ownerReply...)
 	replies = append(replies, commentWithVideos(15, 2, 14, 102, alex, "for owner")...)
 	replies = append(replies, commentWithVideos(17, 3, 16, 103, max, "for Alex")...)
@@ -152,13 +152,13 @@ func TestMigrateMultilevelCommentThreadPreservesDirectAddressees(t *testing.T) {
 	got := migrateFormattedComments(t, replies)
 
 	want := []commentCall{
-		{0, "Ivan (bad_gateway_response)", "video-9_10,video-9_11", "4a81e89f2f94c612e5fc35cb_0"},
-		{0, "Ivan (bad_gateway_response)", "video-9_12", "4a81e89f2f94c612e5fc35cb_1"},
-		{502, "→ Ivan (bad_gateway_response)", "video-9_13,video-9_14", "f28059e71e9adf54c145dbe3_0"},
-		{503, "Alex (alex) → Тест из диалогов\nfor owner", "video-9_15,video-9_16", "2234b57992abd4f1985393b6_0"},
+		{0, "Ivan (fixture_comment_user)", "video-9_10,video-9_11", "4a81e89f2f94c612e5fc35cb_0"},
+		{0, "Ivan (fixture_comment_user)", "video-9_12", "4a81e89f2f94c612e5fc35cb_1"},
+		{502, "→ Ivan (fixture_comment_user)", "video-9_13,video-9_14", "f28059e71e9adf54c145dbe3_0"},
+		{503, "Alex (alex) → Учебный канал\nfor owner", "video-9_15,video-9_16", "2234b57992abd4f1985393b6_0"},
 		{504, "Max (max) → Alex (alex)\nfor Alex", "video-9_17,video-9_18", "14bf59fa223a1edca932e479_0"},
 		{504, "Max (max) → Alex (alex)", "video-9_19", "14bf59fa223a1edca932e479_1"},
-		{506, "Ivan (bad_gateway_response) → Max (max)\nfrom Ivan", "", "f894226e85d408e213393956_0"},
+		{506, "Ivan (fixture_comment_user) → Max (max)\nfrom Ivan", "", "f894226e85d408e213393956_0"},
 		{506, "→ Max (max)\nfrom owner", "", "8cb6dabae9a46ef9391d6d7b_0"},
 		{0, "independent", "", "3aad9a8337cd52ba2eab707a_0"},
 	}

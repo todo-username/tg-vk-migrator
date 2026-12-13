@@ -58,7 +58,7 @@ func TestRenderTextUTF16LinkAndFormatting(t *testing.T) {
 }
 
 func TestRenderTextPreservesExternalLinkTargetForMigrator(t *testing.T) {
-	const target = "https://t.me/s/musicadistrada_art/123?single#track"
+	const target = "https://t.me/s/fixture_public_art/123?single#track"
 	entities := []tg.MessageEntityClass{
 		&tg.MessageEntityTextURL{Offset: 3, Length: 7, URL: target},
 	}
