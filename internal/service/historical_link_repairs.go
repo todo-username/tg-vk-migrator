@@ -17,10 +17,17 @@ import (
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
+const (
+	historicalBatchSize    = 32
+	historicalBatchBudget  = 60 * time.Second
+	historicalEditInterval = 15 * time.Second
+)
+
 type historicalLinkGate struct {
-	mu     sync.Mutex
-	idle   map[int64]bool
-	cancel context.CancelFunc
+	nextEdit time.Time
+	mu       sync.Mutex
+	idle     map[int64]bool
+	cancel   context.CancelFunc
 }
 
 func (g *historicalLinkGate) setIdle(channelID int64, idle bool) {
@@ -154,7 +161,78 @@ func (s *MigrationService) logHistoricalLinkAttempt(mapping domain.ChannelMappin
 	s.log.Info("Historical link repair", fields...)
 }
 
-func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping domain.ChannelMapping) (result error) {
+// runHistoricalBatch ограничивает проход, не прерывая текущую операцию по общему бюджету.
+func runHistoricalBatch(ctx context.Context, step func() (bool, error)) error {
+	deadline := time.Now().Add(historicalBatchBudget)
+	for i := 0; i < historicalBatchSize; i++ {
+		if i > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+
+		progressed, err := step()
+		if err != nil || !progressed {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (g *historicalLinkGate) waitEdit(ctx context.Context) error {
+	g.mu.Lock()
+	delay := time.Until(g.nextEdit)
+	g.mu.Unlock()
+	if delay <= 0 {
+		return ctx.Err()
+	}
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
+func (g *historicalLinkGate) finishEdit() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.nextEdit = time.Now().Add(historicalEditInterval)
+}
+
+func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping domain.ChannelMapping) error {
+	first := true
+
+	return runHistoricalBatch(ctx, func() (bool, error) {
+		if !first {
+			blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID)
+			if err != nil || blocked {
+				return false, err
+			}
+
+			edits, err := s.postRepo.PendingLinkEdits(ctx, mapping)
+			if err != nil || len(edits) > 0 {
+				return false, err
+			}
+		}
+
+		first = false
+		var progressed bool
+		err := s.repairHistoricalLinkCandidate(ctx, mapping, &progressed)
+
+		return progressed, err
+	})
+}
+
+func (s *MigrationService) repairHistoricalLinkCandidate(ctx context.Context, mapping domain.ChannelMapping, progressed *bool) (result error) {
 	runCtx, done := s.historicalLinks.start(ctx, s.cfg.ChannelMappings)
 	if done == nil {
 		return nil
@@ -235,6 +313,8 @@ func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping do
 	}
 
 	saveErr = s.postRepo.SaveHistoricalLinkRepair(runCtx, mapping, candidate, attempt.state)
+	*progressed = attempt.err == nil && saveErr == nil &&
+		(attempt.state == "done" || attempt.state == "unchanged" || attempt.state == "previewed")
 
 	return errors.Join(attempt.err, saveErr)
 }
@@ -304,6 +384,13 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 		}
 	}
 
+	if !dryRun {
+		attempt.stage = "edit_cooldown"
+		if err := s.historicalLinks.waitEdit(ctx); err != nil {
+			return "waiting", err
+		}
+	}
+
 	attempt.stage = "idle"
 	idle, err := s.historicalLinksIdle(ctx)
 	if err != nil || !idle {
@@ -313,6 +400,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 	var entry *historicalEdit
 	if !dryRun {
 		ctx, entry = attempt.beginHistoricalEdit(ctx, mapping)
+		defer s.historicalLinks.finishEdit()
 	}
 
 	_, _, err = attempt.repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, !dryRun)
