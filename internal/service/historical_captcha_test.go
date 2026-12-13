@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
+
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -25,6 +27,12 @@ func TestHistoricalCaptchaRecovery(t *testing.T) {
 		"plan", "pair", "closed", "token", "dry-run", "disabled", "operation", "widget", "normal", "denied", "missing key", "commit",
 		"renew", "rotated applied", "other account", "other app", "wrong owner", "legacy", "hold lost",
 	} {
+		t.Run(outcome, func(t *testing.T) { testHistoricalCaptcha(t, outcome) })
+	}
+}
+
+func TestHistoricalCommentBatch(t *testing.T) {
+	for _, outcome := range []string{"deferred", "auth", "flood", "uncertain", "captcha"} {
 		t.Run(outcome, func(t *testing.T) { testHistoricalCaptcha(t, outcome) })
 	}
 }
@@ -69,6 +77,20 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			t.Fatal(err)
 		}
 	}
+	batch := outcome == "deferred" || outcome == "auth" || outcome == "flood" || outcome == "uncertain" || outcome == "captcha"
+	if batch {
+		if err := comments.Create(ctx, &domain.Comment{PostID: post.ID, TelegramMessageID: 4, Text: original,
+			Status: domain.StatusPending, CreatedAt: time.Unix(4, 0)}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := comments.GetAllByPostID(ctx, post.ID)
+		if err != nil || len(rows) != 2 || rows[1].TelegramMessageID != 4 {
+			t.Fatal("missing second comment")
+		}
+		if err := comments.MarkCompleted(ctx, rows[1].ID, 203, nil, []int64{203}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	second := &domain.Post{TelegramChannelID: 456, VKGroupID: 10, TelegramMessageID: 3, Text: original,
 		Status: domain.StatusCompleted, CreatedAt: time.Unix(3, 0)}
 	if err := posts.CreateWithMedia(ctx, second, nil); err != nil {
@@ -106,17 +128,27 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			record := int64(201)
 			if id != 0 {
 				record = id
+				if r.FormValue("comment_id") == "203" {
+					if outcome != "deferred" {
+						t.Fatal("batch continued after failed edit")
+					}
+					record = 203
+				}
 			}
-			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"owner_id":-9,"post_id":201,"text":%q,"reply_to_comment":%d,
-				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, record, text, parent, photo)
+			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"can_edit":%t,"owner_id":-9,"post_id":201,"text":%q,"reply_to_comment":%d,
+				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, record, outcome != "deferred" || record == 203, text, parent, photo)
 		case "/method/" + method:
 			edits++
+			wantComment := "202"
+			if outcome == "deferred" {
+				wantComment = "203"
+			}
 			if _, err := os.Stat(path); err != nil || r.FormValue("owner_id") != "-9" || r.FormValue("message") != desired ||
-				r.FormValue("attachments") != "photo-9_5_privateKey" || id > 0 && r.FormValue("comment_id") != "202" ||
+				r.FormValue("attachments") != "photo-9_5_privateKey" || id > 0 && r.FormValue("comment_id") != wantComment ||
 				id == 0 && r.FormValue("post_id") != "201" {
 				t.Fatal("unsafe VK edit")
 			}
-			if edits == 1 || (outcome == "expired" || outcome == "renew") && edits == 2 {
+			if edits == 1 || outcome == "flood" || (outcome == "expired" || outcome == "renew") && edits == 2 {
 				if r.FormValue("success_token") != "" || r.FormValue("remixstlid") != "" || r.FormValue("captcha_sid") != "" || r.FormValue("captcha_key") != "" {
 					t.Fatal("stale confirmation")
 				}
@@ -127,7 +159,17 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			} else if r.FormValue("success_token") != "privateProof" || r.FormValue("remixstlid") != remix {
 				t.Fatal("missing browser confirmation")
 			}
-			if outcome == "normal" {
+			switch outcome {
+			case "auth":
+				fmt.Fprint(w, `{"error":{"error_code":5}}`)
+				return
+			case "flood":
+				fmt.Fprint(w, `{"error":{"error_code":9}}`)
+				return
+			case "uncertain":
+				fmt.Fprint(w, `{"response":`)
+				return
+			case "normal", "deferred":
 				text = desired
 				fmt.Fprint(w, `{"response":1}`)
 				return
@@ -200,6 +242,43 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 	err := s.repairHistoricalLinks(ctx, pair)
 
 	data, readErr := os.ReadFile(path)
+	if batch {
+		var waiting, done, total int
+		queryErr := db.QueryRowContext(ctx, `
+			SELECT count(*) FILTER (WHERE vk_comment_id=202 AND state='waiting' AND plan IS NOT NULL AND next_attempt_at>NOW()),
+			       count(*) FILTER (WHERE vk_comment_id=203 AND state='done' AND plan IS NULL), count(*)
+			FROM historical_link_repairs WHERE vk_comment_id IN (202,203)`).Scan(&waiting, &done, &total)
+		if queryErr != nil || waiting != 1 || edits == 0 || outcome != "flood" && edits != 1 {
+			t.Fatalf("unexpected batch state: %v waiting=%d edits=%d", queryErr, waiting, edits)
+		}
+		if outcome == "deferred" {
+			if err != nil || done != 1 || total != 2 || !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("batch did not complete second edit: %v done=%d total=%d journal=%v", err, done, total, readErr)
+			}
+			return
+		}
+		if err == nil || total != 1 {
+			t.Fatalf("batch continued: %v total=%d", err, total)
+		}
+		if outcome == "auth" || outcome == "flood" {
+			want := api.ErrAuth
+			if outcome == "flood" {
+				want = api.ErrFlood
+			}
+			if !errors.Is(err, want) || !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("unexpected rejection: %v journal=%v", err, readErr)
+			}
+			return
+		}
+		if readErr != nil || errors.Is(err, vk.ErrCaptchaRequired) != (outcome == "captcha") {
+			t.Fatalf("missing checkpoint: %v journal=%v", err, readErr)
+		}
+		before := reads
+		if err := newService("privateToken").repairHistoricalLinks(ctx, pair); err != nil || reads != before || edits != 1 {
+			t.Fatal("blocked batch resumed after restart")
+		}
+		return
+	}
 	if outcome == "normal" || outcome == "denied" || outcome == "missing key" {
 		if !errors.Is(readErr, os.ErrNotExist) || (err == nil) != (outcome == "normal") || (edits == 0) != (outcome == "missing key") {
 			t.Fatalf("unexpected worker result: %v, edits=%d", err, edits)

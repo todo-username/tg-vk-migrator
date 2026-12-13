@@ -229,3 +229,48 @@ func TestPreviewCommentRepair(t *testing.T) {
 		t.Fatalf("reply=%v parents=%v apply=%v repeat=%v edits=%d", replyErr, parentErr, applyErr, repeatErr, edits)
 	}
 }
+
+func TestHistoricalCommentEditability(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		allowed     bool
+	}{
+		{"missing", "", false},
+		{"zero", `"can_edit":0,`, false},
+		{"false", `"can_edit":false,`, false},
+		{"one", `"can_edit":1,`, true},
+		{"true", `"can_edit":true,`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithHistoricalCommentEditability(t.Context())
+			text, field, edits := "old", `"can_edit":1,`, 0
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/method/wall.getComment":
+					writeJSON(w, fmt.Sprintf(`{"response":{"items":[{%s"id":202,"owner_id":-9,"post_id":201,"text":%q}]}}`, field, text))
+				case "/method/wall.editComment":
+					edits++
+					text = r.FormValue("message")
+					writeJSON(w, `{"response":1}`)
+				default:
+					t.Fatalf("unexpected method %s", r.URL.Path)
+				}
+			})
+			state, changed, err := client.RepairPublishedText(ctx, 9, 201, 202, "old", "new", "", false, false)
+			if err != nil || !changed || state == "" || edits != 0 {
+				t.Fatalf("invalid preview: %v", err)
+			}
+			field = tc.field
+
+			_, applied, err := client.RepairPublishedText(ctx, 9, 201, 202, "old", "new", state, false, true)
+
+			if tc.allowed {
+				if err != nil || !applied || edits != 1 || text != "new" {
+					t.Fatalf("edit failed: %v edits=%d", err, edits)
+				}
+			} else if err != ErrHistoricalCommentEditUnavailable || applied || edits != 0 || text != "old" {
+				t.Fatalf("unsafe edit: %v edits=%d", err, edits)
+			}
+		})
+	}
+}
