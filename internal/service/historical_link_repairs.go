@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
+
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/telegram"
@@ -105,6 +107,11 @@ func (s *MigrationService) logHistoricalLinkAttempt(mapping domain.ChannelMappin
 
 	fields = append(fields, "state", attempt.state)
 
+	var responseCode api.ErrorType
+	if errors.As(attempt.err, &responseCode) {
+		fields = append(fields, "vk_error_code", int(responseCode))
+	}
+
 	var captcha *vk.CaptchaError
 	reason := ""
 	switch {
@@ -116,6 +123,8 @@ func (s *MigrationService) logHistoricalLinkAttempt(mapping domain.ChannelMappin
 		}
 	case errors.Is(attempt.err, errHistoricalJournal):
 		reason = "historical_journal_failed"
+	case errors.Is(attempt.err, vk.ErrHistoricalCommentEditUnavailable):
+		reason = "editability_unconfirmed"
 	case errors.Is(attempt.err, vk.ErrLinkRepairStateConflict):
 		reason = "state_mismatch"
 	case errors.Is(attempt.err, vk.ErrLinkRepairTextConflict):
@@ -313,6 +322,24 @@ func (s *MigrationService) repairHistoricalLinkCandidate(ctx context.Context, ma
 	}
 
 	saveErr = s.postRepo.SaveHistoricalLinkRepair(runCtx, mapping, candidate, attempt.state)
+
+	// Недоступная правка не прерывает пакет, если план сохранён, а отправки не было.
+	if saveErr == nil && runCtx.Err() == nil && attempt.state == "waiting" &&
+		attempt.stage == "vk_apply" && candidate.CommentID > 0 &&
+		attempt.err == vk.ErrHistoricalCommentEditUnavailable {
+		active, journalErr := attempt.journal.read()
+		if journalErr != nil || active != nil {
+			attempt.stage = "historical_journal"
+			attempt.err = errors.Join(attempt.err, errHistoricalJournal, journalErr)
+
+			return attempt.err
+		}
+
+		*progressed = true
+
+		return nil
+	}
+
 	*progressed = attempt.err == nil && saveErr == nil &&
 		(attempt.state == "done" || attempt.state == "unchanged" || attempt.state == "previewed")
 
@@ -400,6 +427,7 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 	var entry *historicalEdit
 	if !dryRun {
 		ctx, entry = attempt.beginHistoricalEdit(ctx, mapping)
+		ctx = vk.WithHistoricalCommentEditability(ctx)
 		defer s.historicalLinks.finishEdit()
 	}
 

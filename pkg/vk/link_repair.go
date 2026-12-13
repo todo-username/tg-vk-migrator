@@ -18,7 +18,17 @@ var ErrLinkRepairStateConflict = fmt.Errorf("%w: attachments or reply differ fro
 
 var ErrLinkRepairTextConflict = fmt.Errorf("%w: current VK text differs from expected text", ErrLinkRepairConflict)
 
+var ErrHistoricalCommentEditUnavailable = errors.New("VK comment editability is not confirmed")
+
+type historicalCommentEditabilityKey struct{}
+
+// WithHistoricalCommentEditability требует подтверждения доступности исторической правки.
+func WithHistoricalCommentEditability(ctx context.Context) context.Context {
+	return context.WithValue(ctx, historicalCommentEditabilityKey{}, true)
+}
+
 type linkRepairSnapshot struct {
+	canEdit     bool
 	comment     *object.WallWallComment
 	post        *object.WallWallpost
 	text        string
@@ -70,6 +80,10 @@ func (c *Client) RepairPublishedText(ctx context.Context, groupID, postID, comme
 
 	if err := ctx.Err(); err != nil {
 		return "", false, err
+	}
+
+	if required, _ := ctx.Value(historicalCommentEditabilityKey{}).(bool); required && commentID > 0 && !before.canEdit {
+		return "", false, ErrHistoricalCommentEditUnavailable
 	}
 
 	if commentID == 0 {
@@ -147,12 +161,12 @@ func (snapshot linkRepairSnapshot) state(groupID, postID, commentID int64, previ
 
 func (c *Client) readLinkRepairSnapshot(ctx context.Context, groupID, postID, commentID int64) (linkRepairSnapshot, error) {
 	if commentID > 0 {
-		item, err := c.readComment(ctx, groupID, postID, commentID)
+		item, err := c.readCommentWithEditability(ctx, groupID, postID, commentID)
 		if err != nil {
 			return linkRepairSnapshot{}, err
 		}
-		snapshot := linkRepairSnapshot{comment: &item, text: item.Text, reply: item.ReplyToComment, parents: item.ParentsStack}
-		for _, attachment := range nativeCommentAttachments(item) {
+		snapshot := linkRepairSnapshot{comment: &item.WallWallComment, canEdit: bool(item.CanEdit), text: item.Text, reply: item.ReplyToComment, parents: item.ParentsStack}
+		for _, attachment := range nativeCommentAttachments(item.WallWallComment) {
 			snapshot.types = append(snapshot.types, attachment.Type)
 			var key string
 			switch attachment.Type {

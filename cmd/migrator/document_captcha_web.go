@@ -192,7 +192,8 @@ window.addEventListener("load", async () => {
     await report({proof});
     status.textContent = "Проверка пройдена. Результат сохранения появится в терминале.";
     cancel.disabled = true;
-  } catch {
+  } catch (error) {
+    console.error("VK CAPTCHA SDK failure:", typeof error, error instanceof Error ? error.name : "unknown");
     status.textContent = "Проверка закрыта или недоступна.";
     try { await report({closed: true}); } catch {}
   }

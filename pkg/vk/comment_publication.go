@@ -209,16 +209,30 @@ func visibleCommentAttachment(attachment object.WallCommentAttachment) string {
 	}
 }
 
+type wallCommentWithEditability struct {
+	object.WallWallComment
+	CanEdit object.BaseBoolInt `json:"can_edit"`
+}
+
 func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int64) (object.WallWallComment, error) {
-	response, err := c.api.WallGetComment(api.Params{
+	item, err := c.readCommentWithEditability(ctx, groupID, postID, commentID)
+
+	return item.WallWallComment, err
+}
+
+func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID, commentID int64) (wallCommentWithEditability, error) {
+	var response struct {
+		Items []wallCommentWithEditability `json:"items"`
+	}
+	err := c.api.RequestUnmarshal("wall.getComment", &response, api.Params{
 		"owner_id": -groupID, "comment_id": commentID,
-	}.WithContext(ctx))
+	}.WithContext(ctx), api.Params{"extended": false})
 	if errors.Is(err, api.ErrNotFound) {
-		return object.WallWallComment{}, fmt.Errorf("VK reports comment %d not found: %w", commentID, err)
+		return wallCommentWithEditability{}, fmt.Errorf("VK reports comment %d not found: %w", commentID, err)
 	}
 
 	if err != nil {
-		return object.WallWallComment{}, fmt.Errorf("read VK comment %d: %w", commentID, err)
+		return wallCommentWithEditability{}, fmt.Errorf("read VK comment %d: %w", commentID, err)
 	}
 
 	for _, item := range response.Items {
@@ -227,13 +241,13 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 		}
 
 		if bool(item.Deleted) {
-			return object.WallWallComment{}, fmt.Errorf("%w: comment %d is deleted", ErrCommentPublicationConflict, commentID)
+			return wallCommentWithEditability{}, fmt.Errorf("%w: comment %d is deleted", ErrCommentPublicationConflict, commentID)
 		}
 
 		if item.PostID != 0 && int64(item.PostID) != postID ||
 			item.OwnerID != 0 && int64(item.OwnerID) != -groupID ||
 			item.PostOwnerID != 0 && int64(item.PostOwnerID) != -groupID {
-			return object.WallWallComment{}, fmt.Errorf("%w: comment %d reports post_id=%d owner_id=%d post_owner_id=%d",
+			return wallCommentWithEditability{}, fmt.Errorf("%w: comment %d reports post_id=%d owner_id=%d post_owner_id=%d",
 				ErrCommentPublicationConflict, commentID, item.PostID, item.OwnerID, item.PostOwnerID)
 		}
 
@@ -252,7 +266,7 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 
 		scoped, err := c.api.WallGetComments(params.WithContext(ctx))
 		if err != nil {
-			return object.WallWallComment{}, fmt.Errorf("find VK comment %d in post %d: %w", commentID, postID, err)
+			return wallCommentWithEditability{}, fmt.Errorf("find VK comment %d in post %d: %w", commentID, postID, err)
 		}
 
 		for _, match := range scoped.Items {
@@ -263,7 +277,7 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 			if bool(match.Deleted) || match.PostID != 0 && int64(match.PostID) != postID ||
 				match.OwnerID != 0 && int64(match.OwnerID) != -groupID ||
 				match.PostOwnerID != 0 && int64(match.PostOwnerID) != -groupID {
-				return object.WallWallComment{}, fmt.Errorf("%w: scoped result disagrees for comment %d", ErrCommentPublicationConflict, commentID)
+				return wallCommentWithEditability{}, fmt.Errorf("%w: scoped result disagrees for comment %d", ErrCommentPublicationConflict, commentID)
 			}
 
 			// Поиск в пределах поста подтверждает назначение.
@@ -271,10 +285,10 @@ func (c *Client) readComment(ctx context.Context, groupID, postID, commentID int
 			return item, nil
 		}
 
-		return object.WallWallComment{}, fmt.Errorf("VK did not confirm comment %d in post %d", commentID, postID)
+		return wallCommentWithEditability{}, fmt.Errorf("VK did not confirm comment %d in post %d", commentID, postID)
 	}
 
-	return object.WallWallComment{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
+	return wallCommentWithEditability{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
 }
 
 type verifiedReplyParentKey struct{}
