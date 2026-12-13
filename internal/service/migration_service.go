@@ -25,7 +25,7 @@ const (
 	vkMaxAttachments           = 10
 	vkMaxAttachmentsPerComment = 2
 	commentCheckBatchSize      = 25
-	commentCheckReadBudget     = 30 * time.Second
+	commentCheckBudget         = 30 * time.Second
 )
 
 type CommentAttachmentPartInfo struct {
@@ -467,6 +467,10 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 }
 
 func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.ChannelMapping) error {
+	return s.syncComments(ctx, mapping, time.Now().Add(commentCheckBudget))
+}
+
+func (s *MigrationService) syncComments(ctx context.Context, mapping domain.ChannelMapping, deadline time.Time) error {
 	if blocked, err := s.postRepo.HasPendingDocumentSave(ctx, mapping.TelegramChannelID, mapping.VKGroupID); err != nil || blocked {
 		return err
 	}
@@ -490,17 +494,19 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 		allMessageIDs = append(allMessageIDs, ids...)
 	}
 
-	readCtx, cancel := context.WithTimeout(ctx, commentCheckReadBudget)
-	defer cancel()
-
-	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(readCtx, true), channelID, allMessageIDs)
+	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, true), channelID, allMessageIDs)
 	if err != nil {
 		return errors.Join(result, err)
 	}
 
+	processed := 0
 	for i, ids := range postMessageIDs {
-		if readCtx.Err() != nil {
-			result = errors.Join(result, readCtx.Err())
+		if err := ctx.Err(); err != nil {
+			return errors.Join(result, err)
+		}
+
+		// Даём ход и фоновому кандидату, даже если приоритетный пост исчерпал бюджет.
+		if processed >= 2 && !time.Now().Before(deadline) {
 			break
 		}
 
@@ -508,7 +514,8 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 			continue
 		}
 
-		err := s.syncPostComments(ctx, readCtx, &posts[i], ids, firstCommentThread(ids, threads))
+		processed++
+		err := s.syncPostComments(ctx, &posts[i], ids, firstCommentThread(ids, threads))
 		result = errors.Join(result, err)
 		if errors.Is(err, vk.ErrCaptchaRequired) {
 			break
@@ -518,13 +525,13 @@ func (s *MigrationService) SyncComments(ctx context.Context, mapping domain.Chan
 	return result
 }
 
-func (s *MigrationService) syncPostComments(ctx, readCtx context.Context, post *repository.PostCommentCheck, ids []int, thread telegram.CommentThread) error {
+func (s *MigrationService) syncPostComments(ctx context.Context, post *repository.PostCommentCheck, ids []int, thread telegram.CommentThread) error {
 	needsRead := thread.MessageID != 0 && (post.NeedsFullRead || !post.RepliesChecked ||
 		thread.ReplyCount != post.ReplyCount || thread.LastReplyID != post.LastReplyID)
 
 	var readErr error
 	if needsRead {
-		readErr = s.storeComments(readCtx, &post.Post, ids, thread.MessageID)
+		readErr = s.storeComments(ctx, &post.Post, ids, thread.MessageID)
 	}
 
 	read := needsRead && readErr == nil
@@ -536,7 +543,7 @@ func (s *MigrationService) syncPostComments(ctx, readCtx context.Context, post *
 
 	var migrationErr error
 	if post.HasPending || read {
-		migrationErr = s.migrateComments(readCtx, &post.Post, post.VKPostID, true, false)
+		migrationErr = s.migrateComments(ctx, &post.Post, post.VKPostID, true, false)
 	}
 	checkErr := s.postRepo.RecordCommentCheck(ctx, post.ID, thread.ReplyCount, thread.LastReplyID, checked, read)
 

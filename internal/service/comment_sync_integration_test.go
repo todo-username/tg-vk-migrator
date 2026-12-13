@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -193,5 +194,43 @@ func TestCommentSyncPrioritizesLatestCompletedPost(t *testing.T) {
 
 	if err != nil || !slices.Equal(checked, []int{52}) {
 		t.Fatalf("latest post check: ids=%v, error=%v", checked, err)
+	}
+}
+
+func TestCommentSyncResumesAfterBudget(t *testing.T) {
+	db := openIsolatedAuditDB(t)()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, `INSERT INTO posts
+		(telegram_channel_id, telegram_message_id, vk_group_id, vk_post_id, status, created_at)
+		SELECT -123, id, 9, id, 'completed', NOW() FROM generate_series(1, 3) AS id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []int
+	s := &MigrationService{postRepo: repository.NewPostRepository(db), commentRepo: repository.NewCommentRepository(db), log: nopLogger{},
+		tgClient: &MockTGClient{
+			GetCommentThreadsFunc: func(_ context.Context, _ int64, ids []int) (map[int]telegram.CommentThread, error) {
+				threads := make(map[int]telegram.CommentThread)
+				for _, id := range ids {
+					threads[id] = telegram.CommentThread{MessageID: id}
+				}
+				return threads, nil
+			},
+			GetCommentsFunc: func(readCtx context.Context, _ int64, id int) ([]telegram.Comment, error) {
+				read = append(read, id)
+				return nil, readCtx.Err()
+			},
+		}}
+	mapping := domain.ChannelMapping{TelegramChannelID: -123, VKGroupID: 9}
+
+	firstErr := s.syncComments(ctx, mapping, time.Now().Add(-time.Second))
+	first := slices.Clone(read)
+	nextErr := s.SyncComments(ctx, mapping)
+
+	if firstErr != nil || nextErr != nil || !slices.Equal(first, []int{3, 2}) || !slices.Equal(read, []int{3, 2, 1}) {
+		t.Fatalf("first pass=%v (%v), both passes=%v (%v)", first, firstErr, read, nextErr)
 	}
 }

@@ -130,14 +130,45 @@ func TestTelegramFloodWaitRecoversOneStepAtATime(t *testing.T) {
 			return nil
 		}))
 
-		for range 66 {
+		for range 130 {
 			if err := rpc(t.Context(), &tg.MessagesGetRepliesRequest{}, &tg.MessagesMessagesBox{}); err != nil {
 				t.Fatal(err)
 			}
 		}
 
-		if slow, intermediate, recovered := timestamps[31].Sub(timestamps[30]), timestamps[33].Sub(timestamps[32]), timestamps[65].Sub(timestamps[64]); slow != 800*time.Millisecond || intermediate != 400*time.Millisecond || recovered != 200*time.Millisecond {
+		if slow, intermediate, recovered := timestamps[63].Sub(timestamps[62]), timestamps[65].Sub(timestamps[64]), timestamps[129].Sub(timestamps[128]); slow != 800*time.Millisecond || intermediate != 400*time.Millisecond || recovered != 200*time.Millisecond {
 			t.Fatalf("unexpected recovery intervals: %v, %v, %v", slow, intermediate, recovered)
+		}
+	})
+}
+
+func TestTelegramRepliesFloodWaitSurvivesOtherRPCSuccesses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limiter := ratelimiter.New(5)
+		defer limiter.Stop()
+		log := &floodTestLogger{}
+		replies := 0
+		rpc := telegramRateLimit(limiter, log).Handle(telegramclient.InvokeFunc(func(_ context.Context, input bin.Encoder, _ bin.Decoder) error {
+			if _, ok := input.(*tg.MessagesGetRepliesRequest); ok {
+				replies++
+				if replies == 1 || replies == 32 {
+					return tgerr.New(420, "FLOOD_WAIT_2")
+				}
+			}
+			return nil
+		}))
+
+		for range 31 {
+			if err := rpc(t.Context(), &tg.MessagesGetRepliesRequest{}, &tg.MessagesMessagesBox{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rpc(t.Context(), &tg.HelpGetConfigRequest{}, &tg.Config{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if replies != 33 || !strings.Contains(fmt.Sprint(log.fields), "interval_multiplier 4") {
+			t.Fatalf("repeated flood wait did not retain reduced rate: replies=%d fields=%v", replies, log.fields)
 		}
 	})
 }

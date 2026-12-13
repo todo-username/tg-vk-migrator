@@ -308,7 +308,9 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 		total := rpcStats{}
 		messageStats := make(map[messageRequestSource]messageRequestStats)
 		multiplier, recentWaits, successes := 1, 0, 0
+		var repliesLimited bool
 		const recoverySuccesses = 32
+		const repliesRecoverySuccesses = 64
 
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
 			var method string
@@ -365,17 +367,24 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 					recentWaits++
 					successes = 0
 
-					if recentWaits > 1 && multiplier < 4 {
+					repliesLimited = repliesLimited || method == "messages.getReplies"
+					if (repliesLimited || recentWaits > 1) && multiplier < 4 {
 						multiplier *= 2
 						limiter.SetIntervalMultiplier(multiplier)
 					}
-				} else if err == nil && recentWaits > 0 {
+				} else if err == nil && recentWaits > 0 && (!repliesLimited || method == "messages.getReplies") {
+					// Успехи других методов не подтверждают восстановление лимита getReplies.
+					recovery := recoverySuccesses
+					if repliesLimited {
+						recovery = repliesRecoverySuccesses
+					}
+
 					successes++
-					if successes == recoverySuccesses {
+					if successes == recovery {
 						// После серии отказов возвращаем частоту постепенно.
 						multiplier, successes = max(1, multiplier/2), 0
 						if multiplier == 1 {
-							recentWaits = 0
+							recentWaits, repliesLimited = 0, false
 						}
 						limiter.SetIntervalMultiplier(multiplier)
 					}
