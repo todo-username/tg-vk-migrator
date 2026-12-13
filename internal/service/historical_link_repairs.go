@@ -69,10 +69,12 @@ type historicalLinkVK interface {
 var errHistoricalTargetMissing = errors.New("historical link target has not been published")
 
 type historicalLinkAttempt struct {
-	candidate *repository.HistoricalLinkCandidate
-	stage     string
-	state     string
-	err       error
+	journal    *historicalJournal
+	recovering bool
+	candidate  *repository.HistoricalLinkCandidate
+	stage      string
+	state      string
+	err        error
 }
 
 // Воркер выводит возвращённую ошибку целиком. Сохраняем цепочку для errors.Is/As без вывода параметров запроса.
@@ -103,6 +105,8 @@ func (s *MigrationService) logHistoricalLinkAttempt(mapping domain.ChannelMappin
 		case "wall.getById", "wall.getComment", "wall.edit", "wall.editComment", "docs.save":
 			fields = append(fields, "vk_method", captcha.Method)
 		}
+	case errors.Is(attempt.err, errHistoricalJournal):
+		reason = "historical_journal_failed"
 	case errors.Is(attempt.err, vk.ErrLinkRepairStateConflict):
 		reason = "state_mismatch"
 	case errors.Is(attempt.err, vk.ErrLinkRepairTextConflict):
@@ -169,6 +173,26 @@ func (s *MigrationService) repairHistoricalLinks(ctx context.Context, mapping do
 
 	idle, err := s.historicalLinksIdle(runCtx)
 	if err != nil || !idle {
+		attempt.err = err
+
+		return err
+	}
+
+	attempt.stage = "historical_journal"
+	attempt.journal, err = s.documentJournal.lockHistorical()
+	if errors.Is(err, errHistoricalBusy) {
+		return nil
+	}
+
+	if err != nil {
+		attempt.err = err
+
+		return err
+	}
+	defer attempt.journal.dir.Close()
+
+	entry, err := attempt.journal.read()
+	if err != nil || entry != nil {
 		attempt.err = err
 
 		return err
@@ -284,9 +308,23 @@ func (s *MigrationService) processHistoricalLinkCandidate(ctx context.Context, m
 		return "waiting", err
 	}
 
+	var entry *historicalEdit
+	if !dryRun {
+		ctx, entry = attempt.beginHistoricalEdit(ctx, mapping)
+	}
+
 	_, _, err = attempt.repairLinkPlan(ctx, s.postRepo, s.commentRepo, client, mapping, candidate.PostID, candidate.CommentID, plan, !dryRun)
 	if errors.Is(err, vk.ErrLinkRepairConflict) {
 		return "conflict", err
+	}
+
+	// Подтверждённый отказ VK сохраняет обычный cooldown. При потере ответа требуется сверка.
+	if entry != nil && entry.Edit.Stage == "sent" && (err == nil || vk.PublicationRejected(err)) {
+		if clearErr := attempt.journal.clear(); clearErr != nil {
+			attempt.stage = "historical_journal"
+
+			return "waiting", errors.Join(err, clearErr)
+		}
 	}
 
 	if err != nil {

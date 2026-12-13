@@ -90,3 +90,42 @@ func documentTargetFlags(flags *flag.FlagSet, target *service.DocumentCaptchaTar
 	flags.IntVar(&target.TGMedia, "tg-media-id", 0, "Telegram attachment message ID")
 	flags.IntVar(&target.Index, "index", -1, "zero-based attachment slot")
 }
+
+func runHistoricalCaptcha(ctx context.Context, log logger.Logger, args []string) error {
+	if len(args) == 0 {
+		return errors.New("vk-historical-captcha requires status, check, resume-web or retry")
+	}
+
+	action := args[0]
+	flags := flag.NewFlagSet("vk-historical-captcha", flag.ContinueOnError)
+	operation := flags.String("operation", "", "operation ID from status")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
+		return errors.New("invalid historical CAPTCHA arguments")
+	}
+
+	switch action {
+	case "status":
+	case "check", "resume-web", "retry":
+		if *operation == "" {
+			return errors.New("provide --operation from vk-historical-captcha status")
+		}
+	default:
+		return errors.New("unknown historical CAPTCHA action")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return errors.New("invalid migrator configuration")
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	message, err := app.ManageHistoricalCaptcha(runCtx, cfg, log, action, *operation, runBrowserCaptcha)
+	if err != nil {
+		return err
+	}
+
+	fmt.Println(message)
+
+	return nil
+}

@@ -13,21 +13,29 @@ import (
 	"github.com/SevereCloud/vksdk/v3/api"
 )
 
-func documentSaveRequest(req *http.Request) *documentRequest {
+type captchaWire struct {
+	remixID, contentType string
+}
+
+func captchaRequest(req *http.Request) *captchaWire {
 	if req.Method != http.MethodPost || req.URL.Path != "/method/docs.save" {
-		return nil
+		return wallEditWire(req)
 	}
 
 	document, _ := req.Context().Value(documentRequestKey{}).(*documentRequest)
 
-	return document
+	if document == nil {
+		return nil
+	}
+
+	return &document.captchaWire
 }
 
-// SDK не декодирует remixstlid. Читаем это поле только в JSON-ответе docs.save
-// с защищённой резервацией и возвращаем исходный ответ штатному декодеру SDK.
-func readDocumentCaptchaResponse(req *http.Request, resp *http.Response) error {
-	document := documentSaveRequest(req)
-	if document == nil {
+// SDK не декодирует remixstlid. Читаем это поле только в JSON-ответе защищённой операции
+// и возвращаем исходный ответ штатному декодеру SDK.
+func readCaptchaResponse(req *http.Request, resp *http.Response) error {
+	wire := captchaRequest(req)
+	if wire == nil {
 		return nil
 	}
 
@@ -40,7 +48,7 @@ func readDocumentCaptchaResponse(req *http.Request, resp *http.Response) error {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	resp.Body.Close()
 	if err != nil || len(body) > limit {
-		return errors.New("could not read VK document response")
+		return errors.New("could not read VK CAPTCHA response")
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
@@ -50,7 +58,7 @@ func readDocumentCaptchaResponse(req *http.Request, resp *http.Response) error {
 	case "gzip":
 		decoded, err := gzip.NewReader(reader)
 		if err != nil {
-			return errors.New("invalid VK document response encoding")
+			return errors.New("invalid VK CAPTCHA response encoding")
 		}
 		defer decoded.Close()
 		reader = decoded
@@ -65,8 +73,8 @@ func readDocumentCaptchaResponse(req *http.Request, resp *http.Response) error {
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(reader, limit)).Decode(&envelope); err == nil && envelope.Error.Code == api.ErrCaptcha {
-		document.remixID = decodeCaptchaRemixID(envelope.Error.RemixID)
-		document.contentType = mediaType
+		wire.remixID = decodeCaptchaRemixID(envelope.Error.RemixID)
+		wire.contentType = mediaType
 	}
 
 	return nil

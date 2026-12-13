@@ -31,14 +31,9 @@ func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.L
 
 	var client *vk.Client
 	if action == "resume" || action == "resume-web" || action == "refresh-challenge" {
-		token := cfg.VKAccessToken
-		if cfg.UseVKID() {
-			saved, err := vkid.LoadToken(cfg.VKTokenFile)
-			if err != nil || !time.Now().Before(saved.ExpiresAt) {
-				return "", errors.New("saved VK ID token is unavailable or expired; document recovery does not refresh it")
-			}
-
-			token = saved.AccessToken
+		token, err := captchaToken(cfg)
+		if err != nil {
+			return "", err
 		}
 
 		limiter := ratelimiter.New(cfg.VKRateLimit)
@@ -50,4 +45,44 @@ func ManageDocumentCaptcha(ctx context.Context, cfg *config.Config, log logger.L
 
 	return service.ManageDocumentCaptcha(ctx, repository.NewPostRepository(db), repository.NewCommentRepository(db),
 		client, journal, target, action, answer, complete)
+}
+
+func captchaToken(cfg *config.Config) (string, error) {
+	token := cfg.VKAccessToken
+	if cfg.UseVKID() {
+		saved, err := vkid.LoadToken(cfg.VKTokenFile)
+		if err != nil || !time.Now().Before(saved.ExpiresAt) {
+			return "", errors.New("saved VK ID token is unavailable or expired; CAPTCHA recovery does not refresh it")
+		}
+
+		token = saved.AccessToken
+	}
+
+	return token, nil
+}
+
+func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, log logger.Logger,
+	action, operation string, complete service.CompleteBrowserCaptcha) (string, error) {
+	key := service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key"))
+	if action == "status" {
+		return service.ManageHistoricalCaptcha(ctx, cfg, nil, nil, nil, key, action, operation, nil)
+	}
+
+	token, err := captchaToken(cfg)
+	if err != nil {
+		return "", err
+	}
+
+	db, err := sql.Open("pgx", cfg.DatabaseURL)
+	if err != nil {
+		return "", errors.New("cannot open historical VK recovery database")
+	}
+	defer db.Close()
+
+	limiter := ratelimiter.New(cfg.VKRateLimit)
+	defer limiter.Stop()
+	client := vk.NewClient(vk.StaticToken(token), limiter, log)
+
+	return service.ManageHistoricalCaptcha(ctx, cfg, repository.NewPostRepository(db), repository.NewCommentRepository(db),
+		client, key, action, operation, complete)
 }

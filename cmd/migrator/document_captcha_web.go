@@ -22,8 +22,9 @@ import (
 var errBrowserCaptchaClosed = errors.New("VK browser CAPTCHA closed without confirmation")
 
 type captchaResult struct {
-	Proof  string `json:"proof"`
-	Closed bool   `json:"closed"`
+	Proof       string `json:"proof"`
+	Closed      bool   `json:"closed"`
+	Unsupported bool   `json:"unsupported"`
 }
 
 func runBrowserCaptcha(ctx context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
@@ -57,6 +58,10 @@ func runBrowserCaptcha(ctx context.Context, challenge vk.DocumentBrowserChalleng
 		return "", errors.New("local CAPTCHA server stopped")
 	case reply := <-result:
 		// В ответе браузера нет подтверждения, если виджет просто закрыт.
+		if reply.Unsupported && challenge.Method != "" {
+			return "", vk.ErrWallCaptchaUnsupported
+		}
+
 		if reply.Closed {
 			return "", errBrowserCaptchaClosed
 		}
@@ -83,9 +88,14 @@ func captchaBrowserHandler(ctx context.Context, host, key string, challenge vk.D
 		switch {
 		case r.URL.Path == base && r.Method == http.MethodGet && !used.Load():
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			images := "data: https://*.vk.ru https://*.vk.com"
+			if challenge.Image != "" {
+				images += " https://vk.ru https://vk.com https://*.userapi.com https://*.vkuserphoto.ru"
+			}
+
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+key+
 				"' https://static.vk.ru; connect-src 'self' https://*.vk.ru https://*.vk.com; "+
-				"frame-src https://*.vk.ru https://*.vk.com; img-src data: https://*.vk.ru https://*.vk.com; "+
+				"frame-src https://*.vk.ru https://*.vk.com; img-src "+images+"; "+
 				"style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 			_ = captchaBrowserPage.Execute(w, struct {
 				Key, Callback string
@@ -102,7 +112,7 @@ func captchaBrowserHandler(ctx context.Context, host, key string, challenge vk.D
 			decoder.DisallowUnknownFields()
 			var reply captchaResult
 			if err := decoder.Decode(&reply); err != nil || decoder.Decode(new(any)) != io.EOF ||
-				reply.Closed == (reply.Proof != "") || len(reply.Proof) > 4096 {
+				reply.Closed == (reply.Proof != "") || reply.Unsupported && !reply.Closed || len(reply.Proof) > 4096 {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -125,7 +135,11 @@ var captchaBrowserPage = template.Must(template.New("vk-captcha").Parse(`<!docty
 <html lang="ru"><meta charset="utf-8"><title>Проверка VK</title>
 <div id="captcha"></div><p id="status" role="status">Загрузка проверки VK…</p>
 <button id="cancel" type="button">Отменить</button>
-<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>
+{{if .Challenge.Image}}
+<img src="{{.Challenge.Image}}" alt="Проверка VK" referrerpolicy="no-referrer">
+<label>Код с картинки <input id="answer" autocomplete="off"></label>
+<button id="submit" type="button">Подтвердить</button>
+{{else}}<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>{{end}}
 <script nonce="{{.Key}}">
 window.addEventListener("load", async () => {
   const status = document.getElementById("status");
@@ -140,16 +154,37 @@ window.addEventListener("load", async () => {
     try { await report({closed: true}); status.textContent = "Проверка отменена."; }
     catch { status.textContent = "Проверка уже завершена или недоступна."; }
   };
+  {{if .Challenge.Image}}
+  status.textContent = "Введите код с картинки VK.";
+  const submit = document.getElementById("submit");
+  submit.onclick = async () => {
+    const proof = document.getElementById("answer").value.trim();
+    if (!proof) return;
+    submit.disabled = true;
+    try {
+      await report({proof});
+      status.textContent = "Ответ отправлен. Проверьте результат в терминале.";
+    } catch { status.textContent = "Проверка уже завершена или недоступна."; }
+  };
+  {{else}}
   try {
     const sdk = await window.vkidCaptcha;
     const {captchaType, captchaWidget} = sdk.checkCaptchaError({
       responseHeaders: new Headers({"Content-Type": {{.Challenge.ContentType}}}),
-      url: "https://api.vk.com/method/docs.save",
+      url: {{if .Challenge.Method}}"https://api.vk.com/method/{{.Challenge.Method}}"{{else}}"https://api.vk.com/method/docs.save"{{end}},
       responseError: {error_code: 14, error_subcode: {{.Challenge.Subcode}},
         redirect_uri: {{.Challenge.RedirectURI}}, remixstlid: {{.Challenge.RemixID}}},
       withWidget: true
     });
+    {{if .Challenge.Method}}
+    if (captchaType !== "type_1" || !captchaWidget) {
+      status.textContent = "Этот тип проверки VK не поддерживается. Редактирование приостановлено.";
+      await report({closed: true, unsupported: true});
+      return;
+    }
+    {{else}}
     if (captchaType !== "type_1" || !captchaWidget) throw new Error();
+    {{end}}
     const proof = await captchaWidget.show({
       container: document.getElementById("captcha"), view: "popup"
     });
@@ -161,5 +196,6 @@ window.addEventListener("load", async () => {
     status.textContent = "Проверка закрыта или недоступна.";
     try { await report({closed: true}); } catch {}
   }
+  {{end}}
 });
 </script></html>`))

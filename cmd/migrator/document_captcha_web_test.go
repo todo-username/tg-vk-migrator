@@ -141,3 +141,36 @@ func TestRefreshDocumentChallengeRequiresExplicitRiskAcceptance(t *testing.T) {
 		t.Fatalf("missing opt-in was not rejected: %v", err)
 	}
 }
+
+func TestHistoricalCaptchaCommandRejectsMissingOperation(t *testing.T) {
+	err := runCommand(t.Context(), nil, "vk-historical-captcha", []string{"resume-web"})
+
+	if err == nil || !strings.Contains(err.Error(), "--operation") {
+		t.Fatalf("unexpected result: %v", err)
+	}
+}
+
+func TestHistoricalCaptchaPage(t *testing.T) {
+	for _, method := range []string{"wall.edit", "wall.editComment", "image"} {
+		t.Run(method, func(t *testing.T) {
+			challenge := vk.DocumentBrowserChallenge{Method: method, Until: time.Now().Add(time.Minute)}
+			if method == "image" {
+				challenge.Method = "wall.edit"
+				challenge.Image = "https://vk.com/captcha.php?fixture"
+			}
+			handler := captchaBrowserHandler(t.Context(), "localhost", "key", challenge, make(chan captchaResult, 1))
+			page := httptest.NewRecorder()
+
+			handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://localhost/key", nil))
+
+			body := page.Body.String()
+			if method == "image" {
+				if !strings.Contains(body, challenge.Image) || strings.Contains(body, "captchaSDK") {
+					t.Fatal("invalid image challenge")
+				}
+			} else if !strings.Contains(body, `url: "https://api.vk.com/method/`+method+`"`) || strings.Contains(body, "docs.save") {
+				t.Fatal("wrong widget method")
+			}
+		})
+	}
+}

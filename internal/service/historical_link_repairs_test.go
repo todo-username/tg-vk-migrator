@@ -137,9 +137,10 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		return id == aliasChannel && username == "fixture_channel1"
 	}}
 	cfg := &config.Config{ChannelMappings: map[int64]int64{123: 9, 456: 10}, VKRepairHistoricalLinks: true, VKRepairHistoricalLinksDryRun: true}
+	journal := NewDocumentJournal(t.TempDir() + "/key")
 	newService := func() *MigrationService {
 		pool := openDB()
-		svc := &MigrationService{tgClient: tg, vkClient: client, postRepo: repository.NewPostRepository(pool),
+		svc := &MigrationService{documentJournal: journal, tgClient: tg, vkClient: client, postRepo: repository.NewPostRepository(pool),
 			commentRepo: repository.NewCommentRepository(pool), cfg: cfg, log: nopLogger{}}
 		svc.historicalLinks.setIdle(pair.TelegramChannelID, true)
 		svc.historicalLinks.setIdle(other.TelegramChannelID, true)

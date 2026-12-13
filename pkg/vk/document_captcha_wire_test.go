@@ -69,3 +69,28 @@ func TestRefreshDocumentChallengeRejectsUnsafeState(t *testing.T) {
 		})
 	}
 }
+
+func TestWallCaptchaCheckpointBeforeEdit(t *testing.T) {
+	edits := 0
+	client := newTestClient(t, StaticToken("fixture-token"), func(w http.ResponseWriter, r *http.Request) {
+		edits++
+		writeJSON(w, `{"error":{"error_code":14,"redirect_uri":"https://id.vk.ru/captcha?session_token=fixture","remixstlid":123}}`)
+	})
+	deadline := time.Now().Add(time.Minute)
+	state := WallEditState{Method: "wall.edit", Stage: "captcha", Challenge: DocumentBrowserChallenge{
+		RedirectURI: "https://id.vk.ru/captcha?session_token=fixture", RemixID: "123", ContentType: "application/json", Until: deadline,
+	}}
+	var saved []WallEditState
+	ctx := WithWallEditCheckpoint(t.Context(), state, "fixture-proof", func(s WallEditState) error {
+		saved = append(saved, s)
+		return nil
+	})
+
+	err := client.EditPostText(ctx, 9, 201, "text", nil, false)
+	second := client.EditPostText(ctx, 9, 201, "text", nil, false)
+
+	if !errors.Is(err, ErrCaptchaRequired) || second == nil || edits != 1 || len(saved) != 2 || saved[0].Stage != "sent" ||
+		saved[0].Challenge.RedirectURI != "" || saved[1].Stage != "captcha" || !saved[1].Challenge.Until.Equal(deadline) {
+		t.Fatal("confirmation replayed or challenge deadline extended")
+	}
+}

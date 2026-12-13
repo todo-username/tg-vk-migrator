@@ -141,3 +141,40 @@ func (r *PostRepository) SaveHistoricalLinkRepair(ctx context.Context, mapping d
 
 	return err
 }
+
+// ConfirmHistoricalEdit удерживает исходный план до проверки результата в VK.
+// После сбоя между COMMIT и очисткой журнала разрешена только сверка уже завершённой операции.
+func (r *PostRepository) ConfirmHistoricalEdit(ctx context.Context, mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate,
+	verify func(done bool) error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	args := []any{candidate.Version, mapping.TelegramChannelID, mapping.VKGroupID, candidate.PostID, candidate.CommentID, string(candidate.Plan)}
+	const match = `version = $1 AND telegram_channel_id = $2 AND vk_group_id = $3
+		AND vk_post_id = $4 AND vk_comment_id = $5 AND plan = $6::jsonb`
+	var state string
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM historical_link_repairs WHERE "+match+" FOR UPDATE", args...).Scan(&state); err != nil ||
+		(state != "waiting" && state != "done") {
+		return errors.New("historical VK plan or state changed")
+	}
+
+	if err := verify(state == "done"); err != nil {
+		return err
+	}
+
+	if state == "waiting" {
+		result, err := tx.ExecContext(ctx, "UPDATE historical_link_repairs SET state = 'done' WHERE "+match+" AND state = 'waiting'", args...)
+		if err != nil {
+			return err
+		}
+
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			return errors.New("historical VK edit was not recorded")
+		}
+	}
+
+	return tx.Commit()
+}

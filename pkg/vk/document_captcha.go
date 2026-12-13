@@ -51,11 +51,12 @@ type documentCheckpointKey struct{}
 type documentCheckpoint func(context.Context, DocumentSaveState) error
 type documentRequestKey struct{}
 type documentRequest struct {
-	state                              *DocumentSaveState
-	store                              documentCheckpoint
-	sentAt, proofUntil, priorUntil     time.Time
-	refresh                            bool
-	remixID, contentType, priorSession string
+	state                          *DocumentSaveState
+	store                          documentCheckpoint
+	sentAt, proofUntil, priorUntil time.Time
+	refresh                        bool
+	priorSession                   string
+	captchaWire
 }
 
 func WithDocumentCheckpoint(ctx context.Context, store func(context.Context, DocumentSaveState) error) context.Context {
@@ -315,6 +316,7 @@ func DocumentCaptchaLink(state DocumentSaveState) (string, error) {
 
 // DocumentBrowserChallenge содержит только данные, необходимые виджету VK.
 type DocumentBrowserChallenge struct {
+	Method, Image                     string
 	RedirectURI, RemixID, ContentType string
 	Subcode                           api.ErrorSubtype
 	Until                             time.Time

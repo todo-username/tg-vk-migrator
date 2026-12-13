@@ -110,6 +110,11 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		return api.Response{}, errors.New("VK credential changed since document upload")
 	}
 
+	edit, _ := ctx.Value(wallEditKey{}).(*wallEditRequest)
+	if method != "wall.edit" && method != "wall.editComment" {
+		edit = nil
+	}
+
 	last := params[len(params)-1]
 	var resp api.Response
 	refreshed := false
@@ -141,6 +146,12 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			}
 		}
 
+		if edit != nil {
+			if err := edit.prepare(method, token, last); err != nil {
+				return resp, err
+			}
+		}
+
 		resp, err = c.api.DefaultHandler(method, params...)
 
 		var httpLimit *httpRateLimitError
@@ -156,6 +167,10 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		case errors.As(err, &responseErr) && responseErr.Code == api.ErrCaptcha:
 			challenge := &CaptchaError{Method: method, SID: responseErr.CaptchaSID, Image: responseErr.CaptchaImg,
 				RedirectURI: responseErr.RedirectURI, Subcode: responseErr.Subcode}
+			if edit != nil {
+				return api.Response{}, edit.capture(challenge)
+			}
+
 			return api.Response{}, captureDocumentCaptcha(ctx, challenge)
 		case errors.As(err, &responseErr):
 			// Текст ошибки и параметры запроса могут содержать данные доступа к загрузке.
@@ -187,7 +202,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			return resp, err
 		}
 
-		if errors.Is(err, api.ErrAuth) && !refreshed && ctx.Value(documentRequestKey{}) == nil {
+		if errors.Is(err, api.ErrAuth) && !refreshed && ctx.Value(documentRequestKey{}) == nil && (edit == nil || edit.state.TokenHash == "") {
 			updated, refreshErr := c.tokens.ForceRefresh(ctx, token)
 			if refreshErr != nil {
 				return resp, fmt.Errorf("%w (VK token refresh failed)", err)
@@ -233,7 +248,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		c.rateLimiter.Pause(delay)
 		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
 
-		if attempt >= maxRateLimitRetries || ctx.Value(documentRequestKey{}) != nil {
+		if attempt >= maxRateLimitRetries || ctx.Value(documentRequestKey{}) != nil || (edit != nil && edit.proof != "") {
 			return resp, err
 		}
 	}

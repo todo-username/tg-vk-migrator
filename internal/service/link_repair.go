@@ -130,5 +130,26 @@ func (attempt *historicalLinkAttempt) repairLinkPlan(ctx context.Context, posts 
 		attempt.stage = "vk_apply"
 	}
 
-	return client.RepairPublishedText(ctx, mapping.VKGroupID, vkPostID, vkCommentID, plan.Previous, plan.Desired, plan.State, carousel, apply)
+	repair := func(write bool) (string, bool, error) {
+		return client.RepairPublishedText(ctx, mapping.VKGroupID, vkPostID, vkCommentID, plan.Previous, plan.Desired, plan.State, carousel, write)
+	}
+	if !attempt.recovering {
+		return repair(apply)
+	}
+
+	err = posts.ConfirmHistoricalEdit(ctx, mapping, attempt.candidate, func(done bool) error {
+		write := apply && !done
+		_, changed, err := repair(write)
+		if err != nil {
+			return err
+		}
+
+		if !write && changed {
+			return errHistoricalNotApplied
+		}
+
+		return nil
+	})
+
+	return "", false, err
 }
