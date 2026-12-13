@@ -229,10 +229,11 @@ func TestMixedCommentAlbumPublicationResumesFromSavedFirstPart(t *testing.T) {
 				}
 				if mode == "reply rejected" {
 					wantCreates := []string{"686", "687", "688"}
+					wantReads := []string{"686", "687", "688", "688"}
 					if !errors.Is(err, api.ErrParam) || replyRejections != 4 ||
 						reply.VKPublicationPending || len(reply.VKCommentIDs) != 0 ||
 						reply.Status == domain.StatusCompleted ||
-						!slices.Equal(creates, wantCreates) || !slices.Equal(reads, wantCreates) {
+						!slices.Equal(creates, wantCreates) || !slices.Equal(reads, wantReads) {
 						t.Fatalf("exhausted reply: err=%v rejections=%d creates=%v reads=%v reply=%+v",
 							err, replyRejections, creates, reads, reply)
 					}

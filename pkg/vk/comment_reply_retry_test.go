@@ -124,3 +124,72 @@ func TestCreateCommentReplyRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateCommentFallbackForDeletedParent(t *testing.T) {
+	const (
+		rejected = `{"error":{"error_code":100,"error_msg":"invalid reply_to_comment"}}`
+		deleted  = `{"response":{"items":[{"id":42,"post_id":469,"owner_id":-9,"deleted":true}]}}`
+	)
+	for _, tc := range []struct {
+		name, initial, parent, fallback string
+		wantID                          int64
+	}{
+		{"deleted", rejected, deleted, `{"response":{"comment_id":43}}`, 43},
+		{"fallback uncertain", rejected, deleted, `{"response":`, 0},
+		{"visible", rejected, `{"response":{"items":[{"id":42,"post_id":469}]}}`, "", 0},
+		{"missing", rejected, `{"response":{"items":[]}}`, "", 0},
+		{"wrong post", rejected, `{"response":{"items":[{"id":42,"post_id":470,"deleted":true}]}}`, "", 0},
+		{"read failure", rejected, `{"error":{"error_code":5}}`, "", 0},
+		{"captcha", `{"error":{"error_code":14}}`, "", "", 0},
+		{"uncertain", `{"response":`, "", "", 0},
+		{"other parameter", `{"error":{"error_code":100,"error_msg":"invalid attachments"}}`, "", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithDeletedReplyFallback(t.Context())
+			var calls []string
+			var initial url.Values
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+				}
+				calls = append(calls, r.URL.Path)
+				switch len(calls) {
+				case 1:
+					initial = r.Form
+					writeJSON(w, tc.initial)
+				case 2:
+					if r.Form.Get("owner_id") != "-9" || r.Form.Get("comment_id") != "42" {
+						t.Error("wrong parent lookup")
+					}
+					writeJSON(w, tc.parent)
+				case 3:
+					want := maps.Clone(initial)
+					delete(want, "reply_to_comment")
+					if !maps.EqualFunc(want, r.Form, slices.Equal[[]string]) {
+						t.Error("fallback changed other publication parameters")
+					}
+					writeJSON(w, tc.fallback)
+				default:
+					t.Error("unexpected repeat")
+				}
+			})
+			want := []string{"/method/wall.createComment"}
+			if tc.parent != "" {
+				want = append(want, "/method/wall.getComment")
+			}
+			if tc.fallback != "" {
+				want = append(want, "/method/wall.createComment")
+			}
+
+			id, err := client.CreateComment(ctx, 9, 469, 42, "Author\nReply", "fixture-guid", "photo-9_1", "video-9_2")
+
+			if id != tc.wantID || (err == nil) != (tc.wantID != 0) || !slices.Equal(calls, want) ||
+				initial.Get("reply_to_comment") != "42" {
+				t.Fatalf("id=%d error=%v calls=%v", id, err, calls)
+			}
+			if (tc.name == "uncertain" || tc.name == "fallback uncertain") && PublicationRejected(err) {
+				t.Fatal("uncertain publication classified as rejected")
+			}
+		})
+	}
+}

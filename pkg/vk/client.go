@@ -746,6 +746,15 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 	}
 
 	response, err := c.api.WallCreateComment(builder.Params.WithContext(ctx))
+	if fallback, _ := ctx.Value(deletedReplyFallbackKey{}).(bool); fallback && replyToCommentID > 0 && errors.Is(err, errReplyParentParameter) {
+		_, parentErr := c.readComment(ctx, groupID, postID, replyToCommentID)
+		if errors.Is(parentErr, errDeletedReplyParent) {
+			// Повторяем только отклонённую публикацию с тем же GUID и без недоступного родителя.
+			delete(builder.Params, "reply_to_comment")
+			response, err = c.api.WallCreateComment(builder.Params.WithContext(ctx))
+		}
+	}
+
 	if err != nil {
 		return 0, fmt.Errorf("failed to create comment: %w", err)
 	}

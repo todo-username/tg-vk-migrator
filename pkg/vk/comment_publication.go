@@ -240,15 +240,15 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 			continue
 		}
 
-		if bool(item.Deleted) {
-			return wallCommentWithEditability{}, fmt.Errorf("%w: comment %d is deleted", ErrCommentPublicationConflict, commentID)
-		}
-
 		if item.PostID != 0 && int64(item.PostID) != postID ||
 			item.OwnerID != 0 && int64(item.OwnerID) != -groupID ||
 			item.PostOwnerID != 0 && int64(item.PostOwnerID) != -groupID {
 			return wallCommentWithEditability{}, fmt.Errorf("%w: comment %d reports post_id=%d owner_id=%d post_owner_id=%d",
 				ErrCommentPublicationConflict, commentID, item.PostID, item.OwnerID, item.PostOwnerID)
+		}
+
+		if bool(item.Deleted) {
+			return wallCommentWithEditability{}, errDeletedReplyParent
 		}
 
 		if int64(item.PostID) == postID {
@@ -289,6 +289,16 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 	}
 
 	return wallCommentWithEditability{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
+}
+
+var errDeletedReplyParent = fmt.Errorf("%w: VK marked the comment as deleted", ErrCommentPublicationConflict)
+var errReplyParentParameter = fmt.Errorf("VK API error 100 (missing or invalid parameter; VK mentioned reply_to_comment): %w", api.ErrParam)
+
+type deletedReplyFallbackKey struct{}
+
+// WithDeletedReplyFallback разрешает публикацию под постом после отказа VK и проверки удаления родителя.
+func WithDeletedReplyFallback(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deletedReplyFallbackKey{}, true)
 }
 
 type verifiedReplyParentKey struct{}
@@ -335,6 +345,10 @@ func replyParentParameterError(err *api.Error) bool {
 // commentAPIError использует только доверенные описания и известные имена полей.
 // VK может вернуть значения запроса, включая секреты, в error_msg и request_params.
 func commentAPIError(err *api.Error) error {
+	if replyParentParameterError(err) {
+		return errReplyParentParameter
+	}
+
 	if err.Code != api.ErrParam {
 		return fmt.Errorf("VK API error %d: %w", err.Code, err.Code)
 	}
