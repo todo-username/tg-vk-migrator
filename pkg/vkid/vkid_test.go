@@ -130,3 +130,52 @@ func TestExchangeAndTokenSource(t *testing.T) {
 		t.Fatalf("ForceRefresh = %q, %v", access, err)
 	}
 }
+
+func TestRefreshExistingPreservesIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user int64
+		want string
+	}{
+		{"same user", 42, "rotated"},
+		{"different user", 43, "original"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+				}
+				if r.Form.Get("refresh_token") != "original" || r.Form.Get("client_id") != "app" || r.Form.Get("device_id") != "dev" {
+					t.Error("refresh must use the existing authorization")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "new-access", "refresh_token": "rotated", "user_id": tc.user, "state": r.Form.Get("state"),
+				})
+			}))
+			defer server.Close()
+			prev := TokenURL
+			TokenURL = server.URL
+			t.Cleanup(func() { TokenURL = prev })
+			path := filepath.Join(t.TempDir(), "vk_token.json")
+			if err := SaveToken(path, &Token{AccessToken: "access", RefreshToken: "original",
+				UserID: 42, ClientID: "app", DeviceID: "dev", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			source, err := NewTokenSource(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			refreshErr := source.RefreshExisting(t.Context())
+
+			saved, err := LoadToken(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (refreshErr == nil) != (tc.user == 42) || saved.UserID != 42 || saved.ClientID != "app" ||
+				saved.DeviceID != "dev" || saved.RefreshToken != tc.want {
+				t.Fatal("unexpected refresh result or saved identity")
+			}
+		})
+	}
+}

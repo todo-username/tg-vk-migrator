@@ -77,6 +77,7 @@ func TestCaptchaBrowserPageJavaScript(t *testing.T) {
 		{"historical success", "type_1", `return "fixture-proof";`, "callback_accepted"},
 		{"historical loader", "", "", "loader_failed"},
 		{"historical unsupported", "type_2", "", "widget_unsupported"},
+		{"historical missing widget", "type_1", "", "classification_failed"},
 		{"historical callback failure", "type_1", `return "fixture-proof";`, "callback_failed"},
 		{"historical closed", "type_1", `throw "close";`, "widget_closed"},
 		{"historical error", "type_1", `throw Object.assign(new Error(), {name:"private"});`, "widget_failed"},
@@ -126,7 +127,12 @@ window.vkidCaptcha = Promise.resolve({checkCaptchaError: () => ({captchaType: "`
 if (` + fmt.Sprint(tc.captchaType == "") + `) delete window.vkidCaptcha;
 window.fetch = async (path, options) => {
   const result = JSON.parse(options.body);
-  if (historical && ++calls === 1) return {ok: result.closed === true || (` + fmt.Sprint(tc.name == "historical success") + ` && result.proof === "fixture-proof")};
+  if (historical && ++calls === 1) {
+    if (` + fmt.Sprint(tc.name == "historical missing widget") + ` && result.unsupported) {
+      document.getElementById("callback").textContent = "unexpected_unsupported";
+    }
+    return {ok: result.closed === true || (` + fmt.Sprint(tc.name == "historical success") + ` && result.proof === "fixture-proof")};
+  }
   if (path === "/local-key/result" && options.method === "POST") {
     document.getElementById("callback").textContent = result.closed ? "closed:" + shown : "proof:" + result.proof;
   }
@@ -208,5 +214,62 @@ func TestHistoricalCaptchaRequiresAdminConfirmation(t *testing.T) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 		})
+	}
+}
+
+func TestCaptchaBrowserPostsProofToLoopback(t *testing.T) {
+	chromium, err := exec.LookPath("chromium")
+	if err != nil {
+		t.Skip("Chromium is required to send the browser callback")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	result := make(chan captchaResult, 1)
+	referrer := make(chan string, 1)
+	challenge := vk.DocumentBrowserChallenge{Method: "wall.editComment", Until: time.Now().Add(time.Minute)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := captchaBrowserHandler(ctx, r.Host, "local-key", challenge, result)
+		if r.Method == http.MethodPost {
+			referrer <- r.Referer()
+			handler.ServeHTTP(w, r)
+
+			return
+		}
+
+		// Подменяем только SDK, чтобы настоящий браузер отправил POST без обращения к VK.
+		page := httptest.NewRecorder()
+		handler.ServeHTTP(page, r)
+		for name, values := range page.Header() {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(page.Code)
+		const loader = `<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>`
+		const sdk = `<script nonce="local-key">
+window.vkidCaptcha = Promise.resolve({checkCaptchaError: () => ({
+  captchaType: "type_1", captchaWidget: {show: async () => "fixture-proof"}
+})});
+</script>`
+		fmt.Fprint(w, strings.Replace(page.Body.String(), loader, sdk, 1))
+	}))
+	defer server.Close()
+
+	cmd := exec.CommandContext(ctx, chromium, "--headless", "--disable-background-networking",
+		"--disable-component-update", "--disable-sync", "--no-first-run",
+		"--user-data-dir="+t.TempDir(), server.URL+"/local-key")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+
+	select {
+	case got := <-result:
+		if got.Proof != "fixture-proof" || got.Closed || <-referrer != "" {
+			t.Fatal("callback failed to send proof without Referer")
+		}
+	case <-ctx.Done():
+		t.Fatal("browser callback did not reach the handler")
 	}
 }

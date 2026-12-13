@@ -157,7 +157,9 @@ window.addEventListener("load", async () => {
   const status = document.getElementById("status");
   const cancel = document.getElementById("cancel");
   const report = async (result) => {
+    // Для локального POST сохраняем Origin и исключаем Referer с одноразовым адресом.
     const response = await fetch({{.Callback}}, {
+      mode: "same-origin", redirect: "error", referrerPolicy: "same-origin", referrer: "",
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(result)
     });
     if (!response.ok) throw new Error();
@@ -193,16 +195,15 @@ window.addEventListener("load", async () => {
       withWidget: true
     });
     {{if .Challenge.Method}}
-    if (captchaType !== "type_1" || !captchaWidget) {
+    if (captchaType === "type_2") {
       status.textContent = "Этот тип проверки VK не поддерживается. Редактирование приостановлено.";
       console.error("widget_unsupported");
       failure = "callback_failed";
       await report({closed: true, unsupported: true});
       return;
     }
-    {{else}}
-    if (captchaType !== "type_1" || !captchaWidget) throw new Error();
     {{end}}
+    if (captchaType !== "type_1" || !captchaWidget) throw new Error();
     failure = "widget_failed";
     {{if .Challenge.Method}}console.info("widget_show_type_1");{{end}}
     const proof = await captchaWidget.show({

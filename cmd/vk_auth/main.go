@@ -30,13 +30,23 @@ type callback struct {
 func main() {
 	_ = godotenv.Load()
 
+	tokenFile := envOr("VK_TOKEN_FILE", "session/vk_token.json")
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "refresh" {
+			fail("использование: vk_auth [refresh]")
+		}
+
+		refreshExisting(tokenFile)
+
+		return
+	}
+
 	clientID := os.Getenv("VK_CLIENT_ID")
 	if clientID == "" {
 		fail("VK_CLIENT_ID не задан: укажите ID приложения VK ID в .env")
 	}
 
 	redirectURI := envOr("VK_REDIRECT_URI", "http://localhost:8765/callback")
-	tokenFile := envOr("VK_TOKEN_FILE", "session/vk_token.json")
 	scope := envOr("VK_SCOPE", vkid.DefaultScope)
 
 	verifier, err := vkid.RandomString(64)
@@ -123,6 +133,23 @@ func main() {
 	} else if err != nil {
 		fmt.Printf("Проверка API не удалась: %v\n", err)
 	}
+}
+
+func refreshExisting(tokenFile string) {
+	source, err := vkid.NewTokenSource(tokenFile)
+	if err != nil {
+		fail("не удалось загрузить существующий файл VK ID из VK_TOKEN_FILE")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	err = source.RefreshExisting(ctx)
+	cancel()
+	if err != nil {
+		// Ответ VK ID может содержать секреты, поэтому выводим только фиксированное сообщение.
+		fail("обновление VK ID не подтверждено: проверьте доступность VK ID, исходную авторизацию и права записи файла")
+	}
+
+	fmt.Println("Токен VK ID обновлён и сохранён.")
 }
 
 func startCallbackServer(redirectURI string, results chan<- callback) *http.Server {

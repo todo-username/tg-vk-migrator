@@ -324,9 +324,25 @@ func (s *TokenSource) ForceRefresh(ctx context.Context, failedToken string) (str
 	return s.token.AccessToken, nil
 }
 
+// RefreshExisting обновляет сохранённую авторизацию VK ID независимо от срока её действия.
+func (s *TokenSource) RefreshExisting(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if id, _ := s.token.VKIDIdentity(s.token.AccessToken); id == 0 {
+		return errors.New("original VK ID identity unavailable")
+	}
+
+	return s.refreshLocked(ctx)
+}
+
 func (s *TokenSource) refreshLocked(ctx context.Context) error {
 	// Файл мог обновить другой процесс (например, повторный запуск vk_auth): refresh token одноразовый, поэтому берём самый свежий.
 	if fileToken, err := LoadToken(s.path); err == nil && fileToken.RefreshToken != s.token.RefreshToken {
+		if fileToken.UserID != s.token.UserID || fileToken.ClientID != s.token.ClientID || fileToken.DeviceID != s.token.DeviceID {
+			return errors.New("VK ID identity changed in token file")
+		}
+
 		s.token = fileToken
 
 		if time.Until(s.token.ExpiresAt) > refreshBefore {
@@ -337,6 +353,10 @@ func (s *TokenSource) refreshLocked(ctx context.Context) error {
 	nt, err := Refresh(ctx, s.httpClient, s.token)
 	if err != nil {
 		return fmt.Errorf("failed to refresh VK token (run ./vk_auth again if this persists): %w", err)
+	}
+
+	if nt.UserID != s.token.UserID {
+		return errors.New("VK ID returned a different user during refresh")
 	}
 
 	// Старый refresh token уже недействителен, поэтому новый используем в любом случае.
