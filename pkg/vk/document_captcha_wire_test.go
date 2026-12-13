@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/telegram-vk-migrator/pkg/logger"
 )
 
 func TestDocumentCaptchaWireKeepsLargeRemixstlid(t *testing.T) {
@@ -93,4 +96,53 @@ func TestWallCaptchaCheckpointBeforeEdit(t *testing.T) {
 		saved[0].Challenge.RedirectURI != "" || saved[1].Stage != "captcha" || !saved[1].Challenge.Until.Equal(deadline) {
 		t.Fatal("confirmation replayed or challenge deadline extended")
 	}
+}
+
+func TestWallCaptchaDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, path, redirect, kind, stage string
+	}{
+		{"redirect", "", "", "https://id.vk.com/check?session_token=private", "type_1", "captcha"},
+		{"partial", "required", "", "https://id.vk.com/check?session_token=private", "type_1", "captcha"},
+		{"priority", "required", "/private", "https://id.vk.com/check?session_token=private", "type_2", "unsupported"},
+		{"headers only", "required", "/private", "", "type_2", "unsupported"},
+		{"unknown", "private", "/private", "", "unknown", "unsupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &captchaDiagnosticLog{}
+			client := newTestClient(t, StaticToken("private"), func(w http.ResponseWriter, r *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("X-Challenge", tc.header)
+				}
+				if tc.path != "" {
+					w.Header().Set("X-Challenge-Url", tc.path)
+				}
+				w.Header().Set("X-Trace-Id", "private")
+				writeJSON(w, fmt.Sprintf(`{"error":{"error_code":14,"redirect_uri":%q,"remixstlid":987654321}}`, tc.redirect))
+			})
+			client.log = log
+			var saved WallEditState
+			ctx := WithWallEditCheckpoint(t.Context(), WallEditState{Method: "wall.editComment"}, "", func(s WallEditState) error {
+				saved = s
+				return nil
+			})
+
+			err := client.EditComment(ctx, 9, 202, "private")
+
+			want := fmt.Sprintf("stage api_error_14 method wall.editComment x_challenge %t x_challenge_url %t x_trace_id true challenge_type %s", tc.header != "", tc.path != "", tc.kind)
+			if !errors.Is(err, ErrCaptchaRequired) || saved.Stage != tc.stage || !strings.Contains(log.line, want) ||
+				strings.Contains(log.line, "private") || strings.Contains(log.line, "987654321") {
+				t.Fatalf("unexpected checkpoint or diagnostics for %s", tc.name)
+			}
+		})
+	}
+}
+
+type captchaDiagnosticLog struct {
+	logger.Logger
+	line string
+}
+
+func (l *captchaDiagnosticLog) Warn(msg string, fields ...any) {
+	l.line += msg + fmt.Sprintln(fields...)
 }

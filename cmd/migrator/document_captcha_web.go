@@ -50,6 +50,10 @@ func runBrowserCaptcha(ctx context.Context, challenge vk.DocumentBrowserChalleng
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
 
+	if challenge.Method != "" {
+		fmt.Printf("Срок локальной проверки VK до %s. При ошибке сохраните только коды этапов из консоли браузера.\n", challenge.Until.Format(time.RFC3339))
+	}
+
 	fmt.Printf("Откройте в браузере на этой машине: http://%s/%s\n", host, key)
 	select {
 	case <-ctx.Done():
@@ -141,6 +145,14 @@ var captchaBrowserPage = template.Must(template.New("vk-captcha").Parse(`<!docty
 <button id="submit" type="button">Подтвердить</button>
 {{else}}<script src="https://static.vk.ru/captchaSDK/loader/1/umd/index.js" defer></script>{{end}}
 <script nonce="{{.Key}}">
+{{if .Challenge.Method}}
+console.info("captcha_page_ready");
+document.addEventListener("securitypolicyviolation", (event) => {
+  if (["frame-src", "script-src", "script-src-elem", "connect-src"].includes(event.effectiveDirective)) {
+    console.error("local_csp_blocked", event.effectiveDirective);
+  }
+});
+{{end}}
 window.addEventListener("load", async () => {
   const status = document.getElementById("status");
   const cancel = document.getElementById("cancel");
@@ -167,8 +179,12 @@ window.addEventListener("load", async () => {
     } catch { status.textContent = "Проверка уже завершена или недоступна."; }
   };
   {{else}}
+  let failure = "loader_failed";
   try {
+    {{if .Challenge.Method}}console.info("captcha_loader");{{end}}
     const sdk = await window.vkidCaptcha;
+    if (!sdk || typeof sdk.checkCaptchaError !== "function") throw new Error();
+    failure = "classification_failed";
     const {captchaType, captchaWidget} = sdk.checkCaptchaError({
       responseHeaders: new Headers({"Content-Type": {{.Challenge.ContentType}}}),
       url: {{if .Challenge.Method}}"https://api.vk.com/method/{{.Challenge.Method}}"{{else}}"https://api.vk.com/method/docs.save"{{end}},
@@ -179,23 +195,36 @@ window.addEventListener("load", async () => {
     {{if .Challenge.Method}}
     if (captchaType !== "type_1" || !captchaWidget) {
       status.textContent = "Этот тип проверки VK не поддерживается. Редактирование приостановлено.";
+      console.error("widget_unsupported");
+      failure = "callback_failed";
       await report({closed: true, unsupported: true});
       return;
     }
     {{else}}
     if (captchaType !== "type_1" || !captchaWidget) throw new Error();
     {{end}}
+    failure = "widget_failed";
+    {{if .Challenge.Method}}console.info("widget_show_type_1");{{end}}
     const proof = await captchaWidget.show({
       container: document.getElementById("captcha"), view: "popup"
     });
+    failure = "invalid_widget_result";
     if (typeof proof !== "string" || !proof.trim()) throw new Error();
+    failure = "callback_failed";
+    {{if .Challenge.Method}}console.info("widget_result_received");{{end}}
     await report({proof});
+    {{if .Challenge.Method}}console.info("callback_accepted");{{end}}
     status.textContent = "Проверка пройдена. Результат сохранения появится в терминале.";
     cancel.disabled = true;
   } catch (error) {
-    console.error("VK CAPTCHA SDK failure:", typeof error, error instanceof Error ? error.name : "unknown");
+    if (failure === "widget_failed" && error === "close") failure = "widget_closed";
+    console.error(failure);
+    if (failure === "callback_failed") {
+      status.textContent = "Нет подтверждения доставки ответа. Проверьте результат в терминале.";
+      return;
+    }
     status.textContent = "Проверка закрыта или недоступна.";
-    try { await report({closed: true}); } catch {}
+    try { await report({closed: true}); } catch { console.error("callback_failed"); }
   }
   {{end}}
 });

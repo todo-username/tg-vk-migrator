@@ -14,7 +14,8 @@ import (
 )
 
 type captchaWire struct {
-	remixID, contentType string
+	remixID, contentType                     string
+	hasChallenge, hasURL, hasTrace, required bool
 }
 
 func captchaRequest(req *http.Request) *captchaWire {
@@ -37,6 +38,16 @@ func readCaptchaResponse(req *http.Request, resp *http.Response) error {
 	wire := captchaRequest(req)
 	if wire == nil {
 		return nil
+	}
+
+	// Для исторической правки сохраняем только признаки заголовков, без адреса и идентификатора запроса.
+	if req.URL.Path != "/method/docs.save" {
+		*wire = captchaWire{
+			hasChallenge: resp.Header.Get("X-Challenge") != "",
+			hasURL:       resp.Header.Get("X-Challenge-Url") != "",
+			hasTrace:     resp.Header.Get("X-Trace-Id") != "",
+			required:     resp.Header.Get("X-Challenge") == "required",
+		}
 	}
 
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))

@@ -103,7 +103,27 @@ func (r *wallEditRequest) prepare(method, token string, params api.Params, token
 	return r.save(sent)
 }
 
-func (r *wallEditRequest) capture(challenge *CaptchaError) error {
+func (c *Client) captureWallCaptcha(r *wallEditRequest, challenge *CaptchaError) error {
+	// checkCaptchaError проверяет заголовки раньше redirect_uri даже при наличии обоих вариантов.
+	kind := "unknown"
+	switch {
+	case r.wire.required && r.wire.hasURL:
+		kind = "type_2"
+	case challenge.RedirectURI != "":
+		kind = "type_1"
+	}
+
+	stage := "api_error_14"
+	if r.proof != "" {
+		stage = "confirmation_error_14"
+	}
+
+	c.log.Warn("VK CAPTCHA", "stage", stage, "method", challenge.Method,
+		"x_challenge", r.wire.hasChallenge, "x_challenge_url", r.wire.hasURL, "x_trace_id", r.wire.hasTrace,
+		"challenge_type", kind, "challenge_required", r.wire.required, "has_redirect", challenge.RedirectURI != "",
+		"valid_remix", validCaptchaRemixID(r.wire.remixID), "has_session", captchaSession(challenge.RedirectURI) != "",
+		"json", r.wire.contentType == "application/json")
+
 	until := r.sentAt.Add(5 * time.Minute)
 	prior := r.state.Challenge
 	session := captchaSession(prior.RedirectURI)
@@ -115,7 +135,9 @@ func (r *wallEditRequest) capture(challenge *CaptchaError) error {
 	r.state.Stage, r.state.SID = "captcha", challenge.SID
 	r.state.Challenge = DocumentBrowserChallenge{Image: challenge.Image, RedirectURI: challenge.RedirectURI, RemixID: r.wire.remixID,
 		ContentType: r.wire.contentType, Subcode: challenge.Subcode, Until: until}
-	if _, err := r.state.BrowserChallenge(); err != nil && time.Now().Before(until) {
+
+	// Виджет type_2 для api.vk.com требует загрузки с корневого vk.com, запрещённой текущей frame-src.
+	if _, err := r.state.BrowserChallenge(); kind == "type_2" || err != nil && time.Now().Before(until) {
 		r.state.Stage = "unsupported"
 	}
 

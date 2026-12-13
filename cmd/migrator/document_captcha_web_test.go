@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +74,12 @@ func TestCaptchaBrowserPageJavaScript(t *testing.T) {
 	for _, tc := range []struct {
 		name, captchaType, showBody, want string
 	}{
+		{"historical success", "type_1", `return "fixture-proof";`, "callback_accepted"},
+		{"historical loader", "", "", "loader_failed"},
+		{"historical unsupported", "type_2", "", "widget_unsupported"},
+		{"historical callback failure", "type_1", `return "fixture-proof";`, "callback_failed"},
+		{"historical closed", "type_1", `throw "close";`, "widget_closed"},
+		{"historical error", "type_1", `throw Object.assign(new Error(), {name:"private"});`, "widget_failed"},
 		{"string proof", "type_1", `return "fixture-proof";`, "proof:fixture-proof"},
 		{"closed widget", "type_1", `throw "close";`, "closed:1"},
 		{"unknown type", "unknown", `return "fixture-proof";`, "closed:0"},
@@ -83,7 +90,12 @@ func TestCaptchaBrowserPageJavaScript(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			host := "127.0.0.1:1234"
+			method := ""
+			if strings.HasPrefix(tc.name, "historical") {
+				method = "wall.editComment"
+			}
 			handler := captchaBrowserHandler(ctx, host, "local-key", vk.DocumentBrowserChallenge{
+				Method:      method,
 				RedirectURI: "https://id.vk.ru/captcha?session_token=fixture", RemixID: "123",
 				ContentType: "application/json", Until: time.Now().Add(time.Minute),
 			}, make(chan captchaResult, 1))
@@ -102,9 +114,19 @@ func TestCaptchaBrowserPageJavaScript(t *testing.T) {
 			fixture := `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
 <output id="callback"></output><script>
 let shown = 0;
+const historical = ` + fmt.Sprint(method != "") + `;
+let calls = 0;
+console.info = (stage) => {
+  if (historical && stage === "callback_accepted") document.getElementById("callback").textContent = stage;
+};
+console.error = (...args) => {
+  if (historical) document.getElementById("callback").textContent = args.join(" ");
+};
 window.vkidCaptcha = Promise.resolve({checkCaptchaError: () => ({captchaType: "` + tc.captchaType + `"` + widget + `})});
+if (` + fmt.Sprint(tc.captchaType == "") + `) delete window.vkidCaptcha;
 window.fetch = async (path, options) => {
   const result = JSON.parse(options.body);
+  if (historical && ++calls === 1) return {ok: result.closed === true || (` + fmt.Sprint(tc.name == "historical success") + ` && result.proof === "fixture-proof")};
   if (path === "/local-key/result" && options.method === "POST") {
     document.getElementById("callback").textContent = result.closed ? "closed:" + shown : "proof:" + result.proof;
   }

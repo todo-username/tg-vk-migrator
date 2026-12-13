@@ -168,7 +168,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			challenge := &CaptchaError{Method: method, SID: responseErr.CaptchaSID, Image: responseErr.CaptchaImg,
 				RedirectURI: responseErr.RedirectURI, Subcode: responseErr.Subcode}
 			if edit != nil {
-				return api.Response{}, edit.capture(challenge)
+				return api.Response{}, c.captureWallCaptcha(edit, challenge)
 			}
 
 			return api.Response{}, captureDocumentCaptcha(ctx, challenge)
