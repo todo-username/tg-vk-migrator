@@ -114,3 +114,30 @@ func TestTelegramFloodWaitAcrossConcurrentWorkersAndRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestTelegramFloodWaitRecoversOneStepAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limiter := ratelimiter.New(5)
+		defer limiter.Stop()
+		calls := 0
+		var timestamps []time.Time
+		rpc := telegramRateLimit(limiter, &floodTestLogger{}).Handle(telegramclient.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+			calls++
+			if calls <= 3 {
+				return tgerr.New(420, "FLOOD_WAIT_2")
+			}
+			timestamps = append(timestamps, time.Now())
+			return nil
+		}))
+
+		for range 66 {
+			if err := rpc(t.Context(), &tg.MessagesGetRepliesRequest{}, &tg.MessagesMessagesBox{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if slow, intermediate, recovered := timestamps[31].Sub(timestamps[30]), timestamps[33].Sub(timestamps[32]), timestamps[65].Sub(timestamps[64]); slow != 800*time.Millisecond || intermediate != 400*time.Millisecond || recovered != 200*time.Millisecond {
+			t.Fatalf("unexpected recovery intervals: %v, %v, %v", slow, intermediate, recovered)
+		}
+	})
+}

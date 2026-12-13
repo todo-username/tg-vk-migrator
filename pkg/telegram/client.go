@@ -372,7 +372,11 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 				} else if err == nil && recentWaits > 0 {
 					successes++
 					if successes == recoverySuccesses {
-						multiplier, recentWaits, successes = 1, 0, 0
+						// После серии отказов возвращаем частоту постепенно.
+						multiplier, successes = max(1, multiplier/2), 0
+						if multiplier == 1 {
+							recentWaits = 0
+						}
 						limiter.SetIntervalMultiplier(multiplier)
 					}
 				}

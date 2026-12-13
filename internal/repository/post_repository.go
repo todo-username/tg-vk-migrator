@@ -93,6 +93,11 @@ type PostCommentCheck struct {
 
 func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID, groupID int64, limit int) ([]PostCommentCheck, error) {
 	rows, err := r.db.QueryContext(ctx, `
+		WITH latest AS (
+			SELECT id FROM posts
+			WHERE telegram_channel_id = $1 AND vk_group_id = $2 AND status <> 'skipped'
+			ORDER BY telegram_message_id DESC LIMIT 1
+		)
 		SELECT p.id, p.telegram_channel_id, p.telegram_message_id, p.grouped_id, p.vk_group_id, p.vk_post_id,
 		       p.comments_reply_count, p.comments_last_reply_id, p.comments_replies_checked,
 		       (p.comments_read_at IS NULL OR p.comments_read_at <= NOW() - INTERVAL '5 minutes'),
@@ -104,12 +109,12 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 		) retry
 		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed' AND p.vk_post_id > 0
 		  AND (p.comments_checked_at IS NULL OR p.comments_checked_at <= NOW() - INTERVAL '15 seconds')
-		  AND (retry.has_pending OR NOT EXISTS (
+		  AND (p.id = (SELECT id FROM latest) OR retry.has_pending OR NOT EXISTS (
 		       SELECT 1 FROM posts queued
 		       WHERE queued.telegram_channel_id = $1 AND queued.vk_group_id = $2
 		         AND queued.status NOT IN ('completed', 'skipped')
 		  ))
-		ORDER BY p.comments_checked_at ASC NULLS FIRST, p.id DESC
+		ORDER BY (p.id = (SELECT id FROM latest)) DESC NULLS LAST, p.comments_checked_at ASC NULLS FIRST, p.id DESC
 		LIMIT $3`, channelID, groupID, limit)
 	if err != nil {
 		return nil, err

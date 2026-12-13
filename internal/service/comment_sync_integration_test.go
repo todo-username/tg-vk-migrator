@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -126,7 +128,7 @@ func TestCommentSyncDefersDiscoveryAndResumesFullSweep(t *testing.T) {
 	}
 	batchCount := len(checks)
 	runSync()
-	if batchCount != 41 || len(checks) != batchCount || len(retriedPosts) != 1 {
+	if batchCount != 41 || len(checks[0]) == 0 || checks[0][0] != 1021 || len(checks) != batchCount || len(retriedPosts) != 1 {
 		t.Fatalf("full sweep: batches=%d after extra pass=%d retries=%d", batchCount, len(checks), len(retriedPosts))
 	}
 	var visited []int
@@ -144,5 +146,52 @@ func TestCommentSyncDefersDiscoveryAndResumesFullSweep(t *testing.T) {
 		if id != i+1 {
 			t.Fatalf("missing or duplicate post: expected %d, got %d", i+1, id)
 		}
+	}
+}
+
+func TestCommentSyncPrioritizesLatestCompletedPost(t *testing.T) {
+	db := openIsolatedAuditDB(t)()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, `INSERT INTO posts
+		(telegram_channel_id, telegram_message_id, vk_group_id, vk_post_id, status, created_at, comments_checked_at)
+		SELECT -123, id, 9, id, 'completed', NOW(), NULL FROM generate_series(1, 50) AS id;
+		INSERT INTO posts (telegram_channel_id, telegram_message_id, vk_group_id, status, created_at)
+		VALUES (-123, 51, 9, 'pending', NOW());
+		INSERT INTO posts (telegram_channel_id, telegram_message_id, vk_group_id, vk_post_id, status, created_at, comments_checked_at)
+		VALUES (-123, 52, 9, 52, 'completed', NOW(), NOW() - INTERVAL '1 minute')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(keyPath, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := NewDocumentJournal(keyPath)
+	journal, err := key.lockHistorical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := domain.ChannelMapping{TelegramChannelID: -123, VKGroupID: 9}
+	hold := historicalEdit{Operation: "fixture", Hold: true, Reason: "unsupported", Pair: mapping}
+	saveErr := journal.save(hold)
+	journal.dir.Close()
+	if saveErr != nil {
+		t.Fatal(saveErr)
+	}
+	var checked []int
+	s := &MigrationService{documentJournal: key, postRepo: repository.NewPostRepository(db), tgClient: &MockTGClient{
+		GetCommentThreadsFunc: func(_ context.Context, _ int64, ids []int) (map[int]telegram.CommentThread, error) {
+			checked = slices.Clone(ids)
+			return nil, nil
+		},
+	}}
+
+	err = s.SyncComments(ctx, mapping)
+
+	if err != nil || !slices.Equal(checked, []int{52}) {
+		t.Fatalf("latest post check: ids=%v, error=%v", checked, err)
 	}
 }
