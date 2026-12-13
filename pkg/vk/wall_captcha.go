@@ -17,6 +17,8 @@ var ErrWallCaptchaUnsupported = errors.New("unsupported VK CAPTCHA; historical e
 // WallEditState хранится только в зашифрованном журнале. Ответ пользователя не сохраняется.
 type WallEditState struct {
 	Method, Stage, TokenHash, SID string
+	UserID                        int64
+	Application                   string
 	Challenge                     DocumentBrowserChallenge
 }
 
@@ -69,7 +71,7 @@ func wallEditWire(req *http.Request) *captchaWire {
 	return &edit.wire
 }
 
-func (r *wallEditRequest) prepare(method, token string, params api.Params) error {
+func (r *wallEditRequest) prepare(method, token string, params api.Params, tokens TokenProvider) error {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
 	if method != r.state.Method || r.save == nil || (r.state.TokenHash != "" && hash != r.state.TokenHash) {
 		return errors.New("VK wall edit method or credential changed")
@@ -86,6 +88,10 @@ func (r *wallEditRequest) prepare(method, token string, params api.Params) error
 		} else {
 			params["success_token"], params["remixstlid"] = r.proof, challenge.RemixID
 		}
+	}
+
+	if r.state.TokenHash == "" {
+		r.state.UserID, r.state.Application = wallIdentity(tokens, token)
 	}
 
 	r.hash = hash
@@ -118,10 +124,61 @@ func (r *wallEditRequest) capture(challenge *CaptchaError) error {
 	return errors.Join(challenge, r.save(r.state))
 }
 
-func (c *Client) VerifyWallCredential(ctx context.Context, state WallEditState) error {
+func wallIdentity(tokens TokenProvider, access string) (int64, string) {
+	source, ok := tokens.(interface{ VKIDIdentity(string) (int64, string) })
+	if !ok {
+		return 0, ""
+	}
+
+	return source.VKIDIdentity(access)
+}
+
+// Проверка старой записи по точному хешу не требует обращения к VK даже после истечения токена.
+func (c *Client) BindWallCredential(ctx context.Context, state *WallEditState) error {
 	token, err := c.tokens.AccessToken(ctx)
-	if err != nil || token == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != state.TokenHash {
-		return errors.New("original VK credential unavailable; historical edit remains blocked")
+	if err != nil || token == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != state.TokenHash ||
+		state.UserID != 0 || state.Application != "" {
+		return errors.New("binding requires an unbound journal and its exact original VK ID token")
+	}
+
+	id, app := wallIdentity(c.tokens, token)
+	if id <= 0 || app == "" {
+		return errors.New("original VK ID identity unavailable")
+	}
+
+	state.UserID, state.Application = id, app
+
+	return nil
+}
+
+// Смена токена допускается только для сверки или явно запрошенной новой попытки без старого ответа CAPTCHA.
+func (c *Client) VerifyWallCredential(ctx context.Context, state *WallEditState, action string) error {
+	token, err := c.tokens.AccessToken(ctx)
+	if err != nil || token == "" {
+		return errors.New("VK credential unavailable")
+	}
+
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
+	if hash == state.TokenHash {
+		if action == "renew" {
+			return errors.New("renew requires a refreshed VK ID token")
+		}
+
+		return nil
+	}
+
+	id, app := wallIdentity(c.tokens, token)
+	if (action != "check" && action != "renew") || id <= 0 || app == "" || id != state.UserID || app != state.Application {
+		return errors.New("VK credential changed; verify original account and application")
+	}
+
+	users, err := c.api.UsersGet(api.Params{}.WithContext(ctx))
+	if err != nil || len(users) != 1 || int64(users[0].ID) != id {
+		return errors.New("VK did not confirm the original account")
+	}
+
+	if action == "renew" {
+		*state = WallEditState{Method: state.Method, TokenHash: hash, UserID: id, Application: app}
 	}
 
 	return nil

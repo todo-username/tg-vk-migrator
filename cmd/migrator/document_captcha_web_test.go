@@ -174,3 +174,17 @@ func TestHistoricalCaptchaPage(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoricalCaptchaRequiresAdminConfirmation(t *testing.T) {
+	for _, action := range []string{"quarantine", "release", "restore", "renew"} {
+		t.Run(action, func(t *testing.T) {
+			args := []string{action, "--operation", "fixture"}
+
+			err := runCommand(t.Context(), nil, "vk-historical-captcha", args)
+
+			if err == nil || !strings.Contains(err.Error(), "--confirm") {
+				t.Fatalf("unexpected result: %v", err)
+			}
+		})
+	}
+}

@@ -93,34 +93,36 @@ func documentTargetFlags(flags *flag.FlagSet, target *service.DocumentCaptchaTar
 
 func runHistoricalCaptcha(ctx context.Context, log logger.Logger, args []string) error {
 	if len(args) == 0 {
-		return errors.New("vk-historical-captcha requires status, check, resume-web or retry")
+		return errors.New("vk-historical-captcha requires status, bind, check, resume-web, retry, renew, quarantine, release or restore")
 	}
 
-	action := args[0]
+	cmd := service.HistoricalCaptchaCommand{Action: args[0]}
 	flags := flag.NewFlagSet("vk-historical-captcha", flag.ContinueOnError)
-	operation := flags.String("operation", "", "operation ID from status")
+	flags.StringVar(&cmd.Operation, "operation", "", "operation ID from status")
+	flags.StringVar(&cmd.Reason, "reason", "", "quarantine reason code")
+	flags.BoolVar(&cmd.Confirm, "confirm", false, "confirm quarantine, restore or fresh edit after VK ID refresh")
+	flags.BoolVar(&cmd.PlatformClear, "confirm-platform-clear", false, "confirm VK restrictions have been resolved")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {
 		return errors.New("invalid historical CAPTCHA arguments")
 	}
 
-	switch action {
-	case "status":
-	case "check", "resume-web", "retry":
-		if *operation == "" {
-			return errors.New("provide --operation from vk-historical-captcha status")
-		}
-	default:
-		return errors.New("unknown historical CAPTCHA action")
+	if err := cmd.Validate(); err != nil {
+		return err
 	}
 
-	cfg, err := config.Load()
+	load := config.Load
+	if cmd.Offline() {
+		load = config.LoadHistoricalJournal
+	}
+
+	cfg, err := load()
 	if err != nil {
 		return errors.New("invalid migrator configuration")
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	message, err := app.ManageHistoricalCaptcha(runCtx, cfg, log, action, *operation, runBrowserCaptcha)
+	message, err := app.ManageHistoricalCaptcha(runCtx, cfg, log, cmd, runBrowserCaptcha)
 	if err != nil {
 		return err
 	}

@@ -349,3 +349,19 @@ func (s *TokenSource) refreshLocked(ctx context.Context) error {
 
 	return nil
 }
+
+// VKIDIdentity связывает выданный токен с авторизацией даже при одновременном обновлении источника.
+func (s *TokenSource) VKIDIdentity(access string) (int64, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.token.VKIDIdentity(access)
+}
+
+func (t *Token) VKIDIdentity(access string) (int64, string) {
+	if access == "" || access != t.AccessToken || t.UserID <= 0 || t.ClientID == "" || t.DeviceID == "" {
+		return 0, ""
+	}
+
+	return t.UserID, fmt.Sprintf("%x", sha256.Sum256([]byte(t.ClientID+"\x00"+t.DeviceID)))
+}

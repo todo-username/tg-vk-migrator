@@ -106,6 +106,14 @@ func TestExchangeAndTokenSource(t *testing.T) {
 	if err != nil || access != "access-2" {
 		t.Fatalf("AccessToken = %q, %v", access, err)
 	}
+	originalUser, originalApp := tok.VKIDIdentity(tok.AccessToken)
+	currentUser, currentApp := ts.VKIDIdentity(access)
+	staleUser, _ := ts.VKIDIdentity(tok.AccessToken)
+
+	if originalUser != 42 || originalApp == "" || currentUser != originalUser || currentApp != originalApp || staleUser != 0 {
+		t.Fatal("Нарушена привязка авторизации при обновлении токена")
+	}
+
 	saved, err := LoadToken(path)
 	if err != nil || saved.RefreshToken != "refresh-2" {
 		t.Fatalf("в файле не сохранён новый refresh token: %+v, %v", saved, err)

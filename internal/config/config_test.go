@@ -168,3 +168,15 @@ func TestLoadAutoWallCleanupRequiresOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoricalCaptchaOfflineWithoutVKToken(t *testing.T) {
+	isolateLoadEnvironment(t)
+	t.Setenv("VK_ACCESS_TOKEN", "")
+
+	cfg, err := LoadHistoricalJournal()
+	_, normalErr := Load()
+
+	if err != nil || len(cfg.ChannelMappings) != 1 || normalErr == nil {
+		t.Fatal("only offline journal administration may load without VK credentials")
+	}
+}

@@ -137,8 +137,8 @@ func (attempt *historicalLinkAttempt) repairLinkPlan(ctx context.Context, posts 
 		return repair(apply)
 	}
 
-	err = posts.ConfirmHistoricalEdit(ctx, mapping, attempt.candidate, func(done bool) error {
-		write := apply && !done
+	err = posts.ConfirmHistoricalEdit(ctx, mapping, attempt.candidate, attempt.hold, func(done bool) error {
+		write := apply && !done && !attempt.hold
 		_, changed, err := repair(write)
 		if err != nil {
 			return err

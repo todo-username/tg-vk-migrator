@@ -147,7 +147,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		}
 
 		if edit != nil {
-			if err := edit.prepare(method, token, last); err != nil {
+			if err := edit.prepare(method, token, last, c.tokens); err != nil {
 				return resp, err
 			}
 		}

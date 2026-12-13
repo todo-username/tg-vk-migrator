@@ -45,6 +45,15 @@ type ExistingPost struct {
 }
 
 func Load() (*Config, error) {
+	return load(true)
+}
+
+// LoadHistoricalJournal используется только командами без доступа к VK при утрате авторизации.
+func LoadHistoricalJournal() (*Config, error) {
+	return load(false)
+}
+
+func load(requireVK bool) (*Config, error) {
 	_ = godotenv.Load()
 
 	autoWallCleanup, _ := strconv.ParseBool(os.Getenv("VK_AUTO_WALL_CLEANUP"))
@@ -78,7 +87,7 @@ func Load() (*Config, error) {
 		return nil, errors.New("TELEGRAM_SESSION_FILE is required")
 	}
 
-	if cfg.VKAccessToken == "" && !cfg.UseVKID() {
+	if requireVK && cfg.VKAccessToken == "" && !cfg.UseVKID() {
 		return nil, errors.New("VK token is required: run ./vk_auth (VK ID) or set VK_ACCESS_TOKEN")
 	}
 

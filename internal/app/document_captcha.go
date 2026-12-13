@@ -61,16 +61,50 @@ func captchaToken(cfg *config.Config) (string, error) {
 	return token, nil
 }
 
-func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, log logger.Logger,
-	action, operation string, complete service.CompleteBrowserCaptcha) (string, error) {
-	key := service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key"))
-	if action == "status" {
-		return service.ManageHistoricalCaptcha(ctx, cfg, nil, nil, nil, key, action, operation, nil)
+// Для сверки используем неизменяемый снимок авторизации без фонового refresh.
+type historicalToken struct {
+	vk.StaticToken
+	saved *vkid.Token
+}
+
+func (t historicalToken) VKIDIdentity(access string) (int64, string) {
+	return t.saved.VKIDIdentity(access)
+}
+
+func historicalCredential(cfg *config.Config, bind bool) (vk.TokenProvider, error) {
+	if !cfg.UseVKID() {
+		if bind || cfg.VKAccessToken == "" {
+			return nil, errors.New("original VK ID authorization unavailable")
+		}
+
+		return vk.StaticToken(cfg.VKAccessToken), nil
 	}
 
-	token, err := captchaToken(cfg)
-	if err != nil {
-		return "", err
+	saved, err := vkid.LoadToken(cfg.VKTokenFile)
+	if err != nil || saved.AccessToken == "" || !bind && !time.Now().Before(saved.ExpiresAt) {
+		return nil, errors.New("VK ID unavailable or expired; bind legacy journal before normal refresh")
+	}
+
+	return historicalToken{StaticToken: vk.StaticToken(saved.AccessToken), saved: saved}, nil
+}
+
+func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, log logger.Logger,
+	cmd service.HistoricalCaptchaCommand, complete service.CompleteBrowserCaptcha) (string, error) {
+	key := service.NewDocumentJournal(filepath.Join(filepath.Dir(cfg.TelegramSessionFile), "vk-captcha.key"))
+	var client *vk.Client
+	if !cmd.Offline() {
+		token, err := historicalCredential(cfg, cmd.Action == "bind")
+		if err != nil {
+			return "", err
+		}
+
+		limiter := ratelimiter.New(cfg.VKRateLimit)
+		defer limiter.Stop()
+		client = vk.NewClient(token, limiter, log)
+	}
+
+	if cmd.Action == "status" || cmd.Action == "bind" {
+		return service.ManageHistoricalCaptcha(ctx, cfg, nil, nil, client, key, cmd, nil)
 	}
 
 	db, err := sql.Open("pgx", cfg.DatabaseURL)
@@ -79,10 +113,6 @@ func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, log logger
 	}
 	defer db.Close()
 
-	limiter := ratelimiter.New(cfg.VKRateLimit)
-	defer limiter.Stop()
-	client := vk.NewClient(vk.StaticToken(token), limiter, log)
-
 	return service.ManageHistoricalCaptcha(ctx, cfg, repository.NewPostRepository(db), repository.NewCommentRepository(db),
-		client, key, action, operation, complete)
+		client, key, cmd, complete)
 }

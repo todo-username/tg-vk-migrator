@@ -71,6 +71,7 @@ var errHistoricalTargetMissing = errors.New("historical link target has not been
 type historicalLinkAttempt struct {
 	journal    *historicalJournal
 	recovering bool
+	hold       bool
 	candidate  *repository.HistoricalLinkCandidate
 	stage      string
 	state      string

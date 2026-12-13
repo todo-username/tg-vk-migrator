@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 
 	"github.com/telegram-vk-migrator/internal/domain"
@@ -16,6 +17,8 @@ const historicalJournalName = "vk-historical-edit.v1"
 
 type historicalEdit struct {
 	Operation     string
+	Reason        string `json:",omitempty"`
+	Hold          bool   `json:",omitempty"`
 	Pair          domain.ChannelMapping
 	Version       int
 	Post, Comment int64
@@ -110,6 +113,29 @@ func (j *historicalJournal) save(entry historicalEdit) error {
 
 func (j *historicalJournal) clear() error {
 	if os.Remove(j.path) != nil || j.dir.Sync() != nil {
+		return errHistoricalJournal
+	}
+
+	return nil
+}
+
+var historicalOperationID = regexp.MustCompile(`^[A-Za-z0-9]{20,128}$`)
+
+func (j *historicalJournal) archive(operation string) (*historicalJournal, error) {
+	if !historicalOperationID.MatchString(operation) {
+		return nil, errHistoricalJournal
+	}
+
+	return &historicalJournal{key: j.key, dir: j.dir, path: j.path + "." + operation}, nil
+}
+
+// Переносим только проверенную запись под общей блокировкой каталога.
+func (j *historicalJournal) move(to *historicalJournal) error {
+	if _, err := os.Lstat(to.path); !errors.Is(err, os.ErrNotExist) {
+		return errHistoricalJournal
+	}
+
+	if os.Rename(j.path, to.path) != nil || j.dir.Sync() != nil {
 		return errHistoricalJournal
 	}
 

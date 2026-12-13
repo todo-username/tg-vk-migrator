@@ -105,6 +105,11 @@ func (r *PostRepository) NextHistoricalLinkCandidate(ctx context.Context, mappin
 			      AND (r.state = 'conflict' OR (r.plan IS NOT NULL AND r.state = 'waiting'))
 			    ORDER BY r.version LIMIT 1
 			) old ON true
+			WHERE NOT EXISTS (
+			    SELECT 1 FROM historical_link_repairs q
+			    WHERE q.telegram_channel_id = $1 AND q.vk_group_id = $2
+			      AND q.vk_post_id = c.vk_post_id AND q.vk_comment_id = c.vk_comment_id AND q.state = 'quarantined'
+			)
 		)
 		SELECT c.version, c.vk_post_id, c.vk_comment_id, c.body, c.header, c.reply_context, c.reply_targets, r.plan, c.external_only
 		FROM versioned c LEFT JOIN historical_link_repairs r ON r.version = c.version
@@ -145,19 +150,17 @@ func (r *PostRepository) SaveHistoricalLinkRepair(ctx context.Context, mapping d
 // ConfirmHistoricalEdit удерживает исходный план до проверки результата в VK.
 // После сбоя между COMMIT и очисткой журнала разрешена только сверка уже завершённой операции.
 func (r *PostRepository) ConfirmHistoricalEdit(ctx context.Context, mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate,
-	verify func(done bool) error) error {
+	hold bool, verify func(done bool) error) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	args := []any{candidate.Version, mapping.TelegramChannelID, mapping.VKGroupID, candidate.PostID, candidate.CommentID, string(candidate.Plan)}
-	const match = `version = $1 AND telegram_channel_id = $2 AND vk_group_id = $3
-		AND vk_post_id = $4 AND vk_comment_id = $5 AND plan = $6::jsonb`
+	args := historicalPlanArgs(mapping, candidate)
 	var state string
-	if err := tx.QueryRowContext(ctx, "SELECT state FROM historical_link_repairs WHERE "+match+" FOR UPDATE", args...).Scan(&state); err != nil ||
-		(state != "waiting" && state != "done") {
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM historical_link_repairs WHERE "+historicalPlanMatch+" FOR UPDATE", args...).Scan(&state); err != nil ||
+		(state != "waiting" && state != "quarantined" && state != "done") {
 		return errors.New("historical VK plan or state changed")
 	}
 
@@ -165,8 +168,12 @@ func (r *PostRepository) ConfirmHistoricalEdit(ctx context.Context, mapping doma
 		return err
 	}
 
-	if state == "waiting" {
-		result, err := tx.ExecContext(ctx, "UPDATE historical_link_repairs SET state = 'done' WHERE "+match+" AND state = 'waiting'", args...)
+	if hold {
+		return nil
+	}
+
+	if state != "done" {
+		result, err := tx.ExecContext(ctx, "UPDATE historical_link_repairs SET state = 'done' WHERE "+historicalPlanMatch+" AND state IN ('waiting', 'quarantined')", args...)
 		if err != nil {
 			return err
 		}
@@ -177,4 +184,46 @@ func (r *PostRepository) ConfirmHistoricalEdit(ctx context.Context, mapping doma
 	}
 
 	return tx.Commit()
+}
+
+const historicalPlanMatch = `version = $1 AND telegram_channel_id = $2 AND vk_group_id = $3
+		AND vk_post_id = $4 AND vk_comment_id = $5 AND plan = $6::jsonb`
+
+func historicalPlanArgs(mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate) []any {
+	return []any{candidate.Version, mapping.TelegramChannelID, mapping.VKGroupID, candidate.PostID, candidate.CommentID, string(candidate.Plan)}
+}
+
+// Карантин сохраняет исходный план и срок повтора. Повтор команды после сбоя безопасен.
+func (r *PostRepository) QuarantineHistoricalEdit(ctx context.Context, mapping domain.ChannelMapping, candidate *HistoricalLinkCandidate,
+	save func() error) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.New("cannot start historical quarantine")
+	}
+	defer tx.Rollback()
+
+	query := "SELECT state FROM historical_link_repairs WHERE " + historicalPlanMatch
+	if save != nil {
+		query = "UPDATE historical_link_repairs SET state = 'quarantined' WHERE " + historicalPlanMatch +
+			" AND state IN ('waiting', 'quarantined') RETURNING state"
+	}
+
+	var state string
+	if err := tx.QueryRowContext(ctx, query, historicalPlanArgs(mapping, candidate)...).Scan(&state); err != nil || state != "quarantined" {
+		return errors.New("cannot verify quarantined historical plan and state")
+	}
+
+	if save == nil {
+		return nil
+	}
+
+	if err := save(); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return errors.New("quarantine commit uncertain; repeat quarantine before release")
+	}
+
+	return nil
 }

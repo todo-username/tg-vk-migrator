@@ -16,12 +16,14 @@ import (
 	"github.com/telegram-vk-migrator/internal/repository"
 	"github.com/telegram-vk-migrator/pkg/ratelimiter"
 	"github.com/telegram-vk-migrator/pkg/vk"
+	"github.com/telegram-vk-migrator/pkg/vkid"
 )
 
 func TestHistoricalCaptchaRecovery(t *testing.T) {
 	for _, outcome := range []string{
 		"post", "comment", "image", "lost", "already", "repeat", "expired", "unsupported", "text", "attachment", "reply",
 		"plan", "pair", "closed", "token", "dry-run", "disabled", "operation", "widget", "normal", "denied", "missing key", "commit",
+		"renew", "rotated applied", "other account", "other app", "wrong owner", "legacy", "hold lost",
 	} {
 		t.Run(outcome, func(t *testing.T) { testHistoricalCaptcha(t, outcome) })
 	}
@@ -90,9 +92,15 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 	http.DefaultTransport = commentVKTransport(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/method/users.get":
+			owner := 42
+			if outcome == "wrong owner" {
+				owner++
+			}
+			fmt.Fprintf(w, `{"response":[{"id":%d}]}`, owner)
 		case "/method/wall.getComment", "/method/wall.getById":
 			reads++
-			if r.FormValue("success_token") != "" || r.FormValue("remixstlid") != "" {
+			if r.FormValue("success_token") != "" || r.FormValue("remixstlid") != "" || r.FormValue("captcha_sid") != "" || r.FormValue("captcha_key") != "" {
 				t.Fatal("confirmation leaked to read request")
 			}
 			record := int64(201)
@@ -108,8 +116,8 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 				id == 0 && r.FormValue("post_id") != "201" {
 				t.Fatal("unsafe VK edit")
 			}
-			if edits == 1 || outcome == "expired" && edits == 2 {
-				if r.FormValue("success_token") != "" || r.FormValue("remixstlid") != "" {
+			if edits == 1 || (outcome == "expired" || outcome == "renew") && edits == 2 {
+				if r.FormValue("success_token") != "" || r.FormValue("remixstlid") != "" || r.FormValue("captcha_sid") != "" || r.FormValue("captcha_key") != "" {
 					t.Fatal("stale confirmation")
 				}
 			} else if outcome == "image" {
@@ -136,12 +144,12 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 				fmt.Fprint(w, `{"error":{"error_code":14,"captcha_sid":"privateSID"}}`)
 				return
 			}
-			if edits == 1 || edits == 2 && (outcome == "repeat" || outcome == "expired") {
+			if edits == 1 || edits == 2 && (outcome == "repeat" || outcome == "expired" || outcome == "renew") {
 				fmt.Fprintf(w, `{"error":{"error_code":14,"captcha_sid":"privateSID","redirect_uri":"https://id.vk.ru/not_robot_captcha?session_token=private%d","remixstlid":%s}}`, edits, remix)
 				return
 			}
 			text = desired
-			if outcome == "lost" {
+			if outcome == "lost" || outcome == "hold lost" {
 				fmt.Fprint(w, `{"response":`)
 			} else if id == 0 {
 				fmt.Fprint(w, `{"response":{"post_id":201}}`)
@@ -157,7 +165,31 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		pool := open()
 		limiter := ratelimiter.New(100)
 		t.Cleanup(limiter.Stop)
-		s := &MigrationService{tgClient: &MockTGClient{}, vkClient: vk.NewClient(vk.StaticToken(token), limiter, log), cfg: cfg, log: log,
+		var provider vk.TokenProvider = vk.StaticToken(token)
+		switch outcome {
+		case "renew", "rotated applied", "other account", "other app", "wrong owner", "legacy":
+			if outcome == "legacy" && token == "privateToken" {
+				break
+			}
+			saved := &vkid.Token{ClientID: "app", DeviceID: "device", UserID: 42, AccessToken: token,
+				RefreshToken: "fixture", ExpiresAt: time.Now().Add(time.Hour)}
+			if token != "privateToken" && outcome == "other account" {
+				saved.UserID++
+			}
+			if token != "privateToken" && outcome == "other app" {
+				saved.ClientID = "another"
+			}
+			file := filepath.Join(t.TempDir(), "fixture.json")
+			if err := vkid.SaveToken(file, saved); err != nil {
+				t.Fatal(err)
+			}
+			source, err := vkid.NewTokenSource(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider = source
+		}
+		s := &MigrationService{tgClient: &MockTGClient{}, vkClient: vk.NewClient(provider, limiter, log), cfg: cfg, log: log,
 			postRepo: repository.NewPostRepository(pool), commentRepo: repository.NewCommentRepository(pool), documentJournal: NewDocumentJournal(key)}
 		s.historicalLinks.setIdle(123, true)
 		s.historicalLinks.setIdle(456, true)
@@ -189,9 +221,14 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		}
 	}
 	operation := ""
+	admin := func(action, reason string, confirmed bool) (string, error) {
+		cmd := HistoricalCaptchaCommand{Action: action, Operation: operation, Reason: reason, Confirm: confirmed, PlatformClear: confirmed}
+		return ManageHistoricalCaptcha(ctx, cfg, s.postRepo, s.commentRepo.(*repository.CommentRepository), nil,
+			s.documentJournal, cmd, nil)
+	}
 	manage := func(action string) (string, error) {
 		return ManageHistoricalCaptcha(ctx, cfg, s.postRepo, s.commentRepo.(*repository.CommentRepository), s.vkClient.(*vk.Client),
-			s.documentJournal, action, operation, func(_ context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
+			s.documentJournal, HistoricalCaptchaCommand{Action: action, Operation: operation, Confirm: action == "renew", PlatformClear: action == "renew"}, func(_ context.Context, challenge vk.DocumentBrowserChallenge) (string, error) {
 				if outcome == "image" {
 					if !strings.HasPrefix(challenge.Image, "https://vk.com/captcha.php") {
 						t.Fatal("missing CAPTCHA image")
@@ -244,7 +281,22 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		operation = "another"
 	case "token":
 		s = newService("differentToken")
-	case "expired":
+	case "other account", "other app", "wrong owner", "legacy", "rotated applied":
+		s = newService("refreshed")
+		text = desired
+		before := reads
+
+		_, err := manage("check")
+
+		if outcome == "rotated applied" {
+			if err != nil || edits != 1 || reads != before+1 {
+				t.Fatal("refreshed credential failed to reconcile an applied edit")
+			}
+		} else if err == nil || reads != before || edits != 1 {
+			t.Fatal("unverified account read or edited the publication")
+		}
+		return
+	case "expired", "renew":
 		j, err := s.documentJournal.lockHistorical()
 		if err != nil {
 			t.Fatal(err)
@@ -261,18 +313,94 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		if _, err := manage("resume-web"); err == nil || edits != 1 {
 			t.Fatal("expired challenge used")
 		}
-		if _, err := manage("retry"); err == nil || edits != 2 {
+		action := "retry"
+		if outcome == "renew" {
+			s = newService("refreshed")
+			if _, err := manage("retry"); err == nil || edits != 1 {
+				t.Fatal("ordinary retry accepted a rotated credential")
+			}
+			if _, err := manage("check"); err == nil || !strings.Contains(err.Error(), "not applied") || edits != 1 {
+				t.Fatal("refreshed read-only check was unsafe")
+			}
+			action = "renew"
+		}
+		if _, err := manage(action); err == nil || edits != 2 {
 			t.Fatal("expired challenge was not renewed")
 		}
 	}
 
 	_, err = manage("resume-web")
 
+	switch outcome {
+	case "text", "attachment", "reply", "unsupported", "token", "hold lost":
+		if err == nil || strings.Contains(err.Error(), "private") || (outcome != "hold lost" && edits != 1) || (outcome == "hold lost" && edits != 2) {
+			t.Fatal("unsafe recovery or leaked secret")
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal("lost blocked state")
+		}
+		reason := map[string]string{"attachment": "attachments", "token": "authorization", "hold lost": "uncertain"}[outcome]
+		if reason == "" {
+			reason = outcome
+		}
+		before := edits
+		if _, err := admin("quarantine", reason, false); err == nil {
+			t.Fatal("missing confirmation accepted")
+		}
+
+		_, err = admin("quarantine", reason, true)
+
+		if err != nil || edits != before {
+			t.Fatalf("quarantine: %v", err)
+		}
+		if _, err := admin("release", "", false); err == nil {
+			t.Fatal("released without platform clearance")
+		}
+		if _, err := manage("resume-web"); err == nil || edits != before {
+			t.Fatal("edited while on hold")
+		}
+		if outcome == "hold lost" {
+			if _, err := manage("check"); err != nil || edits != before {
+				t.Fatal("read-only reconciliation failed on hold")
+			}
+		}
+		if _, err := admin("release", "", true); err != nil {
+			t.Fatal(err)
+		}
+		status, err := manage("status")
+		if err != nil || !strings.Contains(status, "stage=archived") || !strings.Contains(status, "reason="+reason) || strings.Contains(status, "private") {
+			t.Fatalf("archive status: %v %s", err, status)
+		}
+		var preserved bool
+		if err := db.QueryRowContext(ctx, "SELECT state = 'quarantined' AND plan IS NOT NULL FROM historical_link_repairs").Scan(&preserved); err != nil || !preserved {
+			t.Fatal("quarantine lost the original plan or marked it done")
+		}
+		if candidate, err := posts.NextHistoricalLinkCandidate(ctx, pair, false); err != nil || candidate != nil {
+			t.Fatal("quarantined record selected for automatic repair")
+		}
+		if err := posts.StartHistoricalLinkSweep(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if candidate, err := posts.NextHistoricalLinkCandidate(ctx, other, false); err != nil || candidate == nil {
+			t.Fatal("other pair not released")
+		}
+		if _, err := admin("restore", "", true); err != nil {
+			t.Fatal(err)
+		}
+		if outcome == "token" {
+			s = newService("privateToken")
+		}
+		text, photo, parent = desired, 5, 12
+		if _, err := manage("check"); err != nil || edits != before {
+			t.Fatalf("restore replayed edit: %v", err)
+		}
+		return
+	}
 	want := 2
 	switch outcome {
 	case "already":
 		want = 1
-	case "expired":
+	case "expired", "renew":
 		want = 3
 	case "lost", "repeat":
 		if err == nil || edits != 2 {
@@ -290,7 +418,16 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			t.Fatal("unsupported widget accepted")
 		}
 		return
-	case "text", "attachment", "reply", "plan", "pair", "token", "closed", "unsupported", "dry-run", "disabled", "operation":
+	case "plan", "pair", "closed", "dry-run", "disabled", "operation":
+		if outcome == "plan" {
+			if _, adminErr := admin("quarantine", "text", true); adminErr == nil {
+				t.Fatal("quarantine accepted a replaced plan")
+			}
+			current, readErr := os.ReadFile(path)
+			if readErr != nil || string(data) != string(current) {
+				t.Fatal("unverified quarantine modified the journal")
+			}
+		}
 		if err == nil || edits != 1 || strings.Contains(err.Error(), "private") {
 			t.Fatal("unsafe recovery or leaked secret")
 		}
