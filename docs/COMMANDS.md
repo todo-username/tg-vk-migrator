@@ -256,15 +256,107 @@ go run ./cmd/vk_poll_probe
 при отсутствии файла используют `VK_ACCESS_TOKEN`. Для `-live` нужен положительный `-group`. Не удаляйте
 квитанции между попытками. Диагностика может создавать объекты в VK.
 
-- `vk_audio_probe` по умолчанию использует `-stage A -mode doc -target post -state /probe/state`.
-  На этапе A можно указать `-id` для чтения или `-peer` для проверки голосовых.
-  Этап B загружает `-file`, для `-mode voice` нужен `-peer`. Этап C публикует
-  и сверяет результат. Для B и C нужен общий `-case`. Для чтения комментария
-  и публикации с `-target comment` нужен `-post`. См. [примеры всех этапов](VK_AUDIO_PROBE.md).
-- `vk_poll_probe` по умолчанию использует `-mode inspect -state-dir /root/session`.
-  Для чтения нужен `-poll`. Режимы `with-text` и `without-text` создают
-  тестовый опрос и запись с подписью или без неё, не принимают существующий
-  `-poll` и требуют постоянного закрытого каталога квитанций.
+### Диагностика аудио
+
+`vk_audio_probe` проверяет загрузку исходного файла как документа или
+голосового сообщения. Обычный [перенос аудио](../README.md#перенос-медиа)
+по-прежнему создаёт MP4. Утилита не обращается к БД мигратора. По умолчанию
+действуют `-stage A -mode doc -target post -state /probe/state`.
+
+**Этап B сохраняет файл в VK, этап C создаёт пост или комментарий.**
+Используйте тестовое сообщество с правами публикации и комментирования.
+Для голосовых нужен разрешённый тестовый диалог и доступ приложения к
+сообщениям (`messages`). Поддержка `audio_message` на стене не гарантирована.
+
+Пример для Bash, Go и готового образа Compose. Подготовьте
+[каталог конвертации](../README.md#временные-файлы-медиа). Сохраните путь
+к закрытому каталогу до конца проверки. Для отдельной авторизации создайте
+в нём токен VK ID тестового аккаунта. Рабочий refresh token не копируйте.
+
+```bash
+umask 077
+mkdir -p tmp
+PROBE_DIR=$(mktemp -d "$PWD/tmp/vk-audio-probe.XXXXXXXX") || exit 1
+CGO_ENABLED=0 GOOS=linux go build -mod=readonly -o "$PROBE_DIR/vk_audio_probe" ./cmd/vk_audio_probe
+docker compose run --rm --no-deps -v "$PROBE_DIR:/probe" \
+  -e VK_TOKEN_FILE=/probe/vk_token.json migrator ./vk_auth
+docker compose run --rm --no-deps -T -v "$PROBE_DIR:/probe" \
+  -v "$PWD/scripts/vk_audio_fixtures.sh:/fixture.sh:ro" \
+  --entrypoint /bin/sh migrator /fixture.sh /probe/samples
+
+run_audio_probe() {
+  docker compose run --rm --no-deps -T -v "$PROBE_DIR:/probe" \
+    -e VK_ACCESS_TOKEN= -e VK_TOKEN_FILE=/probe/vk_token.json \
+    --entrypoint /probe/vk_audio_probe migrator "$@"
+}
+run_audio_probe
+```
+
+При локальных FFmpeg и ffprobe образцы можно подготовить командой
+`sh scripts/vk_audio_fixtures.sh "$PROBE_DIR/samples"`. При запуске без
+Compose передайте путь к закрытому каталогу через `-state` на обоих этапах B и C.
+
+**A. Доступ и чтение.** Подставьте свои тестовые ID. Без `-id` проверяются
+серверы загрузки. Уберите `-peer`, если голосовые не нужны. Отказ Audio API
+может дать ненулевой код завершения даже при доступности Docs. Выдача адреса
+сервера не подтверждает возможность публикации.
+
+```bash
+VK_TEST_GROUP=123456789
+VK_TEST_PEER=2000000001
+VK_TEST_POST=42
+run_audio_probe -live -stage A -group "$VK_TEST_GROUP" -peer "$VK_TEST_PEER"
+```
+
+**B. Загрузка.** Для каждой загрузки нужен уникальный `-case`. Применяйте
+латинские буквы и цифры, после первого символа допустимы также `-` и `_`.
+Предел имени случая и имени файла без расширения — 64 символа.
+Утилита принимает непустые файлы до 128 МиБ. Для `doc` подходят OGG, MP3,
+M4A, WAV и FLAC, для `voice` используйте OGG/Opus и укажите `-peer`.
+
+```bash
+run_audio_probe -live -stage B -group "$VK_TEST_GROUP" -mode doc \
+  -case doc-short -file /probe/samples/stereo-short.flac
+run_audio_probe -live -stage B -group "$VK_TEST_GROUP" -mode voice \
+  -peer "$VK_TEST_PEER" -case voice-short -file /probe/samples/voice-short.ogg
+```
+
+**C. Публикация и сверка.** Используйте группу и имя успешной загрузки B.
+Пост и комментарий проверяются независимо. Для комментария укажите
+существующий тестовый пост с открытым обсуждением.
+
+```bash
+run_audio_probe -live -stage C -group "$VK_TEST_GROUP" -case doc-short -target post
+run_audio_probe -live -stage C -group "$VK_TEST_GROUP" -case doc-short \
+  -target comment -post "$VK_TEST_POST"
+```
+
+В JSON-отчёте `same_object_and_type=true` подтверждает совпадение типа,
+владельца и ID вложения при повторном чтении. Для сверки без новой публикации
+подставьте выведенные ID вместо 43 и 44.
+
+```bash
+run_audio_probe -live -stage A -group "$VK_TEST_GROUP" -target post -id 43
+run_audio_probe -live -stage A -group "$VK_TEST_GROUP" -target comment -post "$VK_TEST_POST" -id 44
+```
+
+Для каждого шага выполняется одна попытка. Таймаут API — минута,
+передачи файла — три минуты. Для загрузки нужен HTTPS, переходы по редиректам
+отключены. В JSONL смотрите метод, время, код VK и HTTP-статус. Ноль означает,
+что HTTP-ответ не получен. Имя случая входит в текст публикации.
+
+Сохраните выведенные ID даже при ошибке чтения или записи квитанции.
+В `state/<case>/object.json` может находиться ключ доступа. Не публикуйте
+каталог и журналы. При таймауте или `unknown_outcome` сначала проверьте VK.
+Не удаляйте маркеры `.attempt` и не меняйте `-case` для обхода защиты от
+повторной отправки. Тестовые объекты удаляются вручную.
+
+### Диагностика опросов
+
+`vk_poll_probe` по умолчанию использует `-mode inspect -state-dir /root/session`.
+Для чтения нужен `-poll`. Режимы `with-text` и `without-text` создают
+тестовый опрос и запись с подписью или без неё, не принимают существующий
+`-poll` и требуют постоянного закрытого каталога квитанций.
 
 ```bash
 go run ./cmd/vk_poll_probe -live -mode inspect -group 123456789 -poll 301
