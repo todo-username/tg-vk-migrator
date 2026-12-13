@@ -10,6 +10,7 @@ import (
 
 	"github.com/telegram-vk-migrator/internal/app"
 	"github.com/telegram-vk-migrator/internal/config"
+	"github.com/telegram-vk-migrator/internal/service"
 	"github.com/telegram-vk-migrator/pkg/logger"
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
@@ -47,6 +48,7 @@ func runAlbumPhoto(ctx context.Context, log logger.Logger, command string, args 
 		return nil
 	}
 
+	localFile := flags.String("local-file", "", "manually verified local JPEG or PNG of the excluded Telegram photo")
 	preview := flags.Bool("preview-copies", false, "show unavailable photo sources and published copies without restoring")
 	var review vk.AlbumPhotoReview
 	flags.Func("confirm-copies", "confirm the exact album preview", func(value string) error {
@@ -67,6 +69,14 @@ func runAlbumPhoto(ctx context.Context, log logger.Logger, command string, args 
 
 	if *preview && review.Confirmation != "" {
 		return errors.New("choose either --preview-copies or --confirm-copies")
+	}
+
+	if *preview && *localFile != "" {
+		return errors.New("--local-file cannot be used with --preview-copies")
+	}
+
+	if *localFile != "" {
+		ctx = service.WithAlbumPhotoLocalFile(ctx, *localFile)
 	}
 
 	if *preview || review.Confirmation != "" {

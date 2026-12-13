@@ -36,12 +36,12 @@ func AlbumReview(ctx context.Context) *AlbumPhotoReview {
 // При сетевой ошибке или CAPTCHA прерываем сверку.
 func (c *Client) albumSourceMissing(ctx context.Context, ref string) (bool, error) {
 	photos, err := c.api.PhotosGetByID(api.Params{"photos": strings.TrimPrefix(ref, "photo"), "photo_sizes": true}.WithContext(ctx))
-	if errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrNotFound) {
+	if errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrNotFound) || errors.Is(err, api.ErrAccessAlbum) {
 		return true, nil
 	}
 
 	if err != nil {
-		return false, errors.New("cannot check album source photo")
+		return false, fmt.Errorf("cannot check album source photo: %w", err)
 	}
 
 	if len(photos) == 0 {

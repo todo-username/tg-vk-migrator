@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/pkg/telegram"
 	"github.com/telegram-vk-migrator/pkg/vk"
 )
 
@@ -100,10 +102,21 @@ func (s *MigrationService) RestoreAlbumPhoto(ctx context.Context, mapping domain
 			return nil
 		}
 
-		download := s.tgClient.PostMediaDownloader(mapping.TelegramChannelID, []int{target.TelegramMessageID})
-		file, err := s.downloadPostMedia(ctx, target, download)
-		if err != nil {
-			return err
+		var file *telegram.DownloadedFile
+		if path := albumPhotoLocalFile(ctx); path != "" {
+			file, err = readAlbumLocalPhoto(ctx, path, s.cfg.MaxFileSizeBytes())
+			if err != nil {
+				return err
+			}
+
+			s.log.Info("Using manually supplied album photo", "media_id", target.ID,
+				"message_id", target.TelegramMessageID, "sha256", fmt.Sprintf("%x", sha256.Sum256(file.Data)))
+		} else {
+			download := s.tgClient.PostMediaDownloader(mapping.TelegramChannelID, []int{target.TelegramMessageID})
+			file, err = s.downloadPostMedia(ctx, target, download)
+			if err != nil {
+				return err
+			}
 		}
 
 		if file.Type != domain.MediaTypePhoto {
