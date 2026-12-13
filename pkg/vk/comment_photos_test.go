@@ -333,3 +333,51 @@ func TestCommentPhotoSavesProcessedEvidenceBeforeVerification(t *testing.T) {
 		})
 	}
 }
+
+func TestPhotoCopyVerificationWithUploadReceipt(t *testing.T) {
+	const source = "photo7_17"
+	encode := func(red uint8) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 1024, 512))
+		img.SetRGBA(0, 0, color.RGBA{R: red, A: 255})
+		var data bytes.Buffer
+		if err := png.Encode(&data, img); err != nil {
+			t.Fatal(err)
+		}
+
+		return data.Bytes()
+	}
+	original := encode(1)
+	receipt := domain.CommentPhotoReceipt{FullSize: []domain.PhotoFingerprint{photoFingerprint(t.Context(), original, 0, 0)}}
+	for _, tc := range []struct {
+		name  string
+		data  []byte
+		match bool
+	}{
+		{"копия", original, true},
+		{"другое содержимое", encode(2), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithCommentPhotoReceipts(t.Context(), map[string]domain.CommentPhotoReceipt{source: receipt})
+			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/method/wall.getComment" {
+					w.WriteHeader(http.StatusBadRequest)
+
+					return
+				}
+
+				writeJSON(w, `{"response":{"items":[{"id":202,"post_id":201,"owner_id":-9,"from_id":-9,
+					"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":30,"album_id":-8,
+					"sizes":[{"type":"w","width":1024,"height":512,"url":"https://cdn.userapi.com/test"}]}}]}]}}`)
+			})
+			client.httpClient = &http.Client{Transport: photoTestTransport(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(tc.data))}, nil
+			})}
+
+			err := client.VerifyComment(ctx, 9, 201, 202, source)
+
+			if tc.match && err != nil || !tc.match && !errors.Is(err, ErrCommentPhotoUnverified) {
+				t.Fatalf("match=%t error=%v", tc.match, err)
+			}
+		})
+	}
+}
