@@ -129,7 +129,7 @@ func TestCommentSyncDefersDiscoveryAndResumesFullSweep(t *testing.T) {
 	}
 	batchCount := len(checks)
 	runSync()
-	if batchCount != 41 || len(checks[0]) == 0 || checks[0][0] != 1021 || len(checks) != batchCount || len(retriedPosts) != 1 {
+	if batchCount != (1019+commentCheckBatchSize-1)/commentCheckBatchSize || len(checks[0]) == 0 || checks[0][0] != 1021 || len(checks) != batchCount || len(retriedPosts) != 1 {
 		t.Fatalf("full sweep: batches=%d after extra pass=%d retries=%d", batchCount, len(checks), len(retriedPosts))
 	}
 	var visited []int
@@ -209,10 +209,11 @@ func TestCommentSyncResumesAfterBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var read []int
+	var read, metadata []int
 	s := &MigrationService{postRepo: repository.NewPostRepository(db), commentRepo: repository.NewCommentRepository(db), log: nopLogger{},
 		tgClient: &MockTGClient{
 			GetCommentThreadsFunc: func(_ context.Context, _ int64, ids []int) (map[int]telegram.CommentThread, error) {
+				metadata = append(metadata, ids...)
 				threads := make(map[int]telegram.CommentThread)
 				for _, id := range ids {
 					threads[id] = telegram.CommentThread{MessageID: id}
@@ -230,7 +231,7 @@ func TestCommentSyncResumesAfterBudget(t *testing.T) {
 	first := slices.Clone(read)
 	nextErr := s.SyncComments(ctx, mapping)
 
-	if firstErr != nil || nextErr != nil || !slices.Equal(first, []int{3, 2}) || !slices.Equal(read, []int{3, 2, 1}) {
+	if firstErr != nil || nextErr != nil || !slices.Equal(first, []int{3, 2}) || !slices.Equal(read, []int{3, 2, 1}) || !slices.Equal(metadata, []int{3, 2, 1}) {
 		t.Fatalf("first pass=%v (%v), both passes=%v (%v)", first, firstErr, read, nextErr)
 	}
 }

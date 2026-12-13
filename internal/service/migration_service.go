@@ -24,7 +24,7 @@ import (
 const (
 	vkMaxAttachments           = 10
 	vkMaxAttachmentsPerComment = 2
-	commentCheckBatchSize      = 25
+	commentCheckBatchSize      = 100
 	commentCheckBudget         = 30 * time.Second
 )
 
@@ -127,18 +127,24 @@ type mediaRepository interface {
 	MarkUploaded(context.Context, int64, string, string) error
 }
 
+type commentThreadSnapshot struct {
+	thread telegram.CommentThread
+	until  time.Time
+}
+
 type MigrationService struct {
-	documentJournal *DocumentJournal
-	historicalLinks historicalLinkGate
-	tgClient        TelegramDownloader
-	vkClient        VKClient
-	postRepo        *repository.PostRepository
-	mediaRepo       mediaRepository
-	commentRepo     commentRepository
-	storyRepo       storyRepository
-	avatarRepo      avatarRepository
-	cfg             *config.Config
-	log             logger.Logger
+	commentThreadSnapshots sync.Map
+	documentJournal        *DocumentJournal
+	historicalLinks        historicalLinkGate
+	tgClient               TelegramDownloader
+	vkClient               VKClient
+	postRepo               *repository.PostRepository
+	mediaRepo              mediaRepository
+	commentRepo            commentRepository
+	storyRepo              storyRepository
+	avatarRepo             avatarRepository
+	cfg                    *config.Config
+	log                    logger.Logger
 }
 
 type TelegramDownloader interface {
@@ -483,6 +489,16 @@ func (s *MigrationService) syncComments(ctx context.Context, mapping domain.Chan
 
 	postMessageIDs := make([][]int, len(posts))
 	var allMessageIDs []int
+	cached := make(map[int64]commentThreadSnapshot)
+	if previous, ok := s.commentThreadSnapshots.LoadAndDelete(mapping); ok {
+		cached = previous.(map[int64]commentThreadSnapshot)
+	}
+	snapshots := make(map[int64]commentThreadSnapshot)
+	defer func() {
+		if len(snapshots) > 0 {
+			s.commentThreadSnapshots.Store(mapping, snapshots)
+		}
+	}()
 	var result error
 	for i, post := range posts {
 		ids, err := s.commentMessageIDs(ctx, &post.Post)
@@ -491,12 +507,27 @@ func (s *MigrationService) syncComments(ctx context.Context, mapping domain.Chan
 			continue
 		}
 		postMessageIDs[i] = ids
-		allMessageIDs = append(allMessageIDs, ids...)
+		if snapshot, ok := cached[post.ID]; ok && time.Now().Before(snapshot.until) {
+			snapshots[post.ID] = snapshot
+		} else {
+			allMessageIDs = append(allMessageIDs, ids...)
+		}
 	}
 
-	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, true), channelID, allMessageIDs)
-	if err != nil {
-		return errors.Join(result, err)
+	var threads map[int]telegram.CommentThread
+	if len(allMessageIDs) != 0 {
+		threads, err = s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, true), channelID, allMessageIDs)
+		if err != nil {
+			return errors.Join(result, err)
+		}
+	}
+
+	// Сохраняем метаданные отложенных постов до следующего прохода без повторного RPC.
+	until := time.Now().Add(time.Minute)
+	for i, ids := range postMessageIDs {
+		if _, ok := snapshots[posts[i].ID]; !ok && len(ids) != 0 {
+			snapshots[posts[i].ID] = commentThreadSnapshot{firstCommentThread(ids, threads), until}
+		}
 	}
 
 	processed := 0
@@ -515,7 +546,9 @@ func (s *MigrationService) syncComments(ctx context.Context, mapping domain.Chan
 		}
 
 		processed++
-		err := s.syncPostComments(ctx, &posts[i], ids, firstCommentThread(ids, threads))
+		snapshot := snapshots[posts[i].ID]
+		delete(snapshots, posts[i].ID)
+		err := s.syncPostComments(ctx, &posts[i], ids, snapshot.thread)
 		result = errors.Join(result, err)
 		if errors.Is(err, vk.ErrCaptchaRequired) {
 			break

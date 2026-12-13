@@ -172,3 +172,29 @@ func TestTelegramRepliesFloodWaitSurvivesOtherRPCSuccesses(t *testing.T) {
 		}
 	})
 }
+
+func TestBackgroundGetMessagesKeepsFloodIntervalBetweenBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limiter := ratelimiter.New(5)
+		defer limiter.Stop()
+		var calls []time.Time
+		rpc := telegramRateLimit(limiter, &floodTestLogger{}).Handle(telegramclient.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+			calls = append(calls, time.Now())
+			if len(calls) == 1 {
+				return tgerr.New(420, "FLOOD_WAIT_25")
+			}
+			return nil
+		}))
+
+		for range 2 {
+			ctx := WithCommentThreadSource(t.Context(), true)
+			if err := rpc(ctx, &tg.ChannelsGetMessagesRequest{}, &tg.MessagesMessagesBox{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if len(calls) != 3 || calls[1].Sub(calls[0]) < 25*time.Second || calls[2].Sub(calls[1]) < 25*time.Second {
+			t.Fatalf("unexpected background request times: %v", calls)
+		}
+	})
+}

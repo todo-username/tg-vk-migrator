@@ -309,6 +309,33 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 		messageStats := make(map[messageRequestSource]messageRequestStats)
 		multiplier, recentWaits, successes := 1, 0, 0
 		var repliesLimited bool
+		var backgroundInterval time.Duration
+		var nextBackground time.Time
+		backgroundRPC := make(chan struct{}, 1)
+		waitBackground := func(ctx context.Context) error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+
+				mu.Lock()
+				delay := time.Until(nextBackground)
+				mu.Unlock()
+				if delay <= 0 {
+
+					return nil
+				}
+
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+
+					return ctx.Err()
+				}
+			}
+		}
 		const recoverySuccesses = 32
 		const repliesRecoverySuccesses = 64
 
@@ -328,7 +355,22 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 				}
 			}
 
+			if source == backgroundCommentSource {
+				select {
+				case backgroundRPC <- struct{}{}:
+					defer func() { <-backgroundRPC }()
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
 			for attempt := 0; ; attempt++ {
+				if source == backgroundCommentSource {
+					if err := waitBackground(ctx); err != nil {
+						return err
+					}
+				}
+
 				if err := limiter.Wait(ctx); err != nil {
 					return err
 				}
@@ -358,6 +400,15 @@ func telegramRateLimit(limiter *ratelimiter.RateLimiter, log logger.Logger) tele
 
 				mu.Lock()
 				current = stats[method]
+				if source == backgroundCommentSource {
+					// Интервал действует и после ожидания в общем ограничителе.
+					if limited {
+						backgroundInterval = max(backgroundInterval, delay)
+					}
+
+					nextBackground = time.Now().Add(backgroundInterval)
+				}
+
 				if limited {
 					current.floodWaits++
 					current.waitTotal += delay
