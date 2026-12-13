@@ -72,16 +72,25 @@ func (r *CommentRepository) Create(ctx context.Context, comment *domain.Comment)
 	}
 
 	_, err := r.db.ExecContext(ctx, `
-		WITH stored AS (
+		WITH discussion AS (
+			SELECT EXISTS (SELECT 1 FROM posts WHERE id = $1 AND comment_mode = 'discussion') AS enabled
+		), stored AS (
 			INSERT INTO comments (
 				post_id, telegram_message_id, text, created_at, status, telegram_media_thread_id,
 				telegram_reply_to_id, telegram_album_ids, telegram_header, telegram_audio_only, telegram_reply_context, telegram_sender_channel_id
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
 			ON CONFLICT (post_id, telegram_message_id) DO UPDATE
-			SET text = EXCLUDED.text, telegram_header = EXCLUDED.telegram_header, telegram_media_thread_id = EXCLUDED.telegram_media_thread_id,
-			    telegram_reply_to_id = EXCLUDED.telegram_reply_to_id,
+			SET text = EXCLUDED.text, telegram_media_thread_id = EXCLUDED.telegram_media_thread_id,
+			    (telegram_reply_to_id, telegram_header, telegram_reply_context) = (
+			        SELECT CASE WHEN keep_reply THEN comments.telegram_reply_to_id ELSE EXCLUDED.telegram_reply_to_id END,
+			               CASE WHEN keep_reply THEN comments.telegram_header ELSE EXCLUDED.telegram_header END,
+			               CASE WHEN keep_reply THEN comments.telegram_reply_context ELSE EXCLUDED.telegram_reply_context END
+			        FROM (
+			            SELECT enabled AND comments.telegram_reply_to_id > 0 AND EXCLUDED.telegram_reply_to_id = 0 AS keep_reply
+			            FROM discussion
+			        ) AS saved
+			    ),
 			    telegram_audio_only = EXCLUDED.telegram_audio_only,
-			    telegram_reply_context = EXCLUDED.telegram_reply_context,
 			    telegram_sender_channel_id = EXCLUDED.telegram_sender_channel_id,
 			    vk_attachment = CASE WHEN comments.telegram_album_ids <> EXCLUDED.telegram_album_ids
 			                        THEN '' ELSE comments.vk_attachment END,

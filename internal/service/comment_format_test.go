@@ -95,10 +95,14 @@ func migrateFormattedCommentsInMode(t *testing.T, mode domain.CommentMode, repli
 		},
 	}
 	svc := &MigrationService{commentRepo: repo, vkClient: client, tgClient: &MockTGClient{}, log: nopLogger{}, cfg: &config.Config{}}
-	if err := svc.storeCommentAlbums(t.Context(), 14, 109, replies, nil, false); err != nil {
+	post := &domain.Post{ID: 14, TelegramChannelID: 123, VKGroupID: 9, CommentMode: mode}
+	svc.tgClient = &MockTGClient{LinkedDiscussionIDFunc: func(context.Context, int64) (int64, error) {
+		return 21, nil
+	}}
+	if err := svc.storeCommentReplies(t.Context(), post, []int{109}, 109, replies, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.migrateComments(t.Context(), &domain.Post{ID: 14, TelegramChannelID: 123, VKGroupID: 9, CommentMode: mode}, 409, false, false); err != nil {
+	if err := svc.migrateComments(t.Context(), post, 409, false, false); err != nil {
 		t.Fatal(err)
 	}
 	return calls
@@ -236,10 +240,20 @@ func TestVideoAlbumReplyKeepsNinePartsWithoutSyntheticText(t *testing.T) {
 }
 
 func TestDiscussionCommentModeRepliesOnlyOnFirstPart(t *testing.T) {
-	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Text: "родитель"}}}
-	replies = append(replies, commentWithVideos(11, 5, 10, 100, telegram.CommentAuthor{}, "ответ")...)
+	replies := commentWithVideos(10, 2, 0, 50, telegram.CommentAuthor{}, "родитель")
+	replies = append(replies, telegram.Comment{
+		Message: telegram.Message{MessageID: 12, Text: "личный текст"}, ReplyToID: 11,
+		Author: telegram.CommentAuthor{Name: "Личный автор", Username: "private"},
+	})
+	replies = append(replies, commentWithVideos(13, 5, 12, 100, telegram.CommentAuthor{}, "ответ @private")...)
 	for i := range replies {
-		replies[i].SenderChannelID = 21
+		replies[i].DiscussionID = 21
+		switch {
+		case replies[i].MessageID < 12:
+			replies[i].SenderChannelID = 21
+		case replies[i].MessageID > 12:
+			replies[i].SenderChannelID = 123
+		}
 	}
 
 	got := migrateFormattedCommentsInMode(t, domain.CommentModeDiscussion, replies)
@@ -247,8 +261,14 @@ func TestDiscussionCommentModeRepliesOnlyOnFirstPart(t *testing.T) {
 	var parents []int64
 	for _, part := range got {
 		parents = append(parents, part.reply)
+		if strings.Contains(part.text, "Личный автор") || strings.Contains(part.text, "личный текст") {
+			t.Fatalf("раскрыты данные исключённого родителя: %+v", part)
+		}
 	}
 	if !slices.Equal(parents, []int64{0, 501, 0, 0}) {
 		t.Fatalf("связи ответа по частям: %v", parents)
+	}
+	if !strings.Contains(got[1].text, "ответ @private") {
+		t.Fatalf("изменён текст допущенного ответа: %+v", got[1])
 	}
 }

@@ -252,3 +252,54 @@ func TestDiscussionCommentModePinsAttachmentSenderAndPeer(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscussionCommentModeChecksSourceChannelAttachmentInLinkedChat(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chat   int64
+		sender int64
+		want   bool
+	}{
+		{"исходный канал в привязанной группе", 20, auditChannelID, true},
+		{"тот же автор в другой группе", 30, auditChannelID, false},
+		{"тот же автор в исходном канале", auditChannelID, auditChannelID, false},
+		{"сторонний канал в привязанной группе", 20, 30, false},
+		{"другой разрешённый автор", 20, 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := &tg.Message{ID: 42, PeerID: &tg.PeerChannel{ChannelID: tc.chat}}
+			message.SetFromID(&tg.PeerChannel{ChannelID: tc.sender})
+			message.SetMedia(&tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 1}})
+			client := auditClient(t, nil)
+			client.setState(tg.NewClient(telegramclient.InvokeFunc(func(_ context.Context, req bin.Encoder, dst bin.Decoder) error {
+				switch req := req.(type) {
+				case *tg.ChannelsGetFullChannelRequest:
+					full := &tg.ChannelFull{ID: auditChannelID}
+					full.SetLinkedChatID(20)
+					*dst.(*tg.MessagesChatFull) = tg.MessagesChatFull{
+						FullChat: full, Chats: []tg.ChatClass{&tg.Channel{ID: auditChannelID, Broadcast: true}},
+					}
+				case *tg.MessagesGetRepliesRequest:
+					if req.MsgID != 10 {
+						t.Fatalf("запрошена другая ветка: %d", req.MsgID)
+					}
+					dst.(*tg.MessagesMessagesBox).Messages = &tg.MessagesMessages{Messages: []tg.MessageClass{message}}
+				default:
+					t.Fatalf("неожиданный запрос %T", req)
+				}
+				return nil
+			})), nil)
+			ctx := WithCommentSenderChannel(t.Context(), auditChannelID)
+			visited := false
+
+			err := client.VisitCommentAttachments(ctx, auditChannelID, 10, 42, 1, 0, func(func() (*DownloadedFile, error)) error {
+				visited = true
+				return nil
+			})
+
+			if visited != tc.want || (err == nil) != tc.want {
+				t.Fatalf("допуск %t, посещение вложения %t, ошибка %v", tc.want, visited, err)
+			}
+		})
+	}
+}

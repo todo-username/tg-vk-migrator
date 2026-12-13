@@ -34,6 +34,7 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 	}
 	comments := make(map[int64][]published)
 	late := false
+	bridgeAvailable := true
 	rejected := false
 	tg := &MockTGClient{
 		LinkedDiscussionIDFunc: func(_ context.Context, channelID int64) (int64, error) {
@@ -61,6 +62,17 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 				{Message: message(2, "сторонний"), DiscussionID: 456, SenderChannelID: 789},
 				{Message: message(3, "группа @private"), DiscussionID: 456, SenderChannelID: 456, ReplyToID: id*100 + 1},
 				{Message: message(4, "ответ группы"), DiscussionID: 456, SenderChannelID: 456, ReplyToID: id*100 + 3},
+			}
+			if id == 3 {
+				replies[3].MessageID = id*100 + 7
+				replies[3].SenderChannelID = 123
+				replies[3].ReplyToID = id*100 + 6
+				if bridgeAvailable {
+					replies = append(replies, telegram.Comment{
+						Message: message(6, "скрытый промежуточный текст"), DiscussionID: 456, ReplyToID: id*100 + 3,
+						Author: telegram.CommentAuthor{Name: "Скрытый автор"},
+					})
+				}
 			}
 			if late {
 				replies = append(replies, telegram.Comment{Message: message(5, "поздний"), DiscussionID: 456, SenderChannelID: 456})
@@ -134,6 +146,10 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		bridgeAvailable = false
+		if err := svc.storeComments(ctx, post, []int{i + 1}, i+1); err != nil {
+			t.Fatal(err)
+		}
 		if err := svc.migratePost(ctx, post); err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +189,7 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 		t.Fatalf("сохранено discussion=%d, none без отметок=%d, ошибка %v", savedDiscussion, uncheckedNone, err)
 	}
 
-	if c[0].text != "группа @private" || c[0].parent != 0 || c[1].parent != c[0].id || c[2].text != "поздний" {
+	if c[0].text != "группа @private" || c[0].parent != 0 || c[1].parent != c[0].id || strings.Contains(c[1].text, "Скрытый") || c[2].text != "поздний" {
 		t.Fatalf("ответы в смешанной ветке: %v", c)
 	}
 }

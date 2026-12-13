@@ -1304,6 +1304,15 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 		return nil, err
 	}
 
+	expected, checkSender := ctx.Value(commentSenderChannelKey{}).(int64)
+	discussion := expected
+	if checkSender && expected == ch.ChannelID {
+		discussion, err = c.LinkedDiscussionID(ctx, ch.ChannelID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	replies, err := c.getReplies(ctx, inputPeer(ch), threadID, commentID+1, 1)
 	if err != nil {
 		return nil, err
@@ -1311,9 +1320,9 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 
 	for _, reply := range rawMessages(replies) {
 		if msg, ok := reply.(*tg.Message); ok && msg.ID == commentID {
-			if expected, ok := ctx.Value(commentSenderChannelKey{}).(int64); ok {
+			if checkSender {
 				peer, peerOK := msg.PeerID.(*tg.PeerChannel)
-				if expected <= 0 || !peerOK || peer == nil || RawChannelID(peer.ChannelID) != expected || commentSenderChannelID(msg) != expected {
+				if expected <= 0 || !peerOK || peer == nil || discussion <= 0 || RawChannelID(peer.ChannelID) != discussion || commentSenderChannelID(msg) != expected {
 					return nil, fmt.Errorf("comment %d of message %d no longer matches the verified sender", commentID, threadID)
 				}
 			}
