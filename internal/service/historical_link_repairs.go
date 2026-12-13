@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -453,13 +454,31 @@ func (s *MigrationService) planHistoricalLinkRepair(ctx context.Context, mapping
 
 // repeatedLeadingHeader защищает дословную цитату подписи в начале пользовательского текста.
 func repeatedLeadingHeader(lines []string, header string) int {
+	header = normalizeHistoricalHeader(header)
 	for i, line := range lines {
-		if line != header {
+		if normalizeHistoricalHeader(line) != header {
 			return i
 		}
 	}
 
 	return len(lines)
+}
+
+var historicalVKHeaderMention = regexp.MustCompile(` \(\[(id|club|public)[0-9]+\|(@[A-Za-z0-9_]+)\]\)$`)
+
+// normalizeHistoricalHeader учитывает разметку упоминаний VK только при сравнении подписей.
+func normalizeHistoricalHeader(header string) string {
+	if strings.ContainsAny(header, "\r\n") || strings.Count(header, " → ") > 1 {
+		return header
+	}
+
+	author, target, reply := strings.Cut(header, " → ")
+	author = historicalVKHeaderMention.ReplaceAllString(author, " (${2})")
+	if reply {
+		return author + " → " + historicalVKHeaderMention.ReplaceAllString(target, " (${2})")
+	}
+
+	return author
 }
 
 func historicalLinkInSource(line, url string, originals map[string]bool,
