@@ -180,3 +180,40 @@ func TestHistoricalCaptchaOfflineWithoutVKToken(t *testing.T) {
 		t.Fatal("only offline journal administration may load without VK credentials")
 	}
 }
+
+func TestLoadCommentMode(t *testing.T) {
+	isolateLoadEnvironment(t)
+	for _, tc := range []struct {
+		name, value, want string
+	}{
+		{"absent", "", "none"},
+		{"empty", "", "none"},
+		{"none", "none", "none"},
+		{"discussion", "discussion", "discussion"},
+		{"all", "all", "all"},
+		{"invalid", "users", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TG_COMMENT_MODE", tc.value)
+			if tc.name == "absent" {
+				if err := os.Unsetenv("TG_COMMENT_MODE"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cfg, err := Load()
+
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "TG_COMMENT_MODE") {
+					t.Fatalf("ожидалась ошибка режима, получено %v", err)
+				}
+
+				return
+			}
+
+			if err != nil || string(cfg.CommentMode) != tc.want {
+				t.Fatalf("конфигурация %v, ошибка %v, ожидался режим %s", cfg, err, tc.want)
+			}
+		})
+	}
+}

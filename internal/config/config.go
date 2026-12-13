@@ -8,9 +8,11 @@ import (
 	"strconv"
 
 	"github.com/joho/godotenv"
+	"github.com/telegram-vk-migrator/internal/domain"
 )
 
 type Config struct {
+	CommentMode         domain.CommentMode
 	TelegramSessionFile string
 	TelegramAPIID       int
 	TelegramAPIHash     string
@@ -59,7 +61,13 @@ func load(requireVK bool) (*Config, error) {
 	autoWallCleanup, _ := strconv.ParseBool(os.Getenv("VK_AUTO_WALL_CLEANUP"))
 	historicalLinkMode := os.Getenv("VK_REPAIR_HISTORICAL_LINKS")
 	repairHistoricalLinks, _ := strconv.ParseBool(historicalLinkMode)
+	commentMode := domain.CommentMode(getEnvOrDefault("TG_COMMENT_MODE", string(domain.CommentModeNone)))
+	if !commentMode.Valid() {
+		return nil, fmt.Errorf("TG_COMMENT_MODE: invalid value %q (expected none, discussion or all)", commentMode)
+	}
+
 	cfg := &Config{
+		CommentMode:         commentMode,
 		TelegramSessionFile: os.Getenv("TELEGRAM_SESSION_FILE"),
 		TelegramAPIID:       getEnvAsInt("TELEGRAM_API_ID", 0),
 		TelegramAPIHash:     os.Getenv("TELEGRAM_API_HASH"),

@@ -182,6 +182,10 @@ func reserveVKOperation(ctx context.Context, begin, release func(context.Context
 
 // savedCommentPhoto восстанавливает байты по сохранённому слоту только для сверки, без новой загрузки в VK.
 func (s *MigrationService) savedCommentPhoto(ctx context.Context, repo commentRepository, post *domain.Post, comment *domain.Comment, attachment string) ([]byte, error) {
+	if post.CommentMode == domain.CommentModeDiscussion {
+		ctx = telegram.WithCommentSenderChannel(ctx, comment.TelegramSenderChannelID)
+	}
+
 	ids := comment.TelegramAlbumIDs
 	if len(ids) == 0 {
 		ids = []int{comment.TelegramMessageID}

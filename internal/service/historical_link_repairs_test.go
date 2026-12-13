@@ -99,6 +99,9 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		TelegramFileType: domain.MediaTypePhoto, Status: domain.StatusCompleted}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `UPDATE posts SET comment_mode = 'none' WHERE id = $1`, post.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := posts.MarkCompleted(ctx, post.ID, 201); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +147,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 	tg := &MockTGClient{ChannelHasUsernameFunc: func(id int64, username string) bool {
 		return id == aliasChannel && username == "fixture_channel1"
 	}}
-	cfg := &config.Config{ChannelMappings: map[int64]int64{123: 9, 456: 10}, VKRepairHistoricalLinks: true, VKRepairHistoricalLinksDryRun: true}
+	cfg := &config.Config{CommentMode: domain.CommentModeNone, ChannelMappings: map[int64]int64{123: 9, 456: 10}, VKRepairHistoricalLinks: true, VKRepairHistoricalLinksDryRun: true}
 	journal := NewDocumentJournal(t.TempDir() + "/key")
 	newService := func() *MigrationService {
 		pool := openDB()
@@ -205,6 +208,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		WHERE telegram_channel_id = 123 AND vk_group_id = 9 AND vk_comment_id > 0 AND state = 'previewed'`); err != nil {
 		t.Fatal(err)
 	}
+	cfg.CommentMode = domain.CommentModeDiscussion
 	cfg.VKRepairHistoricalLinksDryRun = false
 	client.unavailable = true
 	if err := run(svc); err == nil || client.edits != 0 {
@@ -227,6 +231,7 @@ func TestHistoricalLinkRepairResumesAfterLostResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliasChannel = 456
+	cfg.CommentMode = domain.CommentModeAll
 	restarted := newService()
 	for range 5 {
 		if err := run(restarted); err != nil {

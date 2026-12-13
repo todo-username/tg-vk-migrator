@@ -290,7 +290,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	newService := func(db *sql.DB) *MigrationService {
 		return &MigrationService{tgClient: tg, vkClient: vkClient, postRepo: repository.NewPostRepository(db),
 			mediaRepo: repository.NewMediaRepository(db), commentRepo: repository.NewCommentRepository(db),
-			cfg: &config.Config{BatchSize: 20, RetryMaxAttempts: 3}, log: nopLogger{}}
+			cfg: &config.Config{CommentMode: domain.CommentModeAll, BatchSize: 20, RetryMaxAttempts: 3}, log: nopLogger{}}
 	}
 
 	for _, wantErr := range []error{lookupErr, repliesErr} {

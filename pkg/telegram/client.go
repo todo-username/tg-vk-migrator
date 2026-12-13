@@ -663,10 +663,12 @@ type CommentAuthor struct {
 
 type Comment struct {
 	Message
-	Author       CommentAuthor
-	ReplyToID    int
-	DiscussionID int64
-	ChannelTitle string
+	Author                 CommentAuthor
+	ReplyToID              int
+	DiscussionID           int64
+	SenderChannelID        int64
+	ForwardedChannelPostID int
+	ChannelTitle           string
 }
 
 // GetComments читает ветку поста вместе с профилями авторов из ответа Telegram.
@@ -840,7 +842,12 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 		}
 	}
 
+	reply.ForwardedChannelPostID = forwardedChannelPost(m, channelID)
 	from, hasSender := m.GetFromID()
+	if sender, ok := from.(*tg.PeerChannel); hasSender && ok {
+		reply.SenderChannelID = RawChannelID(sender.ChannelID)
+	}
+
 	if !hasSender && discussion != nil && discussion.ChannelID != channelID {
 		// Telegram может опустить from_id, когда сообщение отправлено от имени группы обсуждения.
 		return reply, true
@@ -1272,6 +1279,13 @@ func (c *Client) VisitCommentAttachments(ctx context.Context, channelID int64, t
 	return nil
 }
 
+type commentSenderChannelKey struct{}
+
+// WithCommentSenderChannel сохраняет проверку отправителя при чтении вложения и обновлении file_reference.
+func WithCommentSenderChannel(ctx context.Context, channelID int64) context.Context {
+	return context.WithValue(ctx, commentSenderChannelKey{}, channelID)
+}
+
 func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadID, commentID int) (*tg.Message, error) {
 	ch, err := c.ResolveChannel(ctx, channelID)
 	if err != nil {
@@ -1285,6 +1299,15 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 
 	for _, reply := range rawMessages(replies) {
 		if msg, ok := reply.(*tg.Message); ok && msg.ID == commentID {
+			if expected, ok := ctx.Value(commentSenderChannelKey{}).(int64); ok {
+				from, _ := msg.GetFromID()
+				sender, senderOK := from.(*tg.PeerChannel)
+				peer, peerOK := msg.PeerID.(*tg.PeerChannel)
+				if !senderOK || !peerOK || RawChannelID(sender.ChannelID) != expected || RawChannelID(peer.ChannelID) != expected {
+					return nil, fmt.Errorf("comment %d of message %d no longer matches the verified sender", commentID, threadID)
+				}
+			}
+
 			return msg, nil
 		}
 	}

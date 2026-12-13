@@ -12,7 +12,20 @@ type TelegramMessageRef struct {
 	MessageID int   `json:"message_id"`
 }
 
+type CommentMode string
+
+const (
+	CommentModeNone       CommentMode = "none"
+	CommentModeDiscussion CommentMode = "discussion"
+	CommentModeAll        CommentMode = "all"
+)
+
+func (m CommentMode) Valid() bool {
+	return m == CommentModeNone || m == CommentModeDiscussion || m == CommentModeAll
+}
+
 type Post struct {
+	CommentMode       CommentMode
 	ID                int64
 	TelegramChannelID int64
 	TelegramMessageID int   // ID первого сообщения (для альбома — минимальный ID в группе)
@@ -73,6 +86,9 @@ type Comment struct {
 	ErrorMessage          string
 	RetryCount            int
 	RetryAfter            *time.Time
+
+	// Положительный ID сохраняется только для отправителя типа PeerChannel.
+	TelegramSenderChannelID int64
 }
 
 type Poll struct {

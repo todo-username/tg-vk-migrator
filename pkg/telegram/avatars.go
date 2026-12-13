@@ -75,6 +75,27 @@ func (c *Client) fullChannel(ctx context.Context, input *tg.InputChannel) (*tg.C
 	return info, current, nil
 }
 
+// LinkedDiscussionID возвращает идентификатор группы из полной информации исходного канала.
+func (c *Client) LinkedDiscussionID(ctx context.Context, channelID int64) (int64, error) {
+	input, err := c.ResolveChannel(ctx, channelID)
+	if err != nil {
+		return 0, err
+	}
+
+	full, chat, err := c.fullChannel(ctx, input)
+	if err != nil {
+		return 0, err
+	}
+
+	linked, ok := full.GetLinkedChatID()
+	linked = RawChannelID(linked)
+	if !chat.Broadcast || !ok || linked == input.ChannelID {
+		return 0, nil
+	}
+
+	return linked, nil
+}
+
 // ChatAvatar принимает знаковые ID чатов Telegram. У супергрупп префикс -100.
 func (c *Client) ChatAvatar(ctx context.Context, chatID int64) (*Avatar, error) {
 	if chatID <= -1_000_000_000_000 {

@@ -37,16 +37,13 @@ type roundPostSQL struct {
 	pending     bool
 	cancelError error
 	completed   bool
+	commentMode string
 }
 
 func (*roundPostSQL) Close() error { return nil }
 
 func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	switch {
-	case strings.Contains(query, "SET status = 'processing'"):
-		if c.pending {
-			return driver.RowsAffected(0), nil
-		}
 	case strings.Contains(query, "SET status = 'failed'"):
 	case strings.Contains(query, "SET vk_publication_pending = FALSE"):
 		if c.cancelError != nil {
@@ -65,6 +62,17 @@ func (c *roundPostSQL) ExecContext(_ context.Context, query string, args []drive
 }
 
 func (c *roundPostSQL) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "RETURNING comment_mode") {
+		if c.pending {
+			return &roundPostRow{}, nil
+		}
+		if c.commentMode == "" {
+			c.commentMode = args[1].Value.(string)
+		}
+
+		return &roundPostRow{value: c.commentMode}, nil
+	}
+
 	if strings.Contains(query, "SET vk_publication_pending = TRUE") {
 		if c.vkPostID != 0 || c.pending {
 			c.t.Fatal("already published or pending post reserved a second time")
@@ -171,7 +179,7 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 	}
 	newService := func() *MigrationService {
 		return &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
-			commentRepo: repo, cfg: &config.Config{}, log: log}
+			commentRepo: repo, cfg: &config.Config{CommentMode: domain.CommentModeAll}, log: log}
 	}
 	post := domain.Post{ID: 7, TelegramMessageID: 22, VKGroupID: 9, MediaCount: 1}
 	first := post

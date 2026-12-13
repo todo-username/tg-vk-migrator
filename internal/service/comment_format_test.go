@@ -32,6 +32,12 @@ func commentWithVideos(first, count, parent int, group int64, author telegram.Co
 
 func migrateFormattedComments(t *testing.T, replies []telegram.Comment) []commentCall {
 	t.Helper()
+
+	return migrateFormattedCommentsInMode(t, domain.CommentModeAll, replies)
+}
+
+func migrateFormattedCommentsInMode(t *testing.T, mode domain.CommentMode, replies []telegram.Comment) []commentCall {
+	t.Helper()
 	var rows []*domain.Comment
 	var calls []commentCall
 	all := func(context.Context, int64) ([]*domain.Comment, error) { return rows, nil }
@@ -92,7 +98,7 @@ func migrateFormattedComments(t *testing.T, replies []telegram.Comment) []commen
 	if err := svc.storeCommentAlbums(t.Context(), 14, 109, replies, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.migrateComments(t.Context(), &domain.Post{ID: 14, TelegramChannelID: 123, VKGroupID: 9}, 409, false, false); err != nil {
+	if err := svc.migrateComments(t.Context(), &domain.Post{ID: 14, TelegramChannelID: 123, VKGroupID: 9, CommentMode: mode}, 409, false, false); err != nil {
 		t.Fatal(err)
 	}
 	return calls
@@ -226,5 +232,23 @@ func TestVideoAlbumReplyKeepsNinePartsWithoutSyntheticText(t *testing.T) {
 		if call.media != wantMedia[i] || call.reply != wantReply[i] || call.text != wantText[i] {
 			t.Errorf("часть %d: %+v", i+1, call)
 		}
+	}
+}
+
+func TestDiscussionCommentModeRepliesOnlyOnFirstPart(t *testing.T) {
+	replies := []telegram.Comment{{Message: telegram.Message{MessageID: 10, Text: "родитель"}}}
+	replies = append(replies, commentWithVideos(11, 5, 10, 100, telegram.CommentAuthor{}, "ответ")...)
+	for i := range replies {
+		replies[i].SenderChannelID = 21
+	}
+
+	got := migrateFormattedCommentsInMode(t, domain.CommentModeDiscussion, replies)
+
+	var parents []int64
+	for _, part := range got {
+		parents = append(parents, part.reply)
+	}
+	if !slices.Equal(parents, []int64{0, 501, 0, 0}) {
+		t.Fatalf("связи ответа по частям: %v", parents)
 	}
 }

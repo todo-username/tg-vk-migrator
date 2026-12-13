@@ -24,7 +24,7 @@ const postColumns = `
 	id, telegram_channel_id, telegram_message_id, grouped_id, vk_group_id, carousel,
 	COALESCE(vk_post_id, 0), COALESCE(text, ''), COALESCE(media_type, ''),
 	COALESCE(media_count, 0), COALESCE(has_poll, FALSE), COALESCE(poll_data, ''), vk_poll_attachment,
-	created_at, status, COALESCE(error_message, ''), COALESCE(retry_count, 0), retry_after, telegram_reply_targets, telegram_preview_url
+	created_at, status, COALESCE(error_message, ''), COALESCE(retry_count, 0), retry_after, telegram_reply_targets, telegram_preview_url, COALESCE(comment_mode, '')
 `
 
 type rowScanner interface {
@@ -56,6 +56,7 @@ func scanPost(row rowScanner) (*domain.Post, error) {
 		&post.RetryAfter,
 		&replyTargets,
 		&post.PreviewURL,
+		&post.CommentMode,
 	)
 	if err != nil {
 		return nil, err
@@ -96,18 +97,20 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 		WITH latest AS (
 			SELECT id FROM posts
 			WHERE telegram_channel_id = $1 AND vk_group_id = $2 AND status <> 'skipped'
+			  AND comment_mode IS DISTINCT FROM 'none'
 			ORDER BY telegram_message_id DESC LIMIT 1
 		)
 		SELECT p.id, p.telegram_channel_id, p.telegram_message_id, p.grouped_id, p.vk_group_id, p.vk_post_id,
 		       p.comments_reply_count, p.comments_last_reply_id, p.comments_replies_checked,
 		       (p.comments_read_at IS NULL OR p.comments_read_at <= NOW() - INTERVAL '5 minutes'),
-		       retry.has_pending
+		       retry.has_pending, COALESCE(p.comment_mode, 'all')
 		FROM posts p
 		CROSS JOIN LATERAL (
 			SELECT EXISTS (SELECT 1 FROM comments c WHERE c.post_id = p.id
 			               AND c.status <> 'completed' AND (c.retry_after IS NULL OR c.retry_after <= NOW())) AS has_pending
 		) retry
 		WHERE p.telegram_channel_id = $1 AND p.vk_group_id = $2 AND p.status = 'completed' AND p.vk_post_id > 0
+		  AND p.comment_mode IS DISTINCT FROM 'none'
 		  AND (p.comments_checked_at IS NULL OR p.comments_checked_at <= NOW() - INTERVAL '15 seconds')
 		  AND (p.id = (SELECT id FROM latest) OR retry.has_pending OR NOT EXISTS (
 		       SELECT 1 FROM posts queued
@@ -126,7 +129,7 @@ func (r *PostRepository) GetPostsForCommentCheck(ctx context.Context, channelID,
 	for rows.Next() {
 		var post PostCommentCheck
 		err := rows.Scan(&post.ID, &post.TelegramChannelID, &post.TelegramMessageID, &post.GroupedID,
-			&post.VKGroupID, &post.VKPostID, &post.ReplyCount, &post.LastReplyID, &post.RepliesChecked, &post.NeedsFullRead, &post.HasPending)
+			&post.VKGroupID, &post.VKPostID, &post.ReplyCount, &post.LastReplyID, &post.RepliesChecked, &post.NeedsFullRead, &post.HasPending, &post.CommentMode)
 		if err != nil {
 			return nil, err
 		}
@@ -245,8 +248,8 @@ func (r *PostRepository) GetNextPost(ctx context.Context, channelID, groupID int
 	post, err := scanPost(r.db.QueryRowContext(ctx, `SELECT `+postColumns+`
 		FROM posts p
 		WHERE telegram_channel_id = $1 AND vk_group_id = $2 AND status <> 'skipped'
-		  AND (status <> 'completed' OR EXISTS (
-		       SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status <> 'completed'))
+		  AND (status <> 'completed' OR (comment_mode IS DISTINCT FROM 'none' AND EXISTS (
+		       SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status <> 'completed')))
 		ORDER BY p.created_at, p.telegram_message_id, p.id
 		LIMIT 1`, channelID, groupID))
 	if err == sql.ErrNoRows {
@@ -256,24 +259,28 @@ func (r *PostRepository) GetNextPost(ctx context.Context, channelID, groupID int
 	return post, err
 }
 
-// MarkProcessing переводит пост в processing, не трогая счётчик попыток.
-func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error {
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE posts p SET status = 'processing' WHERE p.id = $1
-		AND p.status NOT IN ('processing', 'skipped')
-		AND NOT p.vk_publication_pending
-		AND (p.status <> 'completed' OR EXISTS (
-		     SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status <> 'completed'))`, postID)
-	if err != nil {
-		return err
+// StartMigration закрепляет режим в той же операции, которая захватывает публикацию.
+func (r *PostRepository) StartMigration(ctx context.Context, post *domain.Post, mode domain.CommentMode) error {
+	if !mode.Valid() {
+		return fmt.Errorf("invalid comment mode %q", mode)
 	}
 
-	updated, err := result.RowsAffected()
-	if err == nil && updated != 1 {
-		return fmt.Errorf("post %d is no longer available for processing or has an unresolved VK publication", postID)
+	err := r.db.QueryRowContext(ctx, `
+		UPDATE posts p SET status = 'processing', comment_mode = COALESCE(p.comment_mode, $2)
+		WHERE p.id = $1 AND p.status NOT IN ('processing', 'skipped') AND NOT p.vk_publication_pending
+		  AND (p.status <> 'completed' OR (p.comment_mode IS DISTINCT FROM 'none' AND EXISTS (
+		       SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.status <> 'completed')))
+		RETURNING comment_mode`, post.ID, mode).Scan(&post.CommentMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("post %d is no longer available for processing or has an unresolved VK publication", post.ID)
 	}
 
 	return err
+}
+
+// MarkProcessing переводит пост в processing с прежним режимом для незакреплённых записей.
+func (r *PostRepository) MarkProcessing(ctx context.Context, postID int64) error {
+	return r.StartMigration(ctx, &domain.Post{ID: postID}, domain.CommentModeAll)
 }
 
 func (r *PostRepository) MarkFailed(ctx context.Context, postID int64, errorMsg string, retryAfter *time.Time) error {

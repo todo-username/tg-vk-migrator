@@ -218,7 +218,7 @@ func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
 			return &MigrationService{tgClient: &MockTGClient{}, vkClient: client, mediaRepo: &postMediaState{
 				media: domain.Media{Status: domain.StatusCompleted, VKAttachmentType: "video", VKAttachmentID: fmt.Sprintf("-9_%d", video+1)},
 			}, postRepo: repository.NewPostRepository(db), commentRepo: repo,
-				cfg: &config.Config{RetryMaxAttempts: 2}, log: log}
+				cfg: &config.Config{CommentMode: domain.CommentModeAll, RetryMaxAttempts: 2}, log: log}
 		}
 		post := domain.Post{ID: 14, TelegramChannelID: -1001, TelegramMessageID: 109, VKGroupID: 9, MediaCount: 1}
 		err := newService().migratePost(t.Context(), &post)

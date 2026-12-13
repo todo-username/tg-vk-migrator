@@ -79,7 +79,7 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 	}
 
 	updatedAttachment := strings.Join(existingAttachments, ",")
-	if len(vkCommentIDs) < len(parts) {
+	if commentPublicationAllowed(post, comment) && len(vkCommentIDs) < len(parts) {
 		if comment.TelegramReplyToID > 0 {
 			parent, known, complete, err := repo.FindCommentParent(ctx, post.ID, comment.TelegramReplyToID)
 			if err != nil {
@@ -90,8 +90,11 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 				return fmt.Errorf("Telegram comment %d is waiting for parent %d", comment.TelegramMessageID, comment.TelegramReplyToID)
 			}
 
-			for i := range parts {
-				parts[i].ReplyToID = parent
+			parts[0].ReplyToID = parent
+			if post.CommentMode != domain.CommentModeDiscussion {
+				for i := 1; i < len(parts); i++ {
+					parts[i].ReplyToID = parent
+				}
 			}
 		}
 
@@ -130,6 +133,10 @@ func (s *MigrationService) repairRoundVideoAttachments(ctx context.Context, repo
 		if err := s.vkClient.VerifyComment(ctx, post.VKGroupID, post.VKPostID, vkID, part.Attachments...); err != nil {
 			return fmt.Errorf("verify repaired VK comment %d: %w", vkID, err)
 		}
+	}
+
+	if len(vkCommentIDs) < len(parts) {
+		return nil
 	}
 
 	if err := repo.SaveRoundVideoRepair(context.WithoutCancel(ctx), comment, updatedAttachment, parts[0].Text, ""); err != nil {

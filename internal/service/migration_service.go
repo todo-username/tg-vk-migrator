@@ -151,6 +151,7 @@ type TelegramDownloader interface {
 	DownloadCommentMedia(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	PostMediaDownloader(channelID int64, messageIDs []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
 	GetComments(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
+	LinkedDiscussionID(ctx context.Context, channelID int64) (int64, error)
 	GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error)
 	GetCommentThreads(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
 	GetChannelHistory(ctx context.Context, channelID int64, minID int) ([]telegram.Message, error)
@@ -445,6 +446,19 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 		return fmt.Errorf("Telegram post %d has no completed VK publication", messageID)
 	}
 
+	if post.CommentMode == domain.CommentModeNone {
+		saved, err := s.commentRepo.GetAllByPostID(ctx, post.ID)
+		if err != nil {
+			return err
+		}
+
+		if !slices.ContainsFunc(saved, func(comment *domain.Comment) bool {
+			return comment.Status == domain.StatusCompleted && comment.VKCommentID > 0
+		}) {
+			return nil
+		}
+	}
+
 	messageIDs, err := s.commentMessageIDs(ctx, post)
 	if err != nil {
 		return err
@@ -463,6 +477,10 @@ func (s *MigrationService) BackfillComments(ctx context.Context, channelID int64
 		}
 
 		if err := s.storeCommentReplies(ctx, post, messageIDs, thread.MessageID, replies, force); err != nil {
+			if post.CommentMode == domain.CommentModeDiscussion {
+				return errors.Join(err, s.repairCommentAnimations(ctx, post, thread.MessageID, replies))
+			}
+
 			return err
 		}
 
@@ -633,6 +651,18 @@ func (s *MigrationService) storeComments(ctx context.Context, post *domain.Post,
 }
 
 func (s *MigrationService) storeCommentReplies(ctx context.Context, post *domain.Post, ids []int, messageID int, replies []telegram.Comment, force bool) error {
+	if post.CommentMode == domain.CommentModeNone {
+		return nil
+	}
+
+	if post.CommentMode == domain.CommentModeDiscussion {
+		var err error
+		replies, err = s.discussionComments(ctx, post.TelegramChannelID, ids, replies)
+		if err != nil {
+			return err
+		}
+	}
+
 	targets := s.postAlbumReplyTargets(ctx, post, ids, messageID, replies)
 	if err := s.storeCommentAlbums(ctx, post.ID, messageID, replies, targets, force); err != nil {
 		return err
@@ -826,8 +856,9 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		}
 
 		savedCount := len(vkCommentIDs)
+		canPublishParts := commentPublicationAllowed(post, comment)
 
-		if savedCount < len(parts) {
+		if canPublishParts && savedCount < len(parts) {
 			if err := checkCommentChronology(ctx, repo, post.ID, comment); err != nil {
 				result = errors.Join(result, err)
 				continue
@@ -844,12 +875,15 @@ func (s *MigrationService) repairCommentAnimations(ctx context.Context, post *do
 		// Отдельно фиксируем ошибки создания частей: после частичного сохранения число ID может создавать ложное впечатление, что все операции прошли.
 		var partCreateErr error
 
-		if savedCount < len(parts) {
+		if canPublishParts && savedCount < len(parts) {
 			newVKCommentIDs := make([]int64, savedCount)
 			copy(newVKCommentIDs, vkCommentIDs)
 
 			for i := savedCount; i < len(parts); i++ {
 				part := parts[i]
+				if post.CommentMode == domain.CommentModeDiscussion && i > 0 {
+					part.ReplyToID = 0
+				}
 
 				if len(part.Attachments) == 0 {
 					continue
@@ -1038,7 +1072,7 @@ func commentPollText(text string, poll *telegram.Poll) string {
 }
 
 func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) error {
-	if err := s.postRepo.MarkProcessing(ctx, post.ID); err != nil {
+	if err := s.postRepo.StartMigration(ctx, post, s.newPostCommentMode()); err != nil {
 		return fmt.Errorf("failed to update status: %w", err)
 	}
 
@@ -1089,24 +1123,26 @@ func (s *MigrationService) migratePost(ctx context.Context, post *domain.Post) e
 		}
 	}
 
-	ids, err := s.commentMessageIDs(ctx, post)
-	if err != nil {
-		return fail(err)
-	}
-
-	threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, false), post.TelegramChannelID, ids)
-	if err != nil {
-		return fail(fmt.Errorf("read discussion for post %d: %w", post.TelegramMessageID, err))
-	}
-
-	if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
-		if err := s.storeComments(ctx, post, ids, thread.MessageID); err != nil {
+	if post.CommentMode != domain.CommentModeNone {
+		ids, err := s.commentMessageIDs(ctx, post)
+		if err != nil {
 			return fail(err)
 		}
-	}
 
-	if err := s.migrateComments(ctx, post, post.VKPostID, true, false); err != nil {
-		return fail(fmt.Errorf("post comments are incomplete: %w", err))
+		threads, err := s.tgClient.GetCommentThreads(telegram.WithCommentThreadSource(ctx, false), post.TelegramChannelID, ids)
+		if err != nil {
+			return fail(fmt.Errorf("read discussion for post %d: %w", post.TelegramMessageID, err))
+		}
+
+		if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
+			if err := s.storeComments(ctx, post, ids, thread.MessageID); err != nil {
+				return fail(err)
+			}
+		}
+
+		if err := s.migrateComments(ctx, post, post.VKPostID, true, false); err != nil {
+			return fail(fmt.Errorf("post comments are incomplete: %w", err))
+		}
 	}
 
 	if err := s.postRepo.MarkCompleted(ctx, post.ID, post.VKPostID); err != nil {
@@ -1509,6 +1545,10 @@ func vkUploadMediaType(mediaType string, data []byte) string {
 }
 
 func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Post, vkPostID int64, respectCooldown bool, includeCompleted bool) error {
+	if post.CommentMode == domain.CommentModeNone {
+		return nil
+	}
+
 	repo, unlock, err := s.commentRepo.LockPost(ctx, post.ID)
 	if err != nil {
 		return fmt.Errorf("lock comments for post %d: %w", post.ID, err)
@@ -1535,6 +1575,10 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 	verifiedParents := make(map[int64]time.Time)
 
 	for _, comment := range comments {
+		if !commentPublicationAllowed(post, comment) {
+			continue
+		}
+
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1674,6 +1718,12 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 
 		if verifiedAt, ok := verifiedParents[replyToVKID]; ok {
 			photoCtx = vk.WithVerifiedReplyParent(photoCtx, replyToVKID, verifiedAt)
+		}
+
+		if post.CommentMode == domain.CommentModeDiscussion {
+			for i := 1; i < len(parts); i++ {
+				parts[i].ReplyToID = 0
+			}
 		}
 
 		var lastPartVerifiedAt time.Time
@@ -1919,6 +1969,10 @@ func (s *MigrationService) commentAttachmentsOnce(ctx context.Context, repo comm
 		}
 
 		return attachments, nil
+	}
+
+	if post.CommentMode == domain.CommentModeDiscussion {
+		ctx = telegram.WithCommentSenderChannel(ctx, comment.TelegramSenderChannelID)
 	}
 
 	if err := repo.CheckCommentMediaUploads(ctx, comment.ID); err != nil {

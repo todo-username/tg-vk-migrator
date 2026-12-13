@@ -40,25 +40,38 @@ func (s *MigrationService) linkExistingPost(ctx context.Context, existing config
 		return err
 	}
 
-	ids, err := s.commentMessageIDs(ctx, post)
-	if err != nil {
-		return err
-	}
-
-	threads, err := s.tgClient.GetCommentThreads(ctx, post.TelegramChannelID, ids)
-	if err != nil {
-		return err
+	if post.CommentMode == "" {
+		post.CommentMode = s.newPostCommentMode()
 	}
 
 	var comments []domain.Comment
-	if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
-		replies, err := s.tgClient.GetComments(ctx, post.TelegramChannelID, thread.MessageID)
+	if post.CommentMode != domain.CommentModeNone {
+		ids, err := s.commentMessageIDs(ctx, post)
 		if err != nil {
 			return err
 		}
 
-		for _, reply := range replies {
-			comments = append(comments, domain.Comment{TelegramMessageID: reply.MessageID, CreatedAt: reply.Date})
+		threads, err := s.tgClient.GetCommentThreads(ctx, post.TelegramChannelID, ids)
+		if err != nil {
+			return err
+		}
+
+		if thread := firstCommentThread(ids, threads); thread.MessageID != 0 {
+			replies, err := s.tgClient.GetComments(ctx, post.TelegramChannelID, thread.MessageID)
+			if err != nil {
+				return err
+			}
+
+			if post.CommentMode == domain.CommentModeDiscussion {
+				replies, err = s.discussionComments(ctx, post.TelegramChannelID, ids, replies)
+				if err != nil {
+					return err
+				}
+			}
+
+			for _, reply := range replies {
+				comments = append(comments, domain.Comment{TelegramMessageID: reply.MessageID, CreatedAt: reply.Date})
+			}
 		}
 	}
 

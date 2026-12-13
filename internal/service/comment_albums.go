@@ -140,7 +140,8 @@ func (s *MigrationService) storeCommentAlbums(ctx context.Context, postID int64,
 		parent := parents[album.canonicalID]
 		comment := &domain.Comment{
 			PostID: postID, TelegramMessageID: album.canonicalID,
-			TelegramReplyToID: parent.canonicalID, CreatedAt: first.Date, Status: domain.StatusPending,
+			TelegramSenderChannelID: first.SenderChannelID,
+			TelegramReplyToID:       parent.canonicalID, CreatedAt: first.Date, Status: domain.StatusPending,
 		}
 		var captions []string
 		for _, item := range album.items {

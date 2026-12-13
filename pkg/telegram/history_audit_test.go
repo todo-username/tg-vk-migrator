@@ -220,3 +220,34 @@ func TestAuditGetCommentsPagination(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscussionCommentModePinsAttachmentSenderAndPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		peer     int64
+		sender   tg.PeerClass
+		admitted bool
+	}{
+		{"original", 20, &tg.PeerChannel{ChannelID: 20}, true},
+		{"reused message ID", 30, &tg.PeerChannel{ChannelID: 30}, false},
+		{"foreign sender", 20, &tg.PeerChannel{ChannelID: 30}, false},
+		{"absent sender", 20, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := &tg.Message{ID: 42, PeerID: &tg.PeerChannel{ChannelID: tc.peer}}
+			if tc.sender != nil {
+				message.SetFromID(tc.sender)
+			}
+			client := auditClient(t, func(bin.Encoder) (tg.MessagesMessagesClass, error) {
+				return &tg.MessagesMessages{Messages: []tg.MessageClass{message}}, nil
+			})
+			ctx := WithCommentSenderChannel(t.Context(), 20)
+
+			got, err := client.getCommentMessage(ctx, auditChannelID, 10, 42)
+
+			if tc.admitted && (err != nil || got != message) || !tc.admitted && (err == nil || got != nil) {
+				t.Fatalf("допуск %t, сообщение %v, ошибка %v", tc.admitted, got, err)
+			}
+		})
+	}
+}

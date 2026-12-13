@@ -187,6 +187,7 @@ func RunMigrations(db *sql.DB) error {
 			PRIMARY KEY (telegram_channel_id, vk_group_id, telegram_story_id)
 		)`,
 		`ALTER TABLE posts ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE comments ADD COLUMN IF NOT EXISTS telegram_sender_channel_id BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE stories ADD COLUMN IF NOT EXISTS vk_publication_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`ALTER TABLE stories ADD COLUMN IF NOT EXISTS vk_upload_pending BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE TABLE IF NOT EXISTS avatars (
@@ -217,6 +218,31 @@ func RunMigrations(db *sql.DB) error {
 			manual BOOLEAN NOT NULL DEFAULT FALSE,
 			PRIMARY KEY (media_id, video)
 		)`,
+		`DO $$
+		BEGIN
+			LOCK TABLE posts IN ACCESS EXCLUSIVE MODE;
+			IF NOT EXISTS (
+				SELECT 1 FROM pg_attribute WHERE attrelid = 'posts'::regclass
+				  AND attname = 'comment_mode' AND NOT attisdropped
+			) THEN
+				ALTER TABLE posts ADD COLUMN comment_mode TEXT
+					CHECK (comment_mode IN ('none', 'discussion', 'all'));
+				UPDATE posts p SET comment_mode = 'all'
+				WHERE p.comment_mode IS NULL AND (
+					p.status <> 'pending' OR COALESCE(p.vk_post_id, 0) <> 0 OR p.vk_publication_pending
+					OR COALESCE(p.retry_count, 0) <> 0 OR p.retry_after IS NOT NULL OR p.migrated_at IS NOT NULL
+					OR p.error_message IS NOT NULL OR p.vk_poll_pending OR p.vk_poll_attachment <> ''
+					OR p.comments_checked_at IS NOT NULL OR p.comments_read_at IS NOT NULL OR p.comments_replies_checked
+					OR EXISTS (SELECT 1 FROM post_link_edits e WHERE e.post_id = p.id)
+					OR EXISTS (SELECT 1 FROM comments c WHERE c.post_id = p.id)
+					OR EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND (
+						m.status <> 'pending' OR m.vk_upload_pending OR m.uploaded_at IS NOT NULL
+						OR COALESCE(m.vk_attachment_id, '') <> '' OR COALESCE(m.retry_count, 0) <> 0
+						OR m.error_message IS NOT NULL
+						OR EXISTS (SELECT 1 FROM media_auto_wall w WHERE w.media_id = m.id)))
+				);
+			END IF;
+		END $$`,
 	}
 
 	for i, migration := range migrations {

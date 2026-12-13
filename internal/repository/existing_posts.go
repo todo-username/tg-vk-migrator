@@ -20,11 +20,12 @@ func (r *PostRepository) LinkExistingPost(ctx context.Context, post *domain.Post
 	result, err := tx.ExecContext(ctx, `
 		UPDATE posts p
 		SET vk_post_id = $2, status = 'completed', migrated_at = NOW(),
-		    error_message = NULL, retry_after = NULL
+		    error_message = NULL, retry_after = NULL, comment_mode = COALESCE(p.comment_mode, NULLIF($3, ''), 'all')
 		WHERE p.id = $1 AND COALESCE(p.vk_post_id, 0) = 0 AND p.status <> 'processing'
+		  AND (p.comment_mode IS NULL OR p.comment_mode = $3) AND NOT p.vk_publication_pending
 		  AND NOT EXISTS (SELECT 1 FROM posts other
 		                  WHERE other.vk_group_id = p.vk_group_id AND other.vk_post_id = $2)`,
-		post.ID, vkPostID)
+		post.ID, vkPostID, post.CommentMode)
 	if err != nil {
 		return err
 	}

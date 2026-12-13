@@ -392,3 +392,31 @@ func TestConvertMessageDoesNotRepeatExistingPreviewURL(t *testing.T) {
 		t.Fatalf("automatic preview modified the text or became explicit: %+v", got)
 	}
 }
+
+func TestCommentModeSenderUsesExplicitChannelPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from tg.PeerClass
+		want int64
+	}{
+		{"discussion", &tg.PeerChannel{ChannelID: -1000000000020}, 20},
+		{"foreign channel", &tg.PeerChannel{ChannelID: 21}, 21},
+		{"source channel", &tg.PeerChannel{ChannelID: 10}, 10},
+		{"user", &tg.PeerUser{UserID: 20}, 0},
+		{"chat", &tg.PeerChat{ChatID: 20}, 0},
+		{"absent", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := &tg.Message{Message: "текст", PeerID: &tg.PeerChannel{ChannelID: 20}}
+			if tc.from != nil {
+				msg.SetFromID(tc.from)
+			}
+
+			comment, ok := convertComment(msg, 10, commentAuthorProfiles{})
+
+			if !ok || comment.SenderChannelID != tc.want || comment.DiscussionID != 20 {
+				t.Fatalf("отправитель %d, чат %d, ожидался отправитель %d", comment.SenderChannelID, comment.DiscussionID, tc.want)
+			}
+		})
+	}
+}

@@ -599,6 +599,7 @@ type MockTGClient struct {
 	PostMediaDownloaderFunc  func(int64, []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
 	DownloadCommentMediaFunc func(ctx context.Context, channelID int64, threadID, commentID int, maxSize int64) (*telegram.DownloadedFile, error)
 	DownloadMediaFunc        func(ctx context.Context, channelID int64, messageID int, mediaIndex int, maxSize int64) (*telegram.DownloadedFile, error)
+	LinkedDiscussionIDFunc   func(context.Context, int64) (int64, error)
 	GetDiscussionAlbumFunc   func(context.Context, int64, int) (telegram.DiscussionAlbum, error)
 	GetCommentsFunc          func(ctx context.Context, channelID int64, messageID int) ([]telegram.Comment, error)
 	GetCommentThreadsFunc    func(ctx context.Context, channelID int64, messageIDs []int) (map[int]telegram.CommentThread, error)
@@ -2164,6 +2165,14 @@ func (*MockVKClient) VerifyWallPoll(context.Context, int64, int64, string) error
 }
 
 func (m *MockTGClient) ChannelUsername(int64) string { return "" }
+
+func (m *MockTGClient) LinkedDiscussionID(ctx context.Context, channelID int64) (int64, error) {
+	if m.LinkedDiscussionIDFunc != nil {
+		return m.LinkedDiscussionIDFunc(ctx, channelID)
+	}
+
+	return 0, nil
+}
 
 func (m *MockTGClient) GetDiscussionAlbum(ctx context.Context, channelID int64, threadID int) (telegram.DiscussionAlbum, error) {
 	if m.GetDiscussionAlbumFunc != nil {
