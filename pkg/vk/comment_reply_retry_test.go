@@ -131,21 +131,29 @@ func TestCreateCommentFallbackForDeletedParent(t *testing.T) {
 		deleted  = `{"response":{"items":[{"id":42,"post_id":469,"owner_id":-9,"deleted":true}]}}`
 	)
 	for _, tc := range []struct {
-		name, initial, parent, fallback string
-		wantID                          int64
+		name, initial, parent, post, fallback string
+		wantID                                int64
 	}{
-		{"deleted", rejected, deleted, `{"response":{"comment_id":43}}`, 43},
-		{"fallback uncertain", rejected, deleted, `{"response":`, 0},
-		{"visible", rejected, `{"response":{"items":[{"id":42,"post_id":469}]}}`, "", 0},
-		{"missing", rejected, `{"response":{"items":[]}}`, "", 0},
-		{"wrong post", rejected, `{"response":{"items":[{"id":42,"post_id":470,"deleted":true}]}}`, "", 0},
-		{"read failure", rejected, `{"error":{"error_code":5}}`, "", 0},
-		{"captcha", `{"error":{"error_code":14}}`, "", "", 0},
-		{"uncertain", `{"response":`, "", "", 0},
-		{"other parameter", `{"error":{"error_code":100,"error_msg":"invalid attachments"}}`, "", "", 0},
+		{"deleted", rejected, deleted, "", `{"response":{"comment_id":43}}`, 43},
+		{"fallback uncertain", rejected, deleted, "", `{"response":`, 0},
+		{"visible", rejected, `{"response":{"items":[{"id":42,"post_id":469}]}}`, "", "", 0},
+		{"missing", rejected, `{"response":{"items":[]}}`, "", "", 0},
+		{"wrong post", rejected, `{"response":{"items":[{"id":42,"post_id":470,"deleted":true}]}}`, "", "", 0},
+		{"read failure", rejected, `{"error":{"error_code":5}}`, "", "", 0},
+		{"captcha", `{"error":{"error_code":14}}`, "", "", "", 0},
+		{"uncertain", `{"response":`, "", "", "", 0},
+		{"other parameter", `{"error":{"error_code":100,"error_msg":"invalid attachments"}}`, "", "", "", 0},
+		{"access denied", rejected, `{"error":{"error_code":15}}`, `{"response":{"items":[{"id":469,"owner_id":-9,"comments":{"groups_can_post":1}}]}}`, `{"response":{"comment_id":43}}`, 43},
+		{"group forbidden", rejected, `{"error":{"error_code":15}}`, `{"response":{"items":[{"id":469,"owner_id":-9,"comments":{"can_post":1,"groups_can_post":0}}]}}`, "", 0},
+		{"post access denied", rejected, `{"error":{"error_code":15}}`, `{"error":{"error_code":15}}`, "", 0},
+		{"unrelated saved parent", rejected, "", "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := WithDeletedReplyFallback(t.Context())
+			savedParent := int64(42)
+			if tc.name == "unrelated saved parent" {
+				savedParent = 41
+			}
+			ctx := WithDeletedReplyFallback(t.Context(), savedParent)
 			var calls []string
 			var initial url.Values
 			client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +170,14 @@ func TestCreateCommentFallbackForDeletedParent(t *testing.T) {
 						t.Error("wrong parent lookup")
 					}
 					writeJSON(w, tc.parent)
-				case 3:
+				case 3, 4:
+					if len(calls) == 3 && tc.post != "" {
+						if r.Form.Get("posts") != "-9_469" {
+							t.Error("wrong post lookup")
+						}
+						writeJSON(w, tc.post)
+						return
+					}
 					want := maps.Clone(initial)
 					delete(want, "reply_to_comment")
 					if !maps.EqualFunc(want, r.Form, slices.Equal[[]string]) {
@@ -176,6 +191,9 @@ func TestCreateCommentFallbackForDeletedParent(t *testing.T) {
 			want := []string{"/method/wall.createComment"}
 			if tc.parent != "" {
 				want = append(want, "/method/wall.getComment")
+			}
+			if tc.post != "" {
+				want = append(want, "/method/wall.getById")
 			}
 			if tc.fallback != "" {
 				want = append(want, "/method/wall.createComment")

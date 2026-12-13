@@ -231,6 +231,10 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 		return wallCommentWithEditability{}, fmt.Errorf("VK reports comment %d not found: %w", commentID, err)
 	}
 
+	if errors.Is(err, api.ErrAccess) {
+		return wallCommentWithEditability{}, fmt.Errorf("read VK comment %d: %w", commentID, errReplyParentAccess)
+	}
+
 	if err != nil {
 		return wallCommentWithEditability{}, fmt.Errorf("read VK comment %d: %w", commentID, err)
 	}
@@ -291,14 +295,15 @@ func (c *Client) readCommentWithEditability(ctx context.Context, groupID, postID
 	return wallCommentWithEditability{}, fmt.Errorf("VK comment %d is not visible in the read response", commentID)
 }
 
+var errReplyParentAccess = fmt.Errorf("VK denied direct access to the comment: %w", api.ErrAccess)
 var errDeletedReplyParent = fmt.Errorf("%w: VK marked the comment as deleted", ErrCommentPublicationConflict)
 var errReplyParentParameter = fmt.Errorf("VK API error 100 (missing or invalid parameter; VK mentioned reply_to_comment): %w", api.ErrParam)
 
 type deletedReplyFallbackKey struct{}
 
-// WithDeletedReplyFallback разрешает публикацию под постом после отказа VK и проверки удаления родителя.
-func WithDeletedReplyFallback(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deletedReplyFallbackKey{}, true)
+// WithDeletedReplyFallback передаёт VK ID родителя из сохранённой связи с опубликованным комментарием.
+func WithDeletedReplyFallback(ctx context.Context, parentID int64) context.Context {
+	return context.WithValue(ctx, deletedReplyFallbackKey{}, parentID)
 }
 
 type verifiedReplyParentKey struct{}

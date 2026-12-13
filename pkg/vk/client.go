@@ -746,9 +746,16 @@ func (c *Client) CreateComment(ctx context.Context, groupID, postID, replyToComm
 	}
 
 	response, err := c.api.WallCreateComment(builder.Params.WithContext(ctx))
-	if fallback, _ := ctx.Value(deletedReplyFallbackKey{}).(bool); fallback && replyToCommentID > 0 && errors.Is(err, errReplyParentParameter) {
+	if savedParent, _ := ctx.Value(deletedReplyFallbackKey{}).(int64); replyToCommentID > 0 && savedParent == replyToCommentID && errors.Is(err, errReplyParentParameter) {
 		_, parentErr := c.readComment(ctx, groupID, postID, replyToCommentID)
-		if errors.Is(parentErr, errDeletedReplyParent) {
+		canFallback := errors.Is(parentErr, errDeletedReplyParent)
+		if errors.Is(parentErr, errReplyParentAccess) {
+			// Отказ чтения родителя не подтверждает удаление. Отдельно проверяем право группы комментировать этот пост.
+			post, postErr := c.ReadAutoWallPost(ctx, groupID, postID)
+			canFallback = postErr == nil && post != nil && bool(post.Comments.GroupsCanPost)
+		}
+
+		if canFallback {
 			// Повторяем только отклонённую публикацию с тем же GUID и без недоступного родителя.
 			delete(builder.Params, "reply_to_comment")
 			response, err = c.api.WallCreateComment(builder.Params.WithContext(ctx))

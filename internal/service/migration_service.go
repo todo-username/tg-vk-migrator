@@ -1733,7 +1733,7 @@ func (s *MigrationService) migrateComments(ctx context.Context, post *domain.Pos
 				continue
 			}
 
-			publishCtx := vk.WithDeletedReplyFallback(photoCtx)
+			publishCtx := vk.WithDeletedReplyFallback(photoCtx, replyToVKID)
 			if attemptShortVideos {
 				publishCtx = vk.WithSingleCommentPublicationAttempt(publishCtx)
 			}
