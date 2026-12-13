@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -32,6 +34,7 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 	}
 	comments := make(map[int64][]published)
 	late := false
+	rejected := false
 	tg := &MockTGClient{
 		LinkedDiscussionIDFunc: func(_ context.Context, channelID int64) (int64, error) {
 			if channelID != mapping.TelegramChannelID {
@@ -84,6 +87,12 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 			return int64(id), nil
 		},
 		CreateCommentFunc: func(_ context.Context, _, postID, parent int64, text, _ string, _ ...string) (int64, error) {
+			if postID == 3 && parent != 0 && !rejected {
+				rejected = true
+
+				return 0, api.ErrParam
+			}
+
 			nextComment++
 			comments[postID] = append(comments[postID], published{text, nextComment, parent})
 
@@ -103,6 +112,25 @@ func TestCommentModesAcrossRestarts(t *testing.T) {
 		post := &domain.Post{TelegramMessageID: i + 1, TelegramChannelID: mapping.TelegramChannelID, VKGroupID: mapping.VKGroupID,
 			Text: strconv.Itoa(i + 1), CreatedAt: time.Now(), Status: domain.StatusPending}
 		if err := svc.postRepo.CreateWithMedia(ctx, post, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		err := svc.migratePost(ctx, post)
+		if mode != domain.CommentModeDiscussion {
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			continue
+		}
+
+		if !errors.Is(err, api.ErrParam) || len(comments[3]) != 1 {
+			t.Fatalf("ожидалась ошибка второй публикации discussion, получено %v, комментарии %v", err, comments[3])
+		}
+
+		svc = restart(domain.CommentModeAll)
+		post, err = svc.postRepo.GetByTelegramMessage(ctx, mapping.TelegramChannelID, mapping.VKGroupID, i+1)
+		if err != nil {
 			t.Fatal(err)
 		}
 

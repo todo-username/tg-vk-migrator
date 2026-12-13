@@ -231,7 +231,8 @@ func TestDiscussionCommentModePinsAttachmentSenderAndPeer(t *testing.T) {
 		{"original", 20, &tg.PeerChannel{ChannelID: 20}, true},
 		{"reused message ID", 30, &tg.PeerChannel{ChannelID: 30}, false},
 		{"foreign sender", 20, &tg.PeerChannel{ChannelID: 30}, false},
-		{"absent sender", 20, nil, false},
+		{"implicit group sender", 20, nil, true},
+		{"implicit foreign sender", 30, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := &tg.Message{ID: 42, PeerID: &tg.PeerChannel{ChannelID: tc.peer}}

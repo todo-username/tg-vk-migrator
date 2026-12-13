@@ -818,6 +818,20 @@ func activeUsername(primary string, aliases []tg.Username) string {
 	return ""
 }
 
+// commentSenderChannelID повторяет правило TDLib: без from_id отправителем сообщения считается его peer.
+func commentSenderChannelID(message *tg.Message) int64 {
+	from, explicit := message.GetFromID()
+	if !explicit {
+		from = message.PeerID
+	}
+
+	if sender, ok := from.(*tg.PeerChannel); ok && sender != nil {
+		return RawChannelID(sender.ChannelID)
+	}
+
+	return 0
+}
+
 func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorProfiles) (Comment, bool) {
 	m, ok := raw.(*tg.Message)
 	if !ok {
@@ -844,12 +858,10 @@ func convertComment(raw tg.MessageClass, channelID int64, authors commentAuthorP
 
 	reply.ForwardedChannelPostID = forwardedChannelPost(m, channelID)
 	from, hasSender := m.GetFromID()
-	if sender, ok := from.(*tg.PeerChannel); hasSender && ok {
-		reply.SenderChannelID = RawChannelID(sender.ChannelID)
-	}
+	reply.SenderChannelID = commentSenderChannelID(m)
 
 	if !hasSender && discussion != nil && discussion.ChannelID != channelID {
-		// Telegram может опустить from_id, когда сообщение отправлено от имени группы обсуждения.
+		// У сообщения от имени группы без from_id сохраняется прежнее оформление автора.
 		return reply, true
 	}
 
@@ -1300,10 +1312,8 @@ func (c *Client) getCommentMessage(ctx context.Context, channelID int64, threadI
 	for _, reply := range rawMessages(replies) {
 		if msg, ok := reply.(*tg.Message); ok && msg.ID == commentID {
 			if expected, ok := ctx.Value(commentSenderChannelKey{}).(int64); ok {
-				from, _ := msg.GetFromID()
-				sender, senderOK := from.(*tg.PeerChannel)
 				peer, peerOK := msg.PeerID.(*tg.PeerChannel)
-				if !senderOK || !peerOK || RawChannelID(sender.ChannelID) != expected || RawChannelID(peer.ChannelID) != expected {
+				if expected <= 0 || !peerOK || peer == nil || RawChannelID(peer.ChannelID) != expected || commentSenderChannelID(msg) != expected {
 					return nil, fmt.Errorf("comment %d of message %d no longer matches the verified sender", commentID, threadID)
 				}
 			}

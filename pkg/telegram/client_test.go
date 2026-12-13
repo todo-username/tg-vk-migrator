@@ -393,7 +393,7 @@ func TestConvertMessageDoesNotRepeatExistingPreviewURL(t *testing.T) {
 	}
 }
 
-func TestCommentModeSenderUsesExplicitChannelPeer(t *testing.T) {
+func TestCommentModeSenderUsesMTProtoPeer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		from tg.PeerClass
@@ -404,7 +404,7 @@ func TestCommentModeSenderUsesExplicitChannelPeer(t *testing.T) {
 		{"source channel", &tg.PeerChannel{ChannelID: 10}, 10},
 		{"user", &tg.PeerUser{UserID: 20}, 0},
 		{"chat", &tg.PeerChat{ChatID: 20}, 0},
-		{"absent", nil, 0},
+		{"absent", nil, 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := &tg.Message{Message: "текст", PeerID: &tg.PeerChannel{ChannelID: 20}}
