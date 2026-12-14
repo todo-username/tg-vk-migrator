@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -253,15 +255,31 @@ window.vkidCaptcha = Promise.resolve({checkCaptchaError: () => ({
 	}))
 	defer server.Close()
 
+	profile := t.TempDir()
 	cmd := exec.CommandContext(ctx, chromium, "--headless", "--disable-background-networking",
 		"--disable-component-update", "--disable-sync", "--no-first-run",
-		"--user-data-dir="+t.TempDir(), server.URL+"/local-key")
+		"--user-data-dir="+profile, server.URL+"/local-key")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		cancel()
 		_ = cmd.Wait()
+
+		// Дочерние процессы Chromium могут завершить последнюю запись после выхода основного процесса.
+		for attempt := 0; ; attempt++ {
+			err := os.RemoveAll(profile)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, syscall.ENOTEMPTY) || attempt == 20 {
+				t.Errorf("не удалось удалить временный профиль Chromium: %v", err)
+
+				return
+			}
+
+			time.Sleep(25 * time.Millisecond)
+		}
 	}()
 
 	select {
