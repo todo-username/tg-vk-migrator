@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SevereCloud/vksdk/v3/api"
+
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
@@ -193,7 +195,7 @@ func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, posts *rep
 	case errors.Is(err, errHistoricalNotApplied):
 		return "", errors.New("edit not applied; check status before retry or renew")
 	case err != nil:
-		return "", fmt.Errorf("historical VK recovery failed at %s; check status before continuing", attempt.stage)
+		return "", historicalCaptchaRecoveryError(action, attempt.stage, err)
 	}
 
 	if entry.Hold {
@@ -208,6 +210,38 @@ func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, posts *rep
 }
 
 var errHistoricalNotApplied = errors.New("historical VK edit not applied")
+
+func historicalCaptchaRecoveryError(action, stage string, cause error) error {
+	if action != "renew" || stage != "vk_apply" {
+		return fmt.Errorf("historical VK recovery failed at %s; check status before continuing", stage)
+	}
+
+	var code api.ErrorType
+	var captcha *vk.CaptchaError
+	switch {
+	case errors.As(cause, &captcha):
+		code = api.ErrCaptcha
+	case !errors.As(cause, &code) || code == api.ErrNoType:
+		return fmt.Errorf("historical VK recovery failed at %s; check status before continuing", stage)
+	}
+
+	// Описание зависит только от кода, поскольку исходный ответ может содержать секреты.
+	description := "request failed"
+	switch code {
+	case api.ErrAuth:
+		description = "authorization failed"
+	case api.ErrTooMany:
+		description = "too many requests"
+	case api.ErrCaptcha:
+		description = "manual CAPTCHA required"
+	case api.ErrAccess:
+		description = "access denied"
+	case api.ErrParam:
+		description = "invalid request parameters"
+	}
+
+	return fmt.Errorf("historical VK recovery failed at %s (VK API %d: %s); check status before continuing", stage, code, description)
+}
 
 func (attempt *historicalLinkAttempt) beginHistoricalEdit(ctx context.Context, mapping domain.ChannelMapping) (context.Context, *historicalEdit) {
 	c := attempt.candidate

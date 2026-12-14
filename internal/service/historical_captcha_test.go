@@ -579,3 +579,34 @@ func TestHistoricalCaptchaJournalGuards(t *testing.T) {
 		t.Fatal("modified journal accepted")
 	}
 }
+
+func TestHistoricalCaptchaRenewSafeApplyError(t *testing.T) {
+	const prefix = "historical VK recovery failed at "
+	const suffix = "; check status before continuing"
+	const secret = "error_msg=private-message access_token=private-token request_params=private-params"
+	for _, tc := range []struct {
+		name, action, stage string
+		cause               error
+		want                string
+	}{
+		{"wrapped code", "renew", "vk_apply", fmt.Errorf("%s: %w", secret, api.ErrAccess), "vk_apply (VK API 15: access denied)"},
+		{"unknown code", "renew", "vk_apply", fmt.Errorf("%s: %w", secret, api.ErrorType(9876)), "vk_apply (VK API 9876: request failed)"},
+		{"typed CAPTCHA", "renew", "vk_apply", fmt.Errorf("%s: %w", secret, &vk.CaptchaError{
+			SID: "private-sid", Image: "private-image", RedirectURI: "https://example.test/private-redirect",
+		}), "vk_apply (VK API 14: manual CAPTCHA required)"},
+		{"no code", "renew", "vk_apply", errors.New(secret), "vk_apply"},
+		{"zero code", "renew", "vk_apply", fmt.Errorf("%s: %w", secret, api.ErrNoType), "vk_apply"},
+		{"different action", "retry", "vk_apply", fmt.Errorf("%s: %w", secret, api.ErrAccess), "vk_apply"},
+		{"different stage", "renew", "vk_target", fmt.Errorf("%s: %w", secret, api.ErrAccess), "vk_target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := prefix + tc.want + suffix
+
+			got := historicalCaptchaRecoveryError(tc.action, tc.stage, tc.cause)
+
+			if got.Error() != want || errors.Unwrap(got) != nil {
+				t.Fatal("диагностика отличается от безопасного сообщения или оборачивает исходную ошибку")
+			}
+		})
+	}
+}
