@@ -212,7 +212,7 @@ func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, posts *rep
 var errHistoricalNotApplied = errors.New("historical VK edit not applied")
 
 func historicalCaptchaRecoveryError(action, stage string, cause error) error {
-	if action != "renew" || stage != "vk_apply" {
+	if (action != "renew" && action != "retry") || stage != "vk_apply" {
 		return fmt.Errorf("historical VK recovery failed at %s; check status before continuing", stage)
 	}
 
