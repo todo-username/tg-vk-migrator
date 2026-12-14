@@ -281,6 +281,16 @@ func TestHistoricalCommentEditability(t *testing.T) {
 			} else if err != ErrHistoricalCommentEditUnavailable || applied || edits != 0 || text != "old" || waits != 0 || finishes != 0 {
 				t.Fatalf("unsafe edit: %v edits=%d", err, edits)
 			}
+
+			if !tc.allowed {
+				text = "new"
+
+				_, changed, err := client.RepairPublishedText(ctx, 9, 201, 202, "old", "new", state, false, false)
+
+				if err != nil || changed || edits != 0 {
+					t.Fatalf("проверка применённой правки: ошибка %v, требуется правка %t, запросов записи %d", err, changed, edits)
+				}
+			}
 		})
 	}
 }

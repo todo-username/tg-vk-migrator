@@ -187,11 +187,17 @@ func ManageHistoricalCaptcha(ctx context.Context, cfg *config.Config, posts *rep
 
 	candidate := entry.candidate()
 	attempt := historicalLinkAttempt{candidate: candidate, recovering: true, hold: entry.Hold}
+	if action == "retry" || action == "renew" {
+		ctx = vk.WithHistoricalCommentEditability(ctx)
+	}
+
 	ctx = journal.checkpoint(ctx, entry, proof)
 	_, _, err = attempt.repairLinkPlan(ctx, posts, comments, client, pair, entry.Post, entry.Comment, plan, action != "check")
 	switch {
 	case errors.Is(err, vk.ErrLinkRepairConflict):
 		return "", errors.New("VK text, attachments or reply changed; historical edit remains blocked")
+	case errors.Is(err, vk.ErrHistoricalCommentEditUnavailable):
+		return "", errors.New("VK did not confirm that the comment can be edited; no edit was sent; historical edit remains blocked")
 	case errors.Is(err, errHistoricalNotApplied):
 		return "", errors.New("edit not applied; check status before retry or renew")
 	case err != nil:

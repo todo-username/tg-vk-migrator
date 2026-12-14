@@ -26,7 +26,7 @@ func TestHistoricalCaptchaRecovery(t *testing.T) {
 	for _, outcome := range []string{
 		"post", "comment", "image", "lost", "already", "repeat", "expired", "unsupported", "text", "attachment", "reply",
 		"plan", "pair", "closed", "token", "dry-run", "disabled", "operation", "widget", "normal", "denied", "missing key", "commit",
-		"renew", "rotated applied", "other account", "other app", "wrong owner", "legacy", "hold lost",
+		"renew", "retry cannot edit", "renew editability missing", "rotated applied", "other account", "other app", "wrong owner", "legacy", "hold lost",
 	} {
 		t.Run(outcome, func(t *testing.T) { testHistoricalCaptcha(t, outcome) })
 	}
@@ -140,8 +140,18 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 					record = 202
 				}
 			}
-			fmt.Fprintf(w, `{"response":{"items":[{"id":%d,"can_edit":%t,"owner_id":-9,"post_id":201,"text":%q,"reply_to_comment":%d,
-				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, record, outcome != "deferred" || record == 202, text, parent, photo)
+			editability := fmt.Sprintf(`"can_edit":%t,`, outcome != "deferred" || record == 202)
+			if edits > 0 {
+				switch outcome {
+				case "retry cannot edit":
+					editability = `"can_edit":false,`
+				case "renew editability missing":
+					editability = ""
+				}
+			}
+
+			fmt.Fprintf(w, `{"response":{"items":[{%s"id":%d,"owner_id":-9,"post_id":201,"text":%q,"reply_to_comment":%d,
+				"parents_stack":[12],"attachments":[{"type":"photo","photo":{"owner_id":-9,"id":%d,"access_key":"privateKey"}}]}]}}`, editability, record, text, parent, photo)
 		case "/method/" + method:
 			edits++
 			wantComment := strconv.FormatInt(id, 10)
@@ -214,7 +224,7 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 		t.Cleanup(limiter.Stop)
 		var provider vk.TokenProvider = vk.StaticToken(token)
 		switch outcome {
-		case "renew", "rotated applied", "other account", "other app", "wrong owner", "legacy":
+		case "renew", "renew editability missing", "rotated applied", "other account", "other app", "wrong owner", "legacy":
 			if outcome == "legacy" && token == "privateToken" {
 				break
 			}
@@ -380,7 +390,7 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			t.Fatal("unverified account read or edited the publication")
 		}
 		return
-	case "expired", "renew":
+	case "expired", "renew", "retry cannot edit", "renew editability missing":
 		j, err := s.documentJournal.lockHistorical()
 		if err != nil {
 			t.Fatal(err)
@@ -398,7 +408,7 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			t.Fatal("expired challenge used")
 		}
 		action := "retry"
-		if outcome == "renew" {
+		if outcome == "renew" || outcome == "renew editability missing" {
 			s = newService("refreshed")
 			if _, err := manage("retry"); err == nil || edits != 1 {
 				t.Fatal("ordinary retry accepted a rotated credential")
@@ -408,6 +418,28 @@ func testHistoricalCaptcha(t *testing.T, outcome string) {
 			}
 			action = "renew"
 		}
+		if outcome == "retry cannot edit" || outcome == "renew editability missing" {
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = manage(action)
+
+			if err == nil || err.Error() != "VK did not confirm that the comment can be edited; no edit was sent; historical edit remains blocked" || edits != 1 {
+				t.Fatal("недопустимая попытка редактирования или небезопасная диагностика")
+			}
+			if _, err := manage("check"); err == nil || !strings.Contains(err.Error(), "not applied") || edits != 1 {
+				t.Fatal("проверка результата недоступна или выполнила редактирование")
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || string(after) != string(before) {
+				t.Fatal("журнал изменился после отказа в редактировании")
+			}
+
+			return
+		}
+
 		if _, err := manage(action); err == nil || edits != 2 {
 			t.Fatal("expired challenge was not renewed")
 		}
