@@ -56,7 +56,7 @@ func (c *Client) readWallVideo(ctx context.Context, ref string) (string, error) 
 		}
 
 		switch {
-		case bool(item.IsDeleted):
+		case bool(item.IsDeleted) || wallVideoRestrictionReportsDeletion(item):
 			return "", ErrWallVideoDeleted
 		case item.ContentRestricted != 0:
 			return "", ErrWallVideoRestricted
@@ -78,6 +78,28 @@ func (c *Client) readWallVideo(ctx context.Context, ref string) (string, error) 
 	}
 
 	return "", ErrWallVideoMissing
+}
+
+func wallVideoRestrictionReportsDeletion(item wallVideo) bool {
+	if item.ContentRestricted != 1 || item.Processing != 0 || bool(item.Converting) ||
+		bool(item.Restriction.CanPlay) || (item.CanPlay != nil && bool(*item.CanPlay)) ||
+		strings.TrimSpace(item.Player) != "" || wallVideoHasStream(item.Files) {
+		return false
+	}
+
+	// В ответах без is_deleted сверяем точные сообщения VK и отклоняем несовпадающие причины ограничения.
+	deleted := false
+	for _, message := range []string{item.Restriction.Title, item.Restriction.Text, item.ContentRestrictedMessage} {
+		switch message {
+		case "":
+		case "Видео удалено", "Это видео удалено":
+			deleted = true
+		default:
+			return false
+		}
+	}
+
+	return deleted
 }
 
 // CheckWallVideo сверяет сохранённый ID. При wait временные состояния ожидаются в общем ограниченном окне.

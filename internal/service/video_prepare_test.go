@@ -101,6 +101,7 @@ func TestPublishChecksSavedWallVideoBeforeReuploading(t *testing.T) {
 	}{
 		{name: "ready"},
 		{name: "deleted", check: vk.ErrWallVideoDeleted, wantNew: true},
+		{name: "restricted", check: vk.ErrWallVideoRestricted},
 		{name: "missing", check: vk.ErrWallVideoMissing},
 		{name: "processing", check: vk.ErrWallVideoProcessing},
 		{name: "expired token", check: api.ErrAuth},
