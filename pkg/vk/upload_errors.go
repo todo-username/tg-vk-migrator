@@ -9,6 +9,7 @@ import (
 )
 
 var (
+	errVKTransport = errors.New("VK upload transport failed")
 	// ErrDocumentTooLarge означает подтверждённый HTTP 413 до docs.save.
 	ErrDocumentTooLarge = errors.New("VK rejected document size (HTTP 413)")
 	// ErrUploadBeforeSave означает, что запрос на создание постоянного объекта ещё не отправлялся.
@@ -33,7 +34,7 @@ func uploadTransportError(err error) error {
 			return context.DeadlineExceeded
 		}
 
-		return errors.New("VK upload transport failed")
+		return errVKTransport
 	}
 }
 

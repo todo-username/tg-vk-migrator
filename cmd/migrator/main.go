@@ -19,7 +19,7 @@ func main() {
 	defer log.Sync()
 
 	if len(os.Args) > 1 && (os.Args[1] == "backfill-comments" || os.Args[1] == "migrate-story" || os.Args[1] == "repair-link" ||
-		os.Args[1] == "exclude-album-photo" || os.Args[1] == "restore-album-photo" ||
+		os.Args[1] == "exclude-album-photo" || os.Args[1] == "restore-album-photo" || os.Args[1] == "restore-wall-video" ||
 		os.Args[1] == "exclude-comment-photo" || os.Args[1] == "restore-comment-photo" || os.Args[1] == "vk-document-captcha" ||
 		os.Args[1] == "vk-historical-captcha" || os.Args[1] == "export-document-gif" || os.Args[1] == "adopt-document-gif") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -73,6 +73,10 @@ func main() {
 }
 
 func runCommand(ctx context.Context, log logger.Logger, command string, args []string) error {
+	if command == "restore-wall-video" {
+		return runWallVideoRepair(ctx, log, args)
+	}
+
 	if command == "adopt-document-gif" {
 		return runAdoptDocumentGIF(ctx, log, args)
 	}

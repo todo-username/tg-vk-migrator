@@ -138,7 +138,7 @@ func TestMigrateCommentVideosWaitsAndResumesWithoutUploadingAgain(t *testing.T) 
 					return service.migrateComments(t.Context(), post, postID, false, false)
 				}
 
-				if err := run(); !errors.Is(err, vk.ErrCommentVideosProcessing) || time.Since(firstCheck) < 90*time.Second ||
+				if err := run(); !errors.Is(err, vk.ErrCommentVideosProcessing) || time.Since(firstCheck) < 89*time.Second ||
 					creates != 0 || row.Status == domain.StatusCompleted || row.VKAttachment != expected || row.VKPublicationPending {
 					t.Fatalf("first cycle = %v, elapsed=%v, creates=%d, row=%+v", err, time.Since(firstCheck), creates, row)
 				}

@@ -14,7 +14,7 @@ import (
 )
 
 func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
-	mp4 := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
+	mp4 := uploadVideoFixture(t)
 	m4a := []byte("\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A isom")
 	for _, tt := range []struct {
 		name, mime string
@@ -51,7 +51,7 @@ func TestUploadRoutesDocumentMP4UsingMIMEAndSignature(t *testing.T) {
 }
 
 func TestStoredDocumentMP4ResumesWithVideoReceipt(t *testing.T) {
-	payload := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
+	payload := uploadVideoFixture(t)
 	state := &postMediaState{media: domain.Media{ID: 99, TelegramMessageID: 163, TelegramFileType: domain.MediaTypeDocument}}
 	downloads, uploads := 0, 0
 	tg := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
@@ -84,7 +84,7 @@ func TestStoredDocumentMP4ResumesWithVideoReceipt(t *testing.T) {
 }
 
 func TestCommentDocumentMP4UsesVideoAttachment(t *testing.T) {
-	payload := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x00\x00mp42isom")
+	payload := uploadVideoFixture(t)
 	tg := retryCommentDownloader{&MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
 		return &telegram.DownloadedFile{Type: domain.MediaTypeDocument, MimeType: "video/mp4", Data: payload}, nil
 	}}}

@@ -54,6 +54,8 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 	kindByID := make(map[int]string)
 	photos := make(map[int][]byte)
 	photoIDs := make(map[string]int)
+	videos := make(map[int][]byte)
+	videoIDs := make(map[string]int)
 	var wantAttachments [][]string
 	for _, post := range tests {
 		var attachments []string
@@ -92,6 +94,9 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 				if kind == domain.MediaTypePhoto {
 					data := testPhotoJPEG(t, len(photos)+1, 4)
 					photos[id], photoIDs[string(data)] = data, id
+				} else {
+					data := uploadVideoFixture(t, "-metadata", fmt.Sprintf("title=%d", id))
+					videos[id], videoIDs[string(data)] = data, id
 				}
 				msg.Media = []telegram.Media{{MessageID: id, Type: kind}}
 				attachments = append(attachments, fmt.Sprintf("%s-98765_%d", kind, id))
@@ -183,7 +188,7 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 			}
 			data := photos[id]
 			if data == nil {
-				data = []byte(fmt.Sprint(id))
+				data = videos[id]
 			}
 			return &telegram.DownloadedFile{Type: kindByID[id], Data: data}, nil
 		},
@@ -198,7 +203,12 @@ func TestAuditHistoricalMigrationOnIsolatedPostgres(t *testing.T) {
 				}
 				return kind, fmt.Sprintf("-%d_%d", groupID, id), nil
 			}
-			return kind, fmt.Sprintf("-%d_%s", groupID, data), nil
+			id, ok := videoIDs[string(data)]
+			if !ok {
+				t.Fatal("uploaded unknown or modified video")
+			}
+
+			return kind, fmt.Sprintf("-%d_%d", groupID, id), nil
 		}
 	}
 	vkClient := &MockVKClient{

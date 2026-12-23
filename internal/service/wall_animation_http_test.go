@@ -157,11 +157,11 @@ func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 		wantKind                             string
 		completed, postPending, mediaPending bool
 	}{
-		{name: "wall refuses single GIF", failure: "wall GIF", wantCalls: "server upload save wall video bytes wall", wantKind: "video", completed: true},
-		{name: "mixed post restarts after saving fallback MP4", failure: "wall GIF", mixed: true, wantCalls: "server upload save wall wall video bytes wall wall", wantKind: "video", completed: true},
-		{name: "temporary transfer then explicit refusal", failure: "transfer GIF", wantCalls: "server upload server upload video bytes wall", wantKind: "video", completed: true},
+		{name: "wall refuses single GIF", failure: "wall GIF", wantCalls: "server upload save wall video bytes ready wall", wantKind: "video", completed: true},
+		{name: "mixed post restarts after saving fallback MP4", failure: "wall GIF", mixed: true, wantCalls: "server upload save wall wall video bytes ready wall ready ready wall", wantKind: "video", completed: true},
+		{name: "temporary transfer then explicit refusal", failure: "transfer GIF", wantCalls: "server upload server upload video bytes ready wall", wantKind: "video", completed: true},
 		{name: "temporary transfer then success", failure: "transfer temporary", wantCalls: "server upload server upload save wall", wantKind: "doc", completed: true},
-		{name: "explicit docs.save format refusal", failure: "save GIF", wantCalls: "server upload save video bytes wall", wantKind: "video", completed: true},
+		{name: "explicit docs.save format refusal", failure: "save GIF", wantCalls: "server upload save video bytes ready wall", wantKind: "video", completed: true},
 		{name: "ambiguous docs.save", failure: "save unknown", wantCalls: "server upload save", mediaPending: true},
 		{name: "ambiguous wall.post", failure: "wall unknown", wantCalls: "server upload save wall", wantKind: "doc", postPending: true},
 		{name: "ambiguous fallback video.save", failure: "video unknown", wantCalls: "server upload save wall video", wantKind: "doc", mediaPending: true},
@@ -216,6 +216,9 @@ func TestWallGIFFallbackHonorsVKPublicationBoundaries(t *testing.T) {
 				case "/method/docs.getById":
 					calls = append(calls, "lookup")
 					response([]map[string]any{{"owner_id": -9, "id": 42, "ext": "gif"}})
+				case "/method/video.get":
+					calls = append(calls, "ready")
+					response(map[string]any{"items": []map[string]any{{"owner_id": -9, "id": 43, "player": "https://vk.example/player"}}})
 				case "/method/video.save":
 					calls = append(calls, "video")
 					if r.FormValue("wallpost") != "0" {
@@ -583,6 +586,8 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 					default:
 						t.Error("unexpected attachment")
 					}
+				case "/method/video.get":
+					response(map[string]any{"items": []map[string]any{{"owner_id": -210012341, "id": 7, "player": "https://vk.example/player"}}})
 				case "/method/video.save":
 					if outcome != "gif refusal" && outcome != "contextual" && outcome != "contextual no key" && outcome != "already keyed" || r.FormValue("wallpost") != "0" {
 						t.Error("unexpected fallback video.save")
@@ -663,7 +668,7 @@ func TestResumeSavedWallGIFWithAccessKey(t *testing.T) {
 				wantPayloads[0] += ",photo-210012341_9"
 			}
 			if outcome == "gif refusal" || outcome == "contextual" || outcome == "contextual no key" || outcome == "already keyed" {
-				wantCalls = append(wantCalls, "/method/video.save", "/video", "/method/wall.post")
+				wantCalls = append(wantCalls, "/method/video.save", "/video", "/method/video.get", "/method/wall.post")
 				wantPayloads = append(wantPayloads, "video-210012341_7")
 				wantID, wantDownloads = "-210012341_7", 1
 			}

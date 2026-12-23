@@ -44,7 +44,7 @@ func createMedia(ctx context.Context, db commentQueries, media *domain.Media) er
 func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*domain.Media, error) {
 	query := `
 		SELECT id, post_id, telegram_file_id, telegram_message_id, telegram_media_index, telegram_file_type,
-			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending, exclusion_reason,
+			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending, vk_video_reservation, exclusion_reason,
 			   exclusion_reason <> '' AND restored_at IS NULL
 		FROM media
 		WHERE post_id = $1
@@ -73,6 +73,7 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 			&media.Status,
 			&media.RetryCount,
 			&media.VKUploadPending,
+			&media.VKVideoReservation,
 			&media.ExclusionReason,
 			&media.Excluded,
 		)
@@ -148,4 +149,18 @@ func (r *MediaRepository) SaveDocumentAccessKey(ctx context.Context, mediaID int
 		  AND status = 'completed' AND NOT vk_upload_pending`, newID, mediaID, oldID)
 
 	return requirePublicationUpdate(result, err, fmt.Sprintf("saved document receipt changed for media %d", mediaID))
+}
+
+// FinishWallVideoRepair меняет привязку только после подтверждения фактического вложения на стене.
+func (r *MediaRepository) FinishWallVideoRepair(ctx context.Context, mediaID int64, previous, reservation, replacement string) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE media
+		SET vk_attachment_id = $4::text, vk_upload_pending = FALSE, vk_video_reservation = '',
+		    uploaded_at = CASE WHEN vk_attachment_id = $4::text THEN uploaded_at ELSE NOW() END,
+		    error_message = NULL
+		WHERE id = $1 AND vk_attachment_type = 'video' AND status = 'completed'
+		  AND vk_attachment_id = $2 AND vk_video_reservation = $3
+		  AND vk_upload_pending = ($3 <> '')`, mediaID, previous, reservation, replacement)
+
+	return requirePublicationUpdate(result, err, fmt.Sprintf("cannot save verified wall video for media %d", mediaID))
 }

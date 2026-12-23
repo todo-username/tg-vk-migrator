@@ -818,6 +818,10 @@ func (m *MockVKClient) UploadVideo(ctx context.Context, groupID int64, fileBytes
 	return "", "", nil
 }
 
+func (m *MockVKClient) CheckWallVideo(_ context.Context, attachment string, _ bool) (string, error) {
+	return attachment, nil
+}
+
 func (m *MockVKClient) UploadWallGIF(ctx context.Context, groupID int64, fileBytes []byte, fileName string) (string, string, error) {
 	return m.UploadDocument(ctx, groupID, fileBytes, fileName)
 }

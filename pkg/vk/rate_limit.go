@@ -34,6 +34,12 @@ func (t rateLimitTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, errors.New("unexpected VK CAPTCHA request redirect")
 	}
 
+	if req.Context().Value(wallVideoReadContextKey{}) != nil && resp.StatusCode >= 500 && resp.StatusCode < 600 {
+		resp.Body.Close()
+
+		return nil, errVKTransport
+	}
+
 	if resp.StatusCode != http.StatusTooManyRequests {
 		if err := readCaptchaResponse(req, resp); err != nil {
 			return nil, err

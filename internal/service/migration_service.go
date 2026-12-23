@@ -114,6 +114,7 @@ type VKClient interface {
 	PublishStory(ctx context.Context, groupID int64, uploadResult string) (int64, error)
 	SetGroupAvatar(ctx context.Context, groupID int64, image []byte) error
 	SetChatAvatar(ctx context.Context, chatID int64, image []byte) error
+	CheckWallVideo(ctx context.Context, attachment string, wait bool) (string, error)
 	CheckWallPost(ctx context.Context, groupID, postID int64) error
 }
 
@@ -1298,6 +1299,25 @@ func (s *MigrationService) publishPost(ctx context.Context, post *domain.Post) (
 
 // submitWallPost разрешает менять вложения после явного отказа и успешного снятия исходного резервирования.
 func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post, text string, attachments []string) (int64, bool, error) {
+	// Все квитанции уже сохранены. Сбой чтения откладывает публикацию и не инициирует повторную загрузку.
+	videoCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	for i, attachment := range attachments {
+		if !strings.HasPrefix(attachment, "video") {
+			continue
+		}
+
+		ready, err := s.vkClient.CheckWallVideo(videoCtx, attachment, true)
+		if err != nil {
+			return 0, false, fmt.Errorf("verify wall video at position %d: %w", i+1, err)
+		}
+		if ready != attachment {
+			attachments = slices.Clone(attachments)
+			attachments[i] = ready
+		}
+	}
+
 	var guid string
 	if err := reserveVKOperation(ctx,
 		func(ctx context.Context) error {
@@ -1417,6 +1437,18 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 		}
 	}
 
+	// Собираем список до создания пакетного загрузчика Telegram.
+	deletedVideos := make(map[int64]bool)
+	for _, media := range mediaList {
+		if media.VKUploadPending || media.Excluded || media.Status != domain.StatusCompleted ||
+			media.VKAttachmentType != domain.MediaTypeVideo || media.VKAttachmentID == "" {
+			continue
+		}
+
+		_, err := s.vkClient.CheckWallVideo(ctx, "video"+media.VKAttachmentID, false)
+		deletedVideos[media.ID] = errors.Is(err, vk.ErrWallVideoDeleted)
+	}
+
 	var download func(context.Context, int, int, int64) (*telegram.DownloadedFile, error)
 	for i, media := range mediaList {
 		audioOnly = audioOnly && media.TelegramFileType == domain.MediaTypeAudio
@@ -1431,18 +1463,18 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 			continue
 		}
 
-		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" {
+		if media.Status == domain.StatusCompleted && media.VKAttachmentID != "" && !deletedVideos[media.ID] {
 			attachments = append(attachments, media.VKAttachmentType+media.VKAttachmentID)
 			continue
 		}
 
 		if download == nil {
-			var messageIDs []int
-			for _, item := range mediaList[i:] {
+			messageIDs := []int{media.TelegramMessageID}
+			for _, item := range mediaList[i+1:] {
 				if item.VKUploadPending {
 					break
 				}
-				if !item.Excluded && (item.Status != domain.StatusCompleted || item.VKAttachmentID == "") {
+				if !item.Excluded && (item.Status != domain.StatusCompleted || item.VKAttachmentID == "" || deletedVideos[item.ID]) {
 					messageIDs = append(messageIDs, item.TelegramMessageID)
 				}
 			}
@@ -1513,7 +1545,15 @@ func (s *MigrationService) uploadMediaWithStart(ctx context.Context, groupID int
 	case domain.MediaTypePhoto:
 		return send(uploadPhoto, file.Data, file.FileName)
 	case domain.MediaTypeVideo:
-		return send(s.vkClient.UploadVideo, file.Data, file.FileName)
+		prepared, err := prepareUploadVideo(ctx, file)
+		if err != nil {
+			return "", "", err
+		}
+		if s.cfg != nil && s.cfg.MaxFileSizeBytes() > 0 && int64(len(prepared.Data)) > s.cfg.MaxFileSizeBytes() {
+			return "", "", fmt.Errorf("%w: normalized file exceeds MAX_FILE_SIZE_MB", errInvalidUploadVideo)
+		}
+
+		return send(s.vkClient.UploadVideo, prepared.Data, prepared.FileName)
 	case domain.MediaTypeTGS:
 		gif, err := tgsAsGIF(ctx, file.Data)
 		if err != nil {

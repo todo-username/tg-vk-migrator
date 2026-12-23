@@ -101,6 +101,7 @@ func (r *roundPostRow) Next(values []driver.Value) error {
 }
 
 func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
+	payload := uploadVideoFixture(t)
 	var saves, transfers, wallPosts, automaticPosts atomic.Int32
 	var suppressWallPost atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +129,8 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 				}
 			}
 			fmt.Fprint(w, `{"video_id":203}`)
+		case "/method/video.get":
+			fmt.Fprint(w, `{"response":{"items":[{"owner_id":-9,"id":203,"player":"https://vk.example/player"}]}}`)
 		case "/method/wall.post":
 			wallPosts.Add(1)
 			if r.FormValue("attachments") != "video-9_203_round_key" || r.FormValue("owner_id") != "-9" || r.FormValue("guid") != "d68bebd0de574e759eaa816456abb89d" {
@@ -163,7 +166,7 @@ func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 			if sourceID != 22 {
 				t.Fatalf("unexpected Telegram video source %d", sourceID)
 			}
-			return &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "round.mp4", Data: []byte("round-video")}, nil
+			return &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "round.mp4", Data: payload}, nil
 		},
 		GetCommentThreadsFunc: func(context.Context, int64, []int) (map[int]telegram.CommentThread, error) {
 			discussionReads++

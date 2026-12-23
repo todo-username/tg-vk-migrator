@@ -58,6 +58,7 @@ type Media struct {
 	VKAttachmentType   string
 	VKAttachmentID     string
 	VKUploadPending    bool
+	VKVideoReservation string
 	Status             string
 	ExclusionReason    string
 	Excluded           bool

@@ -563,8 +563,6 @@ func (c *Client) UploadVideo(ctx context.Context, groupID int64, fileBytes []byt
 		return "", "", errors.New("VK did not confirm the video transfer")
 	}
 
-	time.Sleep(5 * time.Second)
-
 	c.log.Info("Video uploaded to VK",
 		"attachment", attachmentID, "has_access_key", videoSave.AccessKey != "")
 

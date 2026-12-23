@@ -216,7 +216,7 @@ docker compose exec migrator ./migrator vk-historical-captcha status
 ```bash
 op='ЗНАЧЕНИЕ_ИЗ_СТАТУСА'
 run_migration_command vk-historical-captcha check --operation "$op"
-run_migration_command vk-historical-captcha resume-web --operation "$op"
+DATABASE_URL="$DATABASE_URL" go run ./cmd/migrator vk-historical-captcha resume-web --operation "$op"
 run_migration_command vk-historical-captcha retry --operation "$op"
 ```
 
@@ -224,7 +224,9 @@ run_migration_command vk-historical-captcha retry --operation "$op"
   и подтверждён, команда завершает операцию в БД и снимает блокировку.
   В состоянии `hold` команда только сверяет результат, карантин сохраняется.
   Для `sent` начните с этой команды.
-- Для `captcha` запустите `resume-web`. Откройте одноразовый локальный адрес
+- Для `captcha` запустите `resume-web` нативно из корня проекта с
+  [локальным DATABASE_URL](../README.md#запуск-вне-docker).
+  Из примера возьмите только присваивание `DATABASE_URL`. Используйте тот же каталог сессии, ключ журнала и токен. Откройте одноразовый локальный адрес
   в браузере на той же машине или через защищённый SSH-туннель. Пройдите
   виджет VK или введите код с картинки вручную. Не пересылайте адрес и ответ.
   Откройте страницу до напечатанного в терминале срока. Для исторической правки
@@ -370,14 +372,14 @@ target=(--channel-id -1001234567890 --group-id 123456789 --post-id 11
 ```bash
 run_migration_command vk-document-captcha status "${target[@]}"
 run_migration_command vk-document-captcha show "${target[@]}" --challenge-file /root/session/challenge.txt
-run_migration_command vk-document-captcha resume-web "${target[@]}"
+DATABASE_URL="$DATABASE_URL" go run ./cmd/migrator vk-document-captcha resume-web "${target[@]}"
 run_migration_command vk-document-captcha resume "${target[@]}"
 ```
 
 - `status` показывает этап, использование обновления и доступность браузерной проверки.
   Для `sent` результат отправки не определён. Не повторяйте её вслепую.
 - `show` сохраняет адрес проверки в новый файл с правами `0600`. Не пересылайте его.
-- `resume-web` для `captcha` открывает временный сервер на loopback. Откройте
+- `resume-web` для `captcha` запускается нативно с тем же каталогом сессии, ключом, токеном и локальным `DATABASE_URL`. Сервер слушает loopback. Откройте
   напечатанный адрес на той же машине, завершите официальный виджет вручную.
   Для VPS нужен защищённый доступ к этому локальному порту. При закрытии виджета,
   истечении проверки или отсутствии необходимых данных подтверждения операция
@@ -780,3 +782,35 @@ PostgreSQL, и при запуске на то же сообщество мог�
 - `bash scripts/uninstall.sh --volumes` отдельно запрашивает подтверждение удаления
   тома PostgreSQL и предлагает создать дамп. Файлы проекта и сессии сохраняются.
 - `make help` выводит доступные команды, включая `make test` и `make lint`.
+
+
+## Восстановление одного видео существующего поста
+
+Сначала сверяйте пост и видео через `wall.getById` и `video.get`. Укажите
+проверенные ID поста, исходного сообщения с видео, строки `media` и текущего
+вложения. Первый Telegram ID альбома передаётся отдельно. Запускайте
+команду при остановленном фоновом миграторе через `run_migration_command`
+или нативно с локальной строкой подключения.
+
+```bash
+target=(
+  --channel-id TELEGRAM_CHANNEL --tg-post-id FIRST_MESSAGE
+  --tg-media-id VIDEO_MESSAGE --media-id MEDIA_ROW --vk-post-id VK_POST
+  --wall-video videoOWNER_ID_VIDEO_ID
+)
+run_migration_command restore-wall-video "${target[@]}" --adopt
+```
+
+`--adopt` проверяет уже установленное рабочее видео и сохраняет его ID в
+PostgreSQL. Для загрузки замены передайте `--local-file` вместо `--adopt`.
+Путь должен быть доступен процессу мигратора. При контейнерном запуске
+подключите файл отдельным монтированием только для чтения.
+
+Если `video.get` пропускает старый объект, `--confirm-missing` разрешает
+замену только после независимой проверки администратором. Ошибки доступа,
+авторизации, CAPTCHA и статус обработки останавливают замену. При обрыве
+повторяйте исходную команду с теми же ID. Она проверит сохранённую
+резервацию и фактическую позицию на стене. При неизвестном результате
+резервации без ID требуется ручная сверка. Если VK скрывает ID или позицию
+старого вложения, команда останавливается до возможности подтвердить
+снимок поста.

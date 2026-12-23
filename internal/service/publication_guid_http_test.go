@@ -146,10 +146,10 @@ func TestIndependentMigrationsAvoidVKGUIDReplay(t *testing.T) {
 			posts[guid] = id
 			response(map[string]int64{"post_id": id})
 		case "/method/video.get":
-			var items []map[string]int64
+			var items []map[string]any
 			for _, id := range strings.Split(r.FormValue("videos"), ",") {
 				n, _ := strconv.ParseInt(strings.TrimPrefix(id, "-9_"), 10, 64)
-				items = append(items, map[string]int64{"owner_id": -9, "id": n})
+				items = append(items, map[string]any{"owner_id": -9, "id": n, "player": "https://vk.example/player"})
 			}
 			response(map[string]any{"items": items})
 		case "/method/wall.createComment":

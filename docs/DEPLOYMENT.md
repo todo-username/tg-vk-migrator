@@ -16,8 +16,8 @@ docker compose logs --tail=100 migrator
 bash scripts/monitor.sh
 ```
 
-Контейнер мигратора использует сеть хоста и подключается к PostgreSQL по
-`POSTGRES_HOST:POSTGRES_PORT`. В шаблоне PostgreSQL доступен только на
+Контейнер мигратора подключается к PostgreSQL по
+`postgres:5432` во внутренней сети Compose. В шаблоне PostgreSQL доступен с хоста только на
 loopback-интерфейсе. Параметры описаны в [README](../README.md#подключение-postgresql).
 
 ## Мониторинг и резервные копии

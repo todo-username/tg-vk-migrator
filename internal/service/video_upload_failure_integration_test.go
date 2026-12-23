@@ -52,7 +52,7 @@ func TestCommentVideoUploadFailuresOnIsolatedPostgres(t *testing.T) {
 				CreatedAt: time.Unix(2, 0), Status: domain.StatusPending, Text: "Подпись", TelegramAudioOnly: &audioOnly}); err != nil {
 				t.Fatal(err)
 			}
-			file := telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "fixture.mp4", Data: []byte("неизменяемые байты")}
+			file := telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "fixture.mp4", Data: uploadVideoFixture(t)}
 			downloader := &videoCommentDownload{file: file}
 			log := &audioUploadLog{}
 			var mu sync.Mutex
@@ -199,6 +199,7 @@ func TestPostVideoUploadReservationOnIsolatedPostgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
+			payload := uploadVideoFixture(t)
 			openDB := openIsolatedAuditDB(t)
 			db := openDB()
 			if err := repository.RunMigrations(db); err != nil {
@@ -245,6 +246,13 @@ func TestPostVideoUploadReservationOnIsolatedPostgres(t *testing.T) {
 						t.Errorf("до multipart не сохранена отдельная незавершённая квитанция: %+v, %v", s, err)
 					}
 					publicationJSON(t, w, tc.reply)
+				case "/method/video.get":
+					if r.FormValue("videos") != reservation {
+						t.Error("проверен другой объект вместо сохранённого видео")
+					}
+					publicationJSON(t, w, map[string]any{"response": map[string]any{
+						"items": []map[string]any{{"owner_id": -9, "id": 43, "player": "https://vk.example/player"}},
+					}})
 				default:
 					t.Errorf("неожиданный запрос %s", r.URL.Path)
 					w.WriteHeader(http.StatusBadRequest)
@@ -253,7 +261,7 @@ func TestPostVideoUploadReservationOnIsolatedPostgres(t *testing.T) {
 			downloads := 0
 			downloader := &MockTGClient{DownloadMediaFunc: func(context.Context, int64, int, int, int64) (*telegram.DownloadedFile, error) {
 				downloads++
-				return &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "fixture.mp4", Data: []byte("mp4")}, nil
+				return &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "fixture.mp4", Data: payload}, nil
 			}}
 			service := &MigrationService{tgClient: downloader, mediaRepo: repository.NewMediaRepository(db),
 				cfg: &config.Config{RetryMaxAttempts: 3}, log: log, vkClient: client}
@@ -272,7 +280,11 @@ func TestPostVideoUploadReservationOnIsolatedPostgres(t *testing.T) {
 			mu.Lock()
 			requests := slices.Clone(calls)
 			mu.Unlock()
-			if dbErr != nil || downloads != 1 || !slices.Equal(requests, []string{"/method/video.save", "/video-upload"}) {
+			wantRequests := []string{"/method/video.save", "/video-upload"}
+			if tc.confirmed {
+				wantRequests = append(wantRequests, "/method/video.get")
+			}
+			if dbErr != nil || downloads != 1 || !slices.Equal(requests, wantRequests) {
 				t.Fatalf("чтение БД: %v, скачивания: %d, запросы: %v", dbErr, downloads, requests)
 			}
 			if tc.confirmed {

@@ -127,6 +127,12 @@ func TestMixedAlbumPhotoExclusionAndRestartRecovery(t *testing.T) {
 			fmt.Fprint(w, `{"server":1,"photo":"[1]","hash":"fixture"}`)
 		case "/method/photos.saveWallPhoto":
 			fmt.Fprintf(w, `{"response":[{"owner_id":-9,"id":%d}]}`, uploads[len(uploads)-1])
+		case "/method/video.get":
+			id, err := strconv.Atoi(strings.TrimPrefix(r.FormValue("videos"), "-9_"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(w, `{"response":{"items":[{"owner_id":-9,"id":%d,"player":"https://vk.example/player"}]}}`, id)
 		case "/method/wall.post":
 			creates++
 			visible = strings.Split(r.FormValue("attachments"), ",")

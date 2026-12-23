@@ -8,6 +8,7 @@ import (
 	"github.com/telegram-vk-migrator/internal/config"
 	"github.com/telegram-vk-migrator/internal/domain"
 	"github.com/telegram-vk-migrator/internal/repository"
+	"github.com/telegram-vk-migrator/internal/service"
 )
 
 // ExcludeAlbumPhoto записывает ручное разрешение без подключения к Telegram и VK.
@@ -45,4 +46,15 @@ func (a *App) ManageCommentPhoto(ctx context.Context, channelID, postID, vkPostI
 	return a.migrationService.ManageCommentPhoto(ctx, domain.ChannelMapping{
 		TelegramChannelID: channelID, VKGroupID: groupID,
 	}, postID, vkPostID, commentID, messageID, slot, reason, restore)
+}
+
+func (a *App) RepairWallVideo(ctx context.Context, channelID int64, request service.WallVideoRepair) error {
+	groupID, ok := a.cfg.ChannelMappings[channelID]
+	if !ok || groupID <= 0 {
+		return errors.New("requested Telegram → VK pair is not configured")
+	}
+
+	return a.migrationService.RepairWallVideo(ctx, domain.ChannelMapping{
+		TelegramChannelID: channelID, VKGroupID: groupID,
+	}, request)
 }

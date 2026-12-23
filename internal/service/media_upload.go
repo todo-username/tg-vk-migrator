@@ -94,7 +94,7 @@ func uploadRejected(err error) bool {
 // При сбое передачи может помочь новый URL.
 // Явные отказы VK по правам или параметрам требуют действий за пределами цикла повторов.
 func permanentMediaError(err error) bool {
-	return errors.Is(err, errInvalidPhoto) || errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
+	return errors.Is(err, errInvalidPhoto) || errors.Is(err, errInvalidUploadVideo) || errors.Is(err, api.ErrParam) || errors.Is(err, api.ErrAuth) ||
 		errors.Is(err, api.ErrAccess) || errors.Is(err, api.ErrPermission) ||
 		errors.Is(err, vk.ErrDocumentTooLarge) || errors.Is(err, vk.ErrDocumentUploadDenied) || vk.IsDocumentFormatRejected(err)
 }

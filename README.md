@@ -17,8 +17,9 @@
 
 Нужны Docker Engine с плагином Compose, аккаунт Telegram с доступом к
 исходным каналам и пользовательский аккаунт VK с правами в целевых
-сообществах. Compose-конфигурация использует сеть хоста для мигратора
-и рассчитана на Docker Engine в Linux.
+сообществах. Та же конфигурация Compose работает с Docker Engine
+на Linux и Docker Desktop на macOS. Оба сервиса соединены внутренней
+сетью Docker.
 
 1. Откройте корень скачанного проекта. Если `.env` ещё нет, скопируйте пример конфигурации.
 
@@ -68,6 +69,10 @@
    ```bash
    docker compose run --rm --no-deps migrator ./vk_auth
    ```
+
+   Для автоматического callback запустите `go run ./cmd/vk_auth` из корня проекта
+   на машине с браузером. Сервер callback слушает loopback. Контейнерная
+   авторизация принимает тот же URL через терминал.
 
    Утилита сохраняет токен в `session/vk_token.json`. Альтернативно задайте
    пользовательский `VK_ACCESS_TOKEN` в `.env`. Существующий файл VK ID
@@ -152,7 +157,7 @@ FFmpeg и рендерер TGS используют отдельные врем�
 | `VK_AUTO_WALL_CLEANUP` | Разрешить удаление подтверждённых дополнительных записей VK | `false` |
 | `VK_AUTO_WALL_PAIR` | Ручная привязка дополнительной записи к видео | Пусто |
 | `VK_CHAT_MAPPINGS` | JSON-сопоставление чатов для переноса аватарок | Пусто |
-| `POSTGRES_HOST` | Адрес PostgreSQL для мигратора в сети хоста | `127.0.0.1` в шаблоне |
+| `POSTGRES_HOST` | Адрес для нативных утилит | `127.0.0.1` в шаблоне |
 | `POSTGRES_BIND_ADDRESS` | Интерфейс публикации порта | `127.0.0.1` в шаблоне |
 | `POSTGRES_PORT` | Порт на хосте | `5432` в шаблоне |
 | `POSTGRES_DB`, `POSTGRES_USER` | База и роль PostgreSQL | `telegram_vk` в шаблоне |
@@ -235,13 +240,20 @@ JPEG вычисляется только как дополнительный э�
 Если `cjpeg` недоступен или SHA-256 копии не совпадает, этот эталон не подтверждает вложение.
 Для запуска мигратора нужна непустая `DATABASE_URL`. Задайте её в окружении
 процесса или в `.env`, который приложение читает при запуске.
-Для допустимых в формуле Compose реквизитов строку можно получить из тех же
-параметров без записи в файл. Пример для Bash, Docker Compose CLI и Python 3:
+В Compose Linux и macOS используют внутренний адрес `postgres:5432`.
+Нативная утилита подключается через порт, опубликованный на loopback хоста.
+Пример для Bash, Docker Compose CLI и Python 3 получает адрес из Compose
+без записи строки подключения в файл:
 
 ```bash
 set -o pipefail
-DATABASE_URL=$(docker compose config --format json |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["services"]["migrator"]["environment"]["DATABASE_URL"])') &&
+DATABASE_URL=$(docker compose config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+url = services["migrator"]["environment"]["DATABASE_URL"]
+port = next(p["published"] for p in services["postgres"]["ports"] if p["target"] == 5432)
+print(url.replace("@postgres:5432/", f"@127.0.0.1:{port}/", 1))
+') &&
   DATABASE_URL="$DATABASE_URL" go run ./cmd/migrator
 ```
 

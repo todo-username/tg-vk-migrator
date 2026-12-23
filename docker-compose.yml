@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     ports:
-      - "${POSTGRES_BIND_ADDRESS}:${POSTGRES_PORT}:5432"
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,7 +25,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: telegram-vk-migrator
-    network_mode: host
+    networks:
+      - migrator-network
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,7 +43,7 @@ services:
       VK_ACCESS_TOKEN: ${VK_ACCESS_TOKEN:-}
       VK_SCOPE: ${VK_SCOPE:-}
 
-      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE}"
+      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE:-disable}"
 
       CHANNEL_MAPPINGS: ${CHANNEL_MAPPINGS}
       EXISTING_POST_MAPPINGS: ${EXISTING_POST_MAPPINGS:-}
