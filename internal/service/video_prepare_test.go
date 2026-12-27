@@ -92,6 +92,37 @@ func TestPrepareUploadVideo(t *testing.T) {
 	}
 }
 
+func TestPrepareUploadVideoPreservesVideoTracks(t *testing.T) {
+	for _, codec := range []string{"libx264", "mpeg4"} {
+		t.Run(codec, func(t *testing.T) {
+			dir := t.TempDir()
+			input, output := filepath.Join(dir, "source.mov"), filepath.Join(dir, "normalized.mp4")
+			runAudioTool(t, nil, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=48x64:r=12:d=1",
+				"-f", "lavfi", "-i", "testsrc2=s=64x48:r=12:d=1", "-map", "0:v", "-map", "1:v",
+				"-c:v", codec, "-threads:v", "1", "-pix_fmt", "yuv420p", input)
+			data, err := os.ReadFile(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := &telegram.DownloadedFile{Type: domain.MediaTypeVideo, FileName: "source.mov", Data: data}
+
+			normalized, err := prepareUploadVideo(t.Context(), file)
+
+			if err != nil || normalized == file {
+				t.Fatalf("MOV normalization = %v", err)
+			}
+			if err := os.WriteFile(output, normalized.Data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			probe, err := probeUploadVideo(t.Context(), output)
+			if err != nil || len(probe.Streams) != 2 || probe.Streams[0].CodecName != "h264" || probe.Streams[1].CodecName != "h264" ||
+				probe.Streams[0].Width != 48 || probe.Streams[0].Height != 64 || probe.Streams[1].Width != 64 || probe.Streams[1].Height != 48 {
+				t.Fatalf("normalization lost or changed video tracks: %+v: %v", probe.Streams, err)
+			}
+		})
+	}
+}
+
 func TestPublishChecksSavedWallVideoBeforeReuploading(t *testing.T) {
 	payload := uploadVideoFixture(t)
 	for _, tc := range []struct {

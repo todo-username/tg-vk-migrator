@@ -24,6 +24,8 @@ var ErrCommentAttachmentsMissing = errors.New("VK comment is missing expected at
 // Перезаписывать комментарий при этом нельзя.
 var ErrCommentPhotoUnverified = errors.New("VK comment photo correspondence is unverified")
 
+type commentRestoreEditKey struct{}
+
 func (c *Client) VerifyCommentTarget(ctx context.Context, groupID, postID, commentID int64) error {
 	_, err := c.readComment(ctx, groupID, postID, commentID)
 
@@ -93,7 +95,9 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 		}
 	}
 
-	if err := c.EditComment(ctx, groupID, commentID, text, editAttachments...); err != nil {
+	// После отказа VK новая попытка должна заново сверить комментарий.
+	editCtx := context.WithValue(ctx, commentRestoreEditKey{}, true)
+	if err := c.EditComment(editCtx, groupID, commentID, text, editAttachments...); err != nil {
 		return err
 	}
 

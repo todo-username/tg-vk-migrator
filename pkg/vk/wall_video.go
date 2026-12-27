@@ -55,11 +55,11 @@ func (c *Client) readWallVideo(ctx context.Context, ref string) (string, error) 
 		return "", fmt.Errorf("check %s: %w", id, err)
 	}
 
-	if len(response.Items) > 1 {
-		return "", errWallVideoAmbiguous
-	}
-	if len(response.Items) == 0 || response.Items[0].ToAttachment() != id {
+	if response.Items != nil && len(response.Items) == 0 {
 		return "", ErrWallVideoMissing
+	}
+	if len(response.Items) != 1 || response.Items[0].ToAttachment() != id {
+		return "", errWallVideoAmbiguous
 	}
 
 	item := response.Items[0]

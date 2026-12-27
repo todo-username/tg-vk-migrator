@@ -38,8 +38,10 @@ func TestCheckWallVideoDistinguishesAPIResponses(t *testing.T) {
 		want error
 	}{
 		{"ready", `{"response":{"items":[{"owner_id":-9,"id":42,"player":"https://vk.example/player","access_key":"new_key"}]}}`, nil},
-		{"other owner", `{"response":{"items":[{"owner_id":9,"id":42,"player":"https://vk.example/player"}]}}`, ErrWallVideoMissing},
+		{"other owner", `{"response":{"items":[{"owner_id":9,"id":42,"player":"https://vk.example/player"}]}}`, errWallVideoAmbiguous},
+		{"other video", `{"response":{"items":[{"owner_id":-9,"id":43,"is_deleted":1}]}}`, errWallVideoAmbiguous},
 		{"missing", `{"response":{"items":[]}}`, ErrWallVideoMissing},
+		{"missing items field", `{"response":{"count":0}}`, errWallVideoAmbiguous},
 		{"deleted", `{"response":{"items":[{"owner_id":-9,"id":42,"is_deleted":1}]}}`, ErrWallVideoDeleted},
 		{
 			"deleted by restriction",

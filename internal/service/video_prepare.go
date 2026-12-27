@@ -107,7 +107,7 @@ func prepareUploadVideo(ctx context.Context, file *telegram.DownloadedFile) (*te
 
 	output := filepath.Join(dir, "output.mp4")
 	args := videoFFmpegArgs(input)
-	args = append(args, "-map", "0:V:0", "-map", "0:a?", "-sn", "-dn")
+	args = append(args, "-map", "0:V", "-map", "0:a?", "-sn", "-dn")
 	args = append(args, "-c", "copy")
 	if !h264 {
 		// Сохраняем матрицу ориентации. При округлении до чётных размеров FFmpeg сохраняет видимые пропорции через SAR.
@@ -182,7 +182,7 @@ func videoFFmpegArgs(input string) []string {
 }
 
 func decodeUploadVideo(ctx context.Context, input string) (float64, error) {
-	args := append(videoFFmpegArgs(input), "-map", "0:V:0", "-map", "0:a?", "-abort_on", "empty_output_stream",
+	args := append(videoFFmpegArgs(input), "-map", "0:V", "-map", "0:a?", "-abort_on", "empty_output_stream",
 		"-stats_period", "10", "-progress", "pipe:1", "-f", "null", "-")
 	output, err := exec.CommandContext(ctx, "ffmpeg", args...).Output()
 	if ctx.Err() != nil {

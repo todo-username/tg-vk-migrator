@@ -126,6 +126,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 	if method != "wall.edit" && method != "wall.editComment" {
 		edit = nil
 	}
+	restoreEdit := method == "wall.editComment" && ctx.Value(commentRestoreEditKey{}) != nil
 	pacing, paced := ctx.Value(historicalEditPacingKey{}).(historicalEditPacing)
 	paced = paced && edit != nil
 
@@ -235,6 +236,9 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 			if refreshErr != nil {
 				return resp, fmt.Errorf("%w (VK token refresh failed)", err)
 			}
+			if restoreEdit {
+				return resp, err
+			}
 
 			token, refreshed = updated, true
 			c.log.Info("VK token refreshed after authorization error")
@@ -276,7 +280,7 @@ func (c *Client) request(method string, params ...api.Params) (api.Response, err
 		c.rateLimiter.Pause(delay)
 		c.log.Warn("VK rate limit reached", "method", method, "delay", delay)
 
-		if attempt >= maxRateLimitRetries || ctx.Value(documentRequestKey{}) != nil || (edit != nil && edit.proof != "") {
+		if attempt >= maxRateLimitRetries || restoreEdit || ctx.Value(documentRequestKey{}) != nil || (edit != nil && edit.proof != "") {
 			return resp, err
 		}
 	}

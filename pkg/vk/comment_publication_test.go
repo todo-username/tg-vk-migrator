@@ -104,6 +104,41 @@ func TestRestoreCommentAttachmentsRejectsExternallyEditedText(t *testing.T) {
 	}
 }
 
+func TestRestoreCommentAttachmentsDoesNotRetryStaleEditAfterRateLimit(t *testing.T) {
+	var edits atomic.Int32
+	client := newTestClient(t, StaticToken("fixture"), func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/method/wall.getComment":
+			if edits.Load() == 0 {
+				writeJSON(w, `{"response":{"items":[{"id":42,"post_id":469,"text":"caption"}]}}`)
+			} else {
+				writeJSON(w, `{"response":{"items":[{"id":42,"post_id":469,"text":"edited by user"}]}}`)
+			}
+		case "/method/wall.editComment":
+			if edits.Add(1) == 1 {
+				writeJSON(w, `{"error":{"error_code":6}}`)
+			} else {
+				t.Error("wall.editComment repeated an edit based on the stale comment")
+				writeJSON(w, `{"response":1}`)
+			}
+		default:
+			t.Errorf("unexpected method %s", r.URL.Path)
+		}
+	})
+
+	err := client.RestoreCommentAttachments(t.Context(), 9, 469, 42, "caption", "caption", "photo7_17")
+
+	if !errors.Is(err, api.ErrTooMany) || edits.Load() != 1 {
+		t.Fatalf("restore = %v, edits=%d", err, edits.Load())
+	}
+
+	err = client.RestoreCommentAttachments(t.Context(), 9, 469, 42, "caption", "caption", "photo7_17")
+
+	if !errors.Is(err, ErrCommentPublicationConflict) || edits.Load() != 1 {
+		t.Fatalf("restore after user edit = %v, edits=%d", err, edits.Load())
+	}
+}
+
 func TestRestoreCommentPhotoBesidePublishedCopy(t *testing.T) {
 	first, second := repairTestPhoto(t, 1), repairTestPhoto(t, 2)
 	firstPrint := photoFingerprint(t.Context(), first, 0, 0)
