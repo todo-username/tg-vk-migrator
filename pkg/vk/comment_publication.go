@@ -11,12 +11,13 @@ import (
 
 	"github.com/SevereCloud/vksdk/v3/api"
 	"github.com/SevereCloud/vksdk/v3/object"
+	"github.com/telegram-vk-migrator/internal/domain"
 )
 
 // ErrCommentPublicationConflict означает, что назначение или текущее содержимое несовместимо с запрошенной операцией.
 var ErrCommentPublicationConflict = errors.New("VK comment publication conflicts with the requested target")
 
-// ErrCommentAttachmentsMissing означает, что в найденном комментарии недостаёт ожидаемых вложений.
+// ErrCommentAttachmentsMissing означает, что фактический состав комментария не совпал с ожидаемым.
 var ErrCommentAttachmentsMissing = errors.New("VK comment is missing expected attachments")
 
 // ErrCommentPhotoUnverified означает, что опубликованное фото не удалось связать с загрузкой.
@@ -56,6 +57,8 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 		return nil
 	}
 
+	editAttachments := attachments
+	copyPosition := -1
 	if err != nil {
 		if !errors.Is(err, ErrCommentAttachmentsMissing) {
 			return err
@@ -63,12 +66,34 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 
 		// Восстанавливаем вложения только для строгого упорядоченного подмножества известных вложений.
 		// Неожиданные, переставленные или неопознанные копии исключают правку.
-		if err := c.verifyRestorableCommentSubset(ctx, groupID, item, attachments); err != nil {
+		position, copyRef, err := c.restorableCommentCopy(ctx, groupID, item, attachments)
+		if err != nil {
 			return err
+		}
+
+		if position >= 0 {
+			// Пока сверялись отпечатки, пользователь мог изменить комментарий.
+			current, err := c.readComment(ctx, groupID, postID, commentID)
+			if err != nil {
+				return err
+			}
+
+			before, now := nativeCommentAttachments(item), nativeCommentAttachments(current)
+			if current.Text != item.Text || current.FromID != item.FromID ||
+				current.ReplyToComment != item.ReplyToComment || current.ReplyToUser != item.ReplyToUser ||
+				!slices.Equal(current.ParentsStack, item.ParentsStack) || len(now) != 1 ||
+				visibleCommentAttachment(now[0]) != visibleCommentAttachment(before[0]) ||
+				now[0].Photo.AccessKey != before[0].Photo.AccessKey || now[0].Photo.AlbumID != before[0].Photo.AlbumID {
+				return fmt.Errorf("%w: comment %d changed during photo verification", ErrCommentPublicationConflict, commentID)
+			}
+
+			copyPosition = position
+			editAttachments = slices.Clone(attachments)
+			editAttachments[position] = copyRef
 		}
 	}
 
-	if err := c.EditComment(ctx, groupID, commentID, text, attachments...); err != nil {
+	if err := c.EditComment(ctx, groupID, commentID, text, editAttachments...); err != nil {
 		return err
 	}
 
@@ -81,7 +106,12 @@ func (c *Client) RestoreCommentAttachments(ctx context.Context, groupID, postID,
 		return err
 	}
 
-	if edited.Text != text || edited.ReplyToComment != item.ReplyToComment || !slices.Equal(edited.ParentsStack, item.ParentsStack) {
+	if copyPosition >= 0 && visibleCommentAttachment(nativeCommentAttachments(edited)[copyPosition]) != commentAttachmentIdentity(editAttachments[copyPosition]) {
+		return fmt.Errorf("%w: VK changed the surviving photo in comment %d", ErrCommentPublicationConflict, commentID)
+	}
+
+	if edited.Text != text || edited.ReplyToComment != item.ReplyToComment || edited.ReplyToUser != item.ReplyToUser ||
+		!slices.Equal(edited.ParentsStack, item.ParentsStack) {
 		return fmt.Errorf("VK did not confirm updated text for comment %d", commentID)
 	}
 
@@ -103,33 +133,104 @@ func nativeCommentAttachments(item object.WallWallComment) []object.WallCommentA
 	return attachments
 }
 
-func (c *Client) verifyRestorableCommentSubset(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) error {
+func (c *Client) restorableCommentCopy(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) (int, string, error) {
 	actual := nativeCommentAttachments(item)
 	if len(actual) == 0 && len(expected) > 0 {
-		return nil
+		return -1, "", nil
 	}
+
+	conflict := fmt.Errorf("%w: comment %d has unexpected attachments", ErrCommentPublicationConflict, item.ID)
 
 	// В части не более двух вложений.
 	// Если осталось одно, перед восстановлением всей части нужно подтвердить его однозначное соответствие.
-	if len(actual) == 1 && len(expected) == 2 {
-		for _, attachment := range expected {
-			if visibleCommentAttachment(actual[0]) == commentAttachmentIdentity(attachment) {
-				return nil
-			}
-		}
+	if len(actual) != 1 || len(expected) != 2 || commentAttachmentIdentity(expected[0]) == commentAttachmentIdentity(expected[1]) {
+		return -1, "", conflict
+	}
 
-		firstPhoto := strings.HasPrefix(expected[0], "photo")
-		secondPhoto := strings.HasPrefix(expected[1], "photo")
-		if firstPhoto != secondPhoto {
-			if firstPhoto {
-				return c.verifyCommentAttachments(ctx, groupID, item, expected[:1])
-			}
-
-			return c.verifyCommentAttachments(ctx, groupID, item, expected[1:])
+	id := visibleCommentAttachment(actual[0])
+	for _, attachment := range expected {
+		if id == commentAttachmentIdentity(attachment) {
+			return -1, "", nil
 		}
 	}
 
-	return fmt.Errorf("%w: comment %d has unexpected attachments", ErrCommentPublicationConflict, item.ID)
+	photo := actual[0].Photo
+	if actual[0].Type != "photo" || int64(item.FromID) != -groupID ||
+		int64(photo.OwnerID) != -groupID || photo.AlbumID != -8 || photo.ID <= 0 {
+		return -1, "", conflict
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	position, err := c.restorableCommentPhotoPosition(ctx, groupID, item, photo, expected)
+	if err != nil {
+		return -1, "", err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return -1, "", err
+	}
+
+	// Доступность второй квитанции проверяем до записи, чтобы при отказе VK сохранить оставшуюся копию.
+	missing := expected[1-position]
+	if strings.HasPrefix(missing, "photo") {
+		keyed := keyedCommentPhotos(ctx, []string{missing})[0]
+		source := commentAttachmentIdentity(missing)
+		key := strings.TrimPrefix(strings.TrimPrefix(keyed, source), "_")
+		if _, ok := c.lookupCommentPhoto(ctx, source, key); !ok {
+			return -1, "", fmt.Errorf("%w: saved photo for comment %d is unavailable", ErrCommentPhotoUnverified, item.ID)
+		}
+	}
+
+	if key := photo.AccessKey; key != "" {
+		if !photoAccessKey.MatchString(key) {
+			return -1, "", conflict
+		}
+
+		id += "_" + key
+	}
+
+	return position, id, nil
+}
+
+func (c *Client) restorableCommentPhotoPosition(ctx context.Context, groupID int64, item object.WallWallComment, photo object.PhotosPhoto, expected []string) (int, error) {
+	firstPhoto, secondPhoto := strings.HasPrefix(expected[0], "photo"), strings.HasPrefix(expected[1], "photo")
+	if !firstPhoto && !secondPhoto {
+		return -1, fmt.Errorf("%w: unexpected photo in comment %d", ErrCommentPublicationConflict, item.ID)
+	}
+
+	if firstPhoto != secondPhoto {
+		position := 0
+		if secondPhoto {
+			position = 1
+		}
+
+		return position, c.verifyCommentAttachments(ctx, groupID, item, expected[position:position+1])
+	}
+
+	// Сверяем один и тот же полноразмерный растр копии с обеими сохранёнными квитанциями.
+	// Без эталона для одной из позиций нельзя исключить неоднозначность.
+	actual := c.photoFingerprints(ctx, fullSizeRenditions(photo))
+	receipts := commentPhotoReceipts(ctx)
+	var matches [2]bool
+	for i, ref := range expected {
+		receipt := receipts[commentAttachmentIdentity(ref)]
+		if len(receipt.FullSize) == 0 && receipt.Upload.RasterV2 == "" {
+			return -1, fmt.Errorf("%w: no saved photo evidence at position %d in comment %d", ErrCommentPhotoUnverified, i+1, item.ID)
+		}
+
+		matches[i] = fingerprintsMatch(receipt.FullSize, actual) || fingerprintsMatch([]domain.PhotoFingerprint{receipt.Upload}, actual)
+	}
+
+	if matches[0] == matches[1] {
+		return -1, fmt.Errorf("%w: no unique evidence for the surviving photo in comment %d", ErrCommentPhotoUnverified, item.ID)
+	}
+	if matches[0] {
+		return 0, nil
+	}
+
+	return 1, nil
 }
 
 func (c *Client) verifyCommentAttachments(ctx context.Context, groupID int64, item object.WallWallComment, expected []string) error {
