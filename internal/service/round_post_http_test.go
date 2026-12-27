@@ -100,6 +100,50 @@ func (r *roundPostRow) Next(values []driver.Value) error {
 	return nil
 }
 
+func TestSavedClipWaitsForPlaybackBeforePublishing(t *testing.T) {
+	const receipt = "-9_42_fixture"
+	database := &roundPostSQL{t: t, guid: "d68bebd0de574e759eaa816456abb89d"}
+	db := sql.OpenDB(roundPostConnector{conn: database})
+	defer db.Close()
+	media := &postMediaState{media: domain.Media{
+		ID: 1, TelegramMessageID: 22, TelegramFileType: domain.MediaTypeVideo,
+		VKAttachmentType: domain.MediaTypeVideo, VKAttachmentID: receipt, Status: domain.StatusCompleted,
+	}}
+	wallPosts := 0
+	client := &wallVideoCheckFixture{result: errors.Join(vk.ErrWallVideoUnverified, context.DeadlineExceeded)}
+	client.CreatePostFunc = func(_ context.Context, groupID int64, _ string, attachments []string, guid string, _ bool) (int64, error) {
+		wallPosts++
+		if groupID != 9 || len(attachments) != 1 || attachments[0] != "video"+receipt || guid != database.guid {
+			t.Fatal("publication lost its saved attachment or GUID")
+		}
+
+		return 390, nil
+	}
+	client.UploadVideoFunc = func(context.Context, int64, []byte, string) (string, string, error) {
+		t.Fatal("saved clip was uploaded again")
+
+		return "", "", nil
+	}
+	svc := &MigrationService{vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
+		cfg: &config.Config{CommentMode: domain.CommentModeNone}, log: nopLogger{}}
+	post := domain.Post{ID: 7, TelegramMessageID: 22, VKGroupID: 9, MediaCount: 1}
+
+	err := svc.migratePost(t.Context(), &post)
+
+	if !errors.Is(err, vk.ErrWallVideoUnverified) || wallPosts != 0 || database.pending || database.vkPostID != 0 ||
+		media.pending || media.media.VKAttachmentID != receipt {
+		t.Fatalf("unverified clip changed publication or media state: err=%v wall posts=%d", err, wallPosts)
+	}
+
+	client.result = nil
+	err = svc.migratePost(t.Context(), &post)
+
+	if err != nil || wallPosts != 1 || database.pending || !database.completed || database.vkPostID != 390 ||
+		media.pending || media.media.VKAttachmentID != receipt {
+		t.Fatalf("retry did not publish once with the saved media: err=%v wall posts=%d", err, wallPosts)
+	}
+}
+
 func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 	payload := uploadVideoFixture(t)
 	var saves, transfers, wallPosts, automaticPosts atomic.Int32

@@ -1,6 +1,7 @@
 package vk
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync/atomic"
@@ -9,6 +10,25 @@ import (
 
 	"github.com/SevereCloud/vksdk/v3/api"
 )
+
+// Фрагмент ответа video.get для воспроизводимого клипа 456240483 с тестовыми идентификаторами.
+const observedShortVideoFields = `"owner_id":-9,"id":42,"type":"short_video","response_type":"full","duration":5,
+	"width":1080,"height":1920,"views":1,"local_views":1,"is_united_video":1,
+	"privacy_view":{"category":"all","is_enabled":false,"owners":{}},
+	"first_frame":[{"url":"https://vk.example/preview","width":1080,"height":1920}]`
+
+func TestWallVideoDecodesObservedShortVideo(t *testing.T) {
+	raw := []byte("{" + observedShortVideoFields + "}")
+	var video wallVideo
+
+	err := json.Unmarshal(raw, &video)
+
+	if err != nil || video.ToAttachment() != "video-9_42" || video.Type != "short_video" ||
+		video.LocalViews != 1 || video.Views != 1 || video.Duration != 5 || len(video.FirstFrame) != 1 ||
+		video.Player != "" || wallVideoHasStream(video.Files) || video.CanPlay != nil {
+		t.Fatalf("unexpected decoded clip: %+v, error: %v", video, err)
+	}
+}
 
 func TestCheckWallVideoDistinguishesAPIResponses(t *testing.T) {
 	const ref = "video-9_42_fixture"
@@ -43,6 +63,10 @@ func TestCheckWallVideoDistinguishesAPIResponses(t *testing.T) {
 		{"processing", `{"response":{"items":[{"owner_id":-9,"id":42,"processing":1,"player":"https://vk.example/player"}]}}`, ErrWallVideoProcessing},
 		{"converting", `{"response":{"items":[{"owner_id":-9,"id":42,"converting":1}]}}`, ErrWallVideoProcessing},
 		{"preview only", `{"response":{"items":[{"owner_id":-9,"id":42,"photo_320":"https://vk.example/preview","duration":5}]}}`, ErrWallVideoUnverified},
+		{"clip with recorded views but no playback signal", `{"response":{"items":[{` + observedShortVideoFields + `}]}}`, ErrWallVideoUnverified},
+		{"clip with explicit playback permission", `{"response":{"items":[{` + observedShortVideoFields + `,"can_play":1,"access_key":"new_key"}]}}`, nil},
+		{"clip with views and playback denied", `{"response":{"items":[{` + observedShortVideoFields + `,"can_play":0}]}}`, ErrWallVideoRestricted},
+		{"clip with views still processing", `{"response":{"items":[{` + observedShortVideoFields + `,"processing":1,"can_play":1}]}}`, ErrWallVideoProcessing},
 		{"expired token", `{"error":{"error_code":5}}`, api.ErrAuth},
 		{"access denied", `{"error":{"error_code":204}}`, api.ErrAccessVideo},
 	} {
