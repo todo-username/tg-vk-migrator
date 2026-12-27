@@ -234,6 +234,19 @@ Compose подставляет значения в URI без процентно
 ### Запуск вне Docker
 
 Нужны Go версии из `go.mod`, FFmpeg, а для TGS — `lottieconverter`.
+Для карточек аудио и тестов конвертации нужны `ffmpeg` и `ffprobe` из одной сборки,
+фильтр `drawtext` с Fontconfig, шрифт DejaVu Sans и кодировщик `libx264`.
+На macOS с Homebrew используйте `brew install ffmpeg-full` и добавьте
+`$(brew --prefix ffmpeg-full)/bin` в начало `PATH` тестового процесса.
+На Linux выберите пакет FFmpeg с этими возможностями и установите DejaVu Sans.
+Проверка выбранного FFmpeg перед прогоном тестов:
+
+```bash
+ffmpeg -v error -f lavfi -i color=s=64x64 \
+  -vf 'drawtext=font=DejaVu Sans:text=Проверка' \
+  -frames:v 1 -c:v libx264 -f null -
+```
+
 Для точной сверки JPEG-копий VK при восстановлении комментариев нужен `cjpeg` из libjpeg-turbo.
 В Docker используется Alpine 3.24 с пакетом `libjpeg-turbo-utils=3.1.3-r0`.
 JPEG вычисляется только как дополнительный эталон по фото, сверённому с квитанцией.
