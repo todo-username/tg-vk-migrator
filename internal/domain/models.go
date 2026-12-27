@@ -49,20 +49,21 @@ type Post struct {
 }
 
 type Media struct {
-	ID                 int64
-	PostID             int64
-	TelegramFileID     string // ключ "<channel_id>:<message_id>": файл скачивается заново по сообщению
-	TelegramMessageID  int
-	TelegramMediaIndex int
-	TelegramFileType   string
-	VKAttachmentType   string
-	VKAttachmentID     string
-	VKUploadPending    bool
-	VKVideoReservation string
-	Status             string
-	ExclusionReason    string
-	Excluded           bool
-	RetryCount         int
+	ID                  int64
+	PostID              int64
+	TelegramFileID      string // ключ "<channel_id>:<message_id>": файл скачивается заново по сообщению
+	TelegramMessageID   int
+	TelegramMediaIndex  int
+	TelegramFileType    string
+	VKAttachmentType    string
+	VKAttachmentID      string
+	VKUploadPending     bool
+	VKVideoReservation  string
+	VKPlaybackConfirmed bool
+	Status              string
+	ExclusionReason     string
+	Excluded            bool
+	RetryCount          int
 }
 
 type Comment struct {

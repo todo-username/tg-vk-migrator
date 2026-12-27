@@ -1303,15 +1303,38 @@ func (s *MigrationService) submitWallPost(ctx context.Context, post *domain.Post
 	videoCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 
+	var orderedMedia []*domain.Media
+	if slices.ContainsFunc(attachments, func(ref string) bool { return strings.HasPrefix(ref, "video") }) {
+		media, err := s.mediaRepo.GetByPostID(videoCtx, post.ID)
+		if err != nil {
+			return 0, false, fmt.Errorf("read saved video confirmations: %w", err)
+		}
+
+		for _, item := range media {
+			if !item.Excluded {
+				orderedMedia = append(orderedMedia, item)
+			}
+		}
+	}
+
 	for i, attachment := range attachments {
 		if !strings.HasPrefix(attachment, "video") {
 			continue
 		}
 
-		ready, err := s.vkClient.CheckWallVideo(videoCtx, attachment, true)
+		confirmed := i < len(orderedMedia) && orderedMedia[i].VKPlaybackConfirmed &&
+			orderedMedia[i].Status == domain.StatusCompleted && !orderedMedia[i].VKUploadPending &&
+			orderedMedia[i].VKVideoReservation == "" && orderedMedia[i].VKAttachmentType == domain.MediaTypeVideo &&
+			"video"+orderedMedia[i].VKAttachmentID == attachment
+		ready, err := s.vkClient.CheckWallVideo(videoCtx, attachment, !confirmed)
+		if confirmed && errors.Is(err, vk.ErrWallVideoUnverified) {
+			// Ручная сверка восполняет отсутствие сигнала воспроизведения у того же вложения.
+			continue
+		}
 		if err != nil {
 			return 0, false, fmt.Errorf("verify wall video at position %d: %w", i+1, err)
 		}
+
 		if ready != attachment {
 			attachments = slices.Clone(attachments)
 			attachments[i] = ready
@@ -1440,7 +1463,8 @@ func (s *MigrationService) processMediaOnce(ctx context.Context, post *domain.Po
 	// Собираем список до создания пакетного загрузчика Telegram.
 	deletedVideos := make(map[int64]bool)
 	for _, media := range mediaList {
-		if media.VKUploadPending || media.Excluded || media.Status != domain.StatusCompleted ||
+		// Подтверждённое вложение проверяется перед публикацией, где отказ VK останавливает перенос без новой загрузки.
+		if media.VKPlaybackConfirmed || media.VKUploadPending || media.Excluded || media.Status != domain.StatusCompleted ||
 			media.VKAttachmentType != domain.MediaTypeVideo || media.VKAttachmentID == "" {
 			continue
 		}

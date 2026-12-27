@@ -162,3 +162,65 @@ func TestRepairWallVideoResumesOnIsolatedPostgres(t *testing.T) {
 		})
 	}
 }
+
+func TestWallVideoConfirmationIsBoundToStoredReceipt(t *testing.T) {
+	ctx := t.Context()
+	open := openIsolatedAuditDB(t)
+	db := open()
+	if err := repository.RunMigrations(db); err != nil {
+		t.Fatal(err)
+	}
+	posts := repository.NewPostRepository(db)
+	media := repository.NewMediaRepository(db)
+	post := &domain.Post{TelegramChannelID: -8, TelegramMessageID: 20, VKGroupID: 9,
+		MediaCount: 2, CreatedAt: time.Unix(1, 0), Status: domain.StatusPending}
+	if err := posts.CreateWithMedia(ctx, post, []*domain.Media{
+		{TelegramFileID: "a", TelegramMessageID: 20, TelegramFileType: "video", Status: domain.StatusPending},
+		{TelegramFileID: "b", TelegramMessageID: 21, TelegramFileType: "video", Status: domain.StatusPending},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := media.GetByPostID(ctx, post.ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("seeded media: %v, %v", rows, err)
+	}
+	const receipt = "-9_42_fixture"
+	for _, row := range rows {
+		if err := media.MarkUploaded(ctx, row.ID, "video", receipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := media.WallVideoConfirmationTarget(ctx, post.ID, rows[0].ID)
+	if err != nil || got != receipt {
+		t.Fatalf("unexpected confirmation target: %q, %v", got, err)
+	}
+	if err := media.ConfirmWallVideoPlayback(ctx, post.ID+1, rows[0].ID, receipt); err == nil {
+		t.Fatal("confirmation accepted a different post")
+	}
+	if err := media.ConfirmWallVideoPlayback(ctx, post.ID, rows[0].ID, "-9_42_stale"); err == nil {
+		t.Fatal("confirmation accepted a different access key")
+	}
+
+	err = media.ConfirmWallVideoPlayback(ctx, post.ID, rows[0].ID, receipt)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := repository.NewMediaRepository(open())
+	saved, err := reopened.GetByPostID(ctx, post.ID)
+	if err != nil || len(saved) != 2 || !saved[0].VKPlaybackConfirmed || saved[1].VKPlaybackConfirmed ||
+		saved[0].VKAttachmentID != receipt || saved[0].VKUploadPending || saved[0].VKVideoReservation != "" {
+		t.Fatalf("confirmation not persisted for exactly one unchanged receipt: %v, %v", saved, err)
+	}
+
+	if err := reopened.MarkUploaded(ctx, rows[0].ID, "video", "-9_42_rotated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.MarkUploaded(ctx, rows[0].ID, "video", receipt); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = reopened.GetByPostID(ctx, post.ID)
+	if err != nil || len(saved) != 2 || saved[0].VKPlaybackConfirmed {
+		t.Fatalf("old confirmation survived a new upload: %v, %v", saved, err)
+	}
+}

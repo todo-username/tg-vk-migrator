@@ -45,7 +45,8 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 	query := `
 		SELECT id, post_id, telegram_file_id, telegram_message_id, telegram_media_index, telegram_file_type,
 			   COALESCE(vk_attachment_type, ''), COALESCE(vk_attachment_id, ''), status, COALESCE(retry_count, 0), vk_upload_pending, vk_video_reservation, exclusion_reason,
-			   exclusion_reason <> '' AND restored_at IS NULL
+			   exclusion_reason <> '' AND restored_at IS NULL,
+			   COALESCE(vk_playback_confirmation = sha256(convert_to(vk_attachment_id, 'UTF8')), FALSE)
 		FROM media
 		WHERE post_id = $1
 		ORDER BY telegram_message_id ASC, telegram_media_index ASC, id ASC
@@ -76,6 +77,7 @@ func (r *MediaRepository) GetByPostID(ctx context.Context, postID int64) ([]*dom
 			&media.VKVideoReservation,
 			&media.ExclusionReason,
 			&media.Excluded,
+			&media.VKPlaybackConfirmed,
 		)
 		if err != nil {
 			return nil, err
@@ -131,6 +133,7 @@ func (r *MediaRepository) MarkUploaded(ctx context.Context, mediaID int64, vkAtt
 		SET status = 'completed', vk_upload_pending = FALSE, vk_video_reservation = '',
 		    vk_attachment_type = $1,
 		    vk_attachment_id = $2,
+		    vk_playback_confirmation = NULL,
 		    uploaded_at = NOW(),
 		    error_message = NULL
 		WHERE id = $3
@@ -156,6 +159,7 @@ func (r *MediaRepository) FinishWallVideoRepair(ctx context.Context, mediaID int
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE media
 		SET vk_attachment_id = $4::text, vk_upload_pending = FALSE, vk_video_reservation = '',
+		    vk_playback_confirmation = NULL,
 		    uploaded_at = CASE WHEN vk_attachment_id = $4::text THEN uploaded_at ELSE NOW() END,
 		    error_message = NULL
 		WHERE id = $1 AND vk_attachment_type = 'video' AND status = 'completed'

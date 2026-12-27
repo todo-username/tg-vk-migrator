@@ -144,6 +144,107 @@ func TestSavedClipWaitsForPlaybackBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestSavedClipConfirmationAuthorizesOnlyCurrentAttachment(t *testing.T) {
+	const photo = "photo-9_41"
+	const video = "video-9_42_fixture"
+	for _, tc := range []struct {
+		name        string
+		attachments []string
+		check       error
+		want        error
+	}{
+		{"exact receipt", []string{photo, video}, vk.ErrWallVideoUnverified, nil},
+		{"different position", []string{video, photo}, vk.ErrWallVideoUnverified, vk.ErrWallVideoUnverified},
+		{"different video", []string{photo, "video-9_43_fixture"}, vk.ErrWallVideoUnverified, vk.ErrWallVideoUnverified},
+		{"different key", []string{photo, "video-9_42_other"}, vk.ErrWallVideoUnverified, vk.ErrWallVideoUnverified},
+		{"restricted", []string{photo, video}, vk.ErrWallVideoRestricted, vk.ErrWallVideoRestricted},
+		{"deleted", []string{photo, video}, vk.ErrWallVideoDeleted, vk.ErrWallVideoDeleted},
+		{"processing", []string{photo, video}, vk.ErrWallVideoProcessing, vk.ErrWallVideoProcessing},
+		{"missing", []string{photo, video}, vk.ErrWallVideoMissing, vk.ErrWallVideoMissing},
+		{"failed request", []string{photo, video}, context.DeadlineExceeded, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := &roundPostSQL{t: t, guid: "d68bebd0de574e759eaa816456abb89d"}
+			db := sql.OpenDB(roundPostConnector{conn: database})
+			defer db.Close()
+			media := &albumMediaState{slots: []postMediaState{
+				{media: domain.Media{VKAttachmentType: "photo", VKAttachmentID: "-9_41", Status: domain.StatusCompleted}},
+				{media: domain.Media{VKAttachmentType: "video", VKAttachmentID: "-9_42_fixture", Status: domain.StatusCompleted, VKPlaybackConfirmed: true}},
+			}}
+			wallPosts := 0
+			client := &wallVideoCheckFixture{result: tc.check}
+			client.CreatePostFunc = func(_ context.Context, groupID int64, _ string, attachments []string, guid string, _ bool) (int64, error) {
+				wallPosts++
+				if groupID != 9 || strings.Join(attachments, ",") != photo+","+video || guid != database.guid {
+					t.Fatal("publication changed its target, attachment order, key or GUID")
+				}
+
+				return 390, nil
+			}
+			svc := &MigrationService{vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db)}
+
+			id, rejected, err := svc.submitWallPost(t.Context(), &domain.Post{ID: 7, VKGroupID: 9}, "caption", tc.attachments)
+
+			if !errors.Is(err, tc.want) || rejected || client.checks != 1 {
+				t.Fatalf("unexpected result: VK post ID=%d, error=%v, checks=%d", id, err, client.checks)
+			}
+			if tc.want == nil && (id != 390 || wallPosts != 1 || !database.pending) ||
+				tc.want != nil && (id != 0 || wallPosts != 0 || database.pending) {
+				t.Fatalf("unexpected publication state: VK post ID=%d, wall posts=%d, pending=%t", id, wallPosts, database.pending)
+			}
+		})
+	}
+}
+
+func TestSavedClipConfirmationResumesWithoutUploadingAgain(t *testing.T) {
+	const receipt = "-9_42_fixture"
+	database := &roundPostSQL{t: t, guid: "d68bebd0de574e759eaa816456abb89d"}
+	db := sql.OpenDB(roundPostConnector{conn: database})
+	defer db.Close()
+	media := &postMediaState{media: domain.Media{
+		ID: 1, TelegramMessageID: 22, TelegramFileType: domain.MediaTypeVideo, VKAttachmentType: domain.MediaTypeVideo,
+		VKAttachmentID: receipt, Status: domain.StatusCompleted, VKPlaybackConfirmed: true,
+	}}
+	wallPosts := 0
+	client := &wallVideoCheckFixture{result: vk.ErrWallVideoDeleted}
+	client.CreatePostFunc = func(_ context.Context, groupID int64, _ string, attachments []string, guid string, _ bool) (int64, error) {
+		wallPosts++
+		if groupID != 9 || strings.Join(attachments, ",") != "video"+receipt || guid != database.guid {
+			t.Fatal("publication lost its saved attachment or GUID")
+		}
+
+		return 390, nil
+	}
+	tg := &MockTGClient{PostMediaDownloaderFunc: func(int64, []int) func(context.Context, int, int, int64) (*telegram.DownloadedFile, error) {
+		t.Fatal("migration tried to download a confirmed attachment again")
+
+		return nil
+	}}
+	svc := &MigrationService{tgClient: tg, vkClient: client, mediaRepo: media, postRepo: repository.NewPostRepository(db),
+		cfg: &config.Config{CommentMode: domain.CommentModeNone}, log: nopLogger{}}
+	post := domain.Post{ID: 7, TelegramMessageID: 22, VKGroupID: 9, MediaCount: 1}
+
+	err := svc.migratePost(t.Context(), &post)
+
+	if !errors.Is(err, vk.ErrWallVideoDeleted) || wallPosts != 0 || database.pending || client.checks != 1 {
+		t.Fatalf("deleted video reached publication: error=%v, wall posts=%d, checks=%d", err, wallPosts, client.checks)
+	}
+	client.result = vk.ErrWallVideoUnverified
+
+	err = svc.migratePost(t.Context(), &post)
+
+	if err != nil || wallPosts != 1 || !database.completed || database.pending || post.VKPostID != 390 || client.checks != 2 ||
+		media.pending || media.media.VKAttachmentID != receipt {
+		t.Fatalf("confirmed clip did not resume: error=%v, wall posts=%d, checks=%d, VK post ID=%d", err, wallPosts, client.checks, post.VKPostID)
+	}
+
+	err = svc.migratePost(t.Context(), &post)
+
+	if err != nil || wallPosts != 1 || client.checks != 2 {
+		t.Fatalf("completed post was submitted again: error=%v, wall posts=%d, checks=%d", err, wallPosts, client.checks)
+	}
+}
+
 func TestMigrateRoundVideoPostPublishesOnce(t *testing.T) {
 	payload := uploadVideoFixture(t)
 	var saves, transfers, wallPosts, automaticPosts atomic.Int32

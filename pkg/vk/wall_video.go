@@ -13,6 +13,7 @@ import (
 
 var (
 	ErrWallVideoMissing    = errors.New("VK did not return this video; access and existence are unconfirmed")
+	errWallVideoAmbiguous  = errors.New("VK returned an ambiguous video identity")
 	ErrWallVideoDeleted    = errors.New("VK explicitly reports the video deleted")
 	ErrWallVideoRestricted = errors.New("VK reports a restriction on video playback")
 	ErrWallVideoProcessing = errors.New("VK is processing the video")
@@ -23,9 +24,13 @@ type wallVideoReadContextKey struct{}
 
 type wallVideo struct {
 	object.VideoVideo
-	Converting object.BaseBoolInt  `json:"converting"`
-	IsDeleted  object.BaseBoolInt  `json:"is_deleted"`
-	CanPlay    *object.BaseBoolInt `json:"can_play"`
+	Converting  object.BaseBoolInt  `json:"converting"`
+	IsDeleted   object.BaseBoolInt  `json:"is_deleted"`
+	CanPlay     *object.BaseBoolInt `json:"can_play"`
+	Restriction *struct {
+		object.VideoRestriction
+		CanPlay *object.BaseBoolInt `json:"can_play"`
+	} `json:"restriction"`
 }
 
 // WallVideoIdentity возвращает ID без ключа, пригодный для сравнения и журналирования.
@@ -50,46 +55,57 @@ func (c *Client) readWallVideo(ctx context.Context, ref string) (string, error) 
 		return "", fmt.Errorf("check %s: %w", id, err)
 	}
 
-	for _, item := range response.Items {
-		if item.ToAttachment() != id {
-			continue
-		}
-
-		switch {
-		case bool(item.IsDeleted) || wallVideoRestrictionReportsDeletion(item):
-			return "", ErrWallVideoDeleted
-		case item.ContentRestricted != 0:
-			return "", ErrWallVideoRestricted
-		case item.Processing != 0 || bool(item.Converting):
-			return "", ErrWallVideoProcessing
-		case item.CanPlay != nil && !bool(*item.CanPlay):
-			return "", ErrWallVideoRestricted
-		}
-
-		// Превью и длительность отдельно не подтверждают готовность. Плеер означает доступность по данным API для текущего токена.
-		if strings.TrimSpace(item.Player) == "" && !wallVideoHasStream(item.Files) && item.CanPlay == nil {
-			return "", ErrWallVideoUnverified
-		}
-		if item.AccessKey != "" {
-			return id + "_" + item.AccessKey, nil
-		}
-
-		return ref, nil
+	if len(response.Items) > 1 {
+		return "", errWallVideoAmbiguous
+	}
+	if len(response.Items) == 0 || response.Items[0].ToAttachment() != id {
+		return "", ErrWallVideoMissing
 	}
 
-	return "", ErrWallVideoMissing
+	item := response.Items[0]
+	switch {
+	case bool(item.IsDeleted) || wallVideoRestrictionReportsDeletion(item):
+		return "", ErrWallVideoDeleted
+	case item.ContentRestricted != 0 || item.ContentRestrictedMessage != "" ||
+		item.Restriction != nil && (item.Restriction.CanPlay == nil || !bool(*item.Restriction.CanPlay)):
+		return "", ErrWallVideoRestricted
+	case item.Processing != 0 || bool(item.Converting) || bool(item.Upcoming):
+		return "", ErrWallVideoProcessing
+	case item.CanPlay != nil && !bool(*item.CanPlay):
+		return "", ErrWallVideoRestricted
+	}
+
+	// Превью и длительность отдельно не подтверждают готовность. Плеер означает доступность по данным API для текущего токена.
+	if strings.TrimSpace(item.Player) == "" && !wallVideoHasStream(item.Files) && item.CanPlay == nil {
+		if bool(item.IsPrivate) || item.Restriction != nil {
+			return "", ErrWallVideoRestricted
+		}
+
+		return "", ErrWallVideoUnverified
+	}
+	if item.AccessKey != "" {
+		return id + "_" + item.AccessKey, nil
+	}
+
+	return ref, nil
 }
 
 func wallVideoRestrictionReportsDeletion(item wallVideo) bool {
-	if item.ContentRestricted != 1 || item.Processing != 0 || bool(item.Converting) ||
-		bool(item.Restriction.CanPlay) || (item.CanPlay != nil && bool(*item.CanPlay)) ||
+	if item.ContentRestricted != 1 || item.Processing != 0 || bool(item.Converting) || bool(item.Upcoming) ||
+		(item.Restriction != nil && item.Restriction.CanPlay != nil && bool(*item.Restriction.CanPlay)) ||
+		(item.CanPlay != nil && bool(*item.CanPlay)) ||
 		strings.TrimSpace(item.Player) != "" || wallVideoHasStream(item.Files) {
 		return false
 	}
 
 	// В ответах без is_deleted сверяем точные сообщения VK и отклоняем несовпадающие причины ограничения.
+	messages := []string{item.ContentRestrictedMessage}
+	if item.Restriction != nil {
+		messages = append(messages, item.Restriction.Title, item.Restriction.Text)
+	}
+
 	deleted := false
-	for _, message := range []string{item.Restriction.Title, item.Restriction.Text, item.ContentRestrictedMessage} {
+	for _, message := range messages {
 		switch message {
 		case "":
 		case "Видео удалено", "Это видео удалено":

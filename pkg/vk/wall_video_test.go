@@ -66,7 +66,12 @@ func TestCheckWallVideoDistinguishesAPIResponses(t *testing.T) {
 		{"clip with recorded views but no playback signal", `{"response":{"items":[{` + observedShortVideoFields + `}]}}`, ErrWallVideoUnverified},
 		{"clip with explicit playback permission", `{"response":{"items":[{` + observedShortVideoFields + `,"can_play":1,"access_key":"new_key"}]}}`, nil},
 		{"clip with views and playback denied", `{"response":{"items":[{` + observedShortVideoFields + `,"can_play":0}]}}`, ErrWallVideoRestricted},
+		{"clip with nested playback denial", `{"response":{"items":[{` + observedShortVideoFields + `,"restriction":{"can_play":0}}]}}`, ErrWallVideoRestricted},
+		{"clip with conflicting nested restriction", `{"response":{"items":[{` + observedShortVideoFields + `,"restriction":{"can_play":1,"text":"Это видео удалено"}}]}}`, ErrWallVideoRestricted},
+		{"clip with restriction message only", `{"response":{"items":[{` + observedShortVideoFields + `,"content_restricted_message":"Ограничение"}]}}`, ErrWallVideoRestricted},
+		{"private clip without playback evidence", `{"response":{"items":[{` + observedShortVideoFields + `,"is_private":1}]}}`, ErrWallVideoRestricted},
 		{"clip with views still processing", `{"response":{"items":[{` + observedShortVideoFields + `,"processing":1,"can_play":1}]}}`, ErrWallVideoProcessing},
+		{"ambiguous clip identity", `{"response":{"items":[{` + observedShortVideoFields + `},{` + observedShortVideoFields + `}]}}`, errWallVideoAmbiguous},
 		{"expired token", `{"error":{"error_code":5}}`, api.ErrAuth},
 		{"access denied", `{"error":{"error_code":204}}`, api.ErrAccessVideo},
 	} {
